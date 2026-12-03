@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Optical Community</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#12263A">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;700;800&family=Source+Sans+3:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{--ink:#12263A;--glass:#DDF0F0;--paper:#F6FAFA;--amber:#E8A33D;--coral:#B83F32;--line:#C6DADA}
+*{box-sizing:border-box}
+body{margin:0;font:400 1.05rem/1.55 "Source Sans 3",system-ui,sans-serif;color:var(--ink);background:var(--paper)}
+h1,h2,h3,.brand{font-family:"Bricolage Grotesque",system-ui,sans-serif;margin:0}
+a{color:inherit}
+:focus-visible{outline:3px solid var(--amber);outline-offset:2px}
+header{display:flex;justify-content:space-between;align-items:center;padding:1rem clamp(1rem,5vw,4rem)}
+.brand{font-weight:800;font-size:1.25rem;display:flex;gap:.5rem;align-items:center}
+.brand i{width:1.6rem;height:1.6rem;border:3px solid var(--ink);border-radius:50%;position:relative}
+.brand i:after{content:"";position:absolute;inset:4px;background:var(--amber);border-radius:50%}
+nav{display:flex;gap:.5rem}
+button,.btn{font:600 1rem "Source Sans 3",sans-serif;border:2px solid var(--ink);background:none;color:var(--ink);padding:.65rem 1.2rem;border-radius:999px;cursor:pointer;min-height:44px}
+.primary{background:var(--ink);color:var(--paper)}
+.hero{display:grid;grid-template-columns:1fr;gap:2rem;padding:1rem clamp(1rem,5vw,4rem) 3rem;max-width:1200px;margin:auto}
+.chart{font-family:"Bricolage Grotesque",sans-serif;font-weight:800;line-height:1;letter-spacing:.04em}
+.chart div:nth-child(1){font-size:clamp(3.2rem,13vw,7.5rem)}
+.chart div:nth-child(2){font-size:clamp(2.2rem,8.5vw,4.6rem);opacity:.85}
+.chart div:nth-child(3){font-size:clamp(1.5rem,5.5vw,2.8rem);opacity:.7}
+.chart div:nth-child(4){font-size:clamp(1rem,3.5vw,1.7rem);opacity:.55}
+.chart div:nth-child(5){font-size:clamp(.8rem,2.4vw,1.1rem);opacity:.45}
+.lede{max-width:34rem;margin:1.5rem 0 1.2rem;font-size:1.15rem}
+.cta{display:flex;gap:.75rem;flex-wrap:wrap}
+.panel{background:var(--glass);border-radius:1.5rem;padding:1.5rem;align-self:start}
+.panel h2{font-size:1.4rem;margin-bottom:.8rem}
+.panel .row{display:flex;gap:.8rem;padding:.7rem 0;border-top:1px solid var(--line)}
+.panel .row:first-of-type{border-top:0}
+.panel b{display:block}
+form{display:grid;gap:1rem}
+label{display:grid;gap:.3rem;font-weight:600}
+input,select{font:inherit;padding:.7rem .8rem;border:2px solid var(--line);border-radius:.7rem;background:#fff;min-height:46px;color:var(--ink)}
+input:focus,select:focus{border-color:var(--ink)}
+.auth{max-width:30rem;margin:1rem auto 3rem;padding:0 1rem}
+.auth h1{font-size:2rem;margin-bottom:1rem}
+.msg{padding:.7rem .9rem;border-radius:.7rem;font-weight:600}
+.err{background:#F8DEDA;color:var(--coral)}.ok{background:#DCEFD9;color:#245B2B}
+.hidden{display:none}
+.dash{max-width:40rem;margin:2rem auto;padding:0 1rem}
+@media(min-width:760px){.hero{grid-template-columns:1.4fr 1fr;align-items:center}}
+@media(min-width:1100px){.panel{padding:2rem}}
+@media(prefers-reduced-motion:no-preference){.chart div{animation:focus .9s ease both}.chart div:nth-child(n+2){animation-delay:.15s}}
+@keyframes focus{from{filter:blur(6px);opacity:0}}
+</style>
+</head>
+<body>
+<header>
+  <a class="brand" href="#home" style="text-decoration:none"><i></i>Optical Community</a>
+  <nav id="nav"></nav>
+</header>
+<main>
+  <section id="home" class="hero">
+    <div>
+      <div class="chart" aria-label="Learn. Get hired. Connect.">
+        <div>LEARN</div><div>GET HIRED</div><div>CONNECT</div><div>TEACH TRAIN GROW</div><div>THE OPTICAL INDUSTRY IN ONE PLACE</div>
+      </div>
+      <p class="lede">One app for optical students, professionals, trainers and employers.</p>
+      <div class="cta"><a class="btn primary" href="#register">Join free</a><a class="btn" href="#login">Log in</a></div>
+    </div>
+    <aside class="panel">
+      <h2>Who is it for?</h2>
+      <div class="row"><div><b>Students</b>Study material and guidance from trainers.</div></div>
+      <div class="row"><div><b>Professionals</b>Find optical jobs that match your skills.</div></div>
+      <div class="row"><div><b>Trainers</b>Teach and mentor the next generation.</div></div>
+      <div class="row"><div><b>Employers</b>Recruit trained people for your store or lab.</div></div>
+    </aside>
+  </section>
+
+  <section id="register" class="auth hidden">
+    <h1>Create your account</h1>
+    <form id="regForm">
+      <label>Full name<input name="name" autocomplete="name" required></label>
+      <label>Email<input name="email" type="email" autocomplete="email" required></label>
+      <label>I am a<select name="role" required><option value="">Choose a role</option><option value="student">Student</option><option value="professional">Professional</option><option value="trainer">Trainer</option><option value="employer">Employer</option></select></label>
+      <label>Password (8+ characters)<input name="password" type="password" minlength="8" autocomplete="new-password" required></label>
+      <div class="msg hidden" role="alert"></div>
+      <button class="primary">Create account</button>
+      <p>Already registered? <a href="#login">Log in</a></p>
+    </form>
+  </section>
+
+  <section id="login" class="auth hidden">
+    <h1>Log in</h1>
+    <form id="logForm">
+      <label>Email<input name="email" type="email" autocomplete="email" required></label>
+      <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+      <div class="msg hidden" role="alert"></div>
+      <button class="primary">Log in</button>
+      <p>New here? <a href="#register">Create an account</a></p>
+    </form>
+  </section>
+
+  <section id="dash" class="dash hidden"></section>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const views = ['home','register','login','dash'];
+function show(v){ views.forEach(x => $('#'+x).classList.toggle('hidden', x!==v)); }
+function token(){ try { return localStorage.getItem('oc_token'); } catch { return null; } }
+function setToken(t){ try { t ? localStorage.setItem('oc_token', t) : localStorage.removeItem('oc_token'); } catch {} }
+function msg(form, text, ok){ const m = form.querySelector('.msg'); m.textContent = text; m.className = 'msg ' + (ok ? 'ok' : 'err'); }
+async function api(url, body, auth){
+  const r = await fetch(url, { method: body ? 'POST' : 'GET', headers: { 'Content-Type':'application/json', ...(auth ? { Authorization:'Bearer '+auth } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  const d = await r.json().catch(() => ({})); return { ok:r.ok, d };
+}
+async function route(){
+  const h = location.hash.slice(1) || 'home';
+  const t = token(); let me = null;
+  if (t) { const r = await api('/api/me', null, t); if (r.ok) me = r.d; else setToken(null); }
+  $('#nav').innerHTML = me ? '<button id="out">Log out</button>' : '<a class="btn" href="#login">Log in</a><a class="btn primary" href="#register">Join</a>';
+  if (me) { $('#out').onclick = () => { setToken(null); location.hash = 'home'; route(); };
+    $('#dash').innerHTML = `<h1>Welcome, ${me.name.replace(/[<>&]/g,'')}</h1><p>You are logged in as a <b>${me.role}</b>. Jobs, courses and messages will appear here.</p>`; show('dash'); return; }
+  show(['register','login'].includes(h) ? h : 'home');
+}
+$('#regForm').onsubmit = async e => { e.preventDefault();
+  const r = await api('/api/register', Object.fromEntries(new FormData(e.target)));
+  if (r.ok) { e.target.reset(); location.hash = 'login'; setTimeout(() => msg($('#logForm'), 'Account created. Log in to continue.', true), 50); }
+  else msg(e.target, r.d.error || 'Could not register.'); };
+$('#logForm').onsubmit = async e => { e.preventDefault();
+  const r = await api('/api/login', Object.fromEntries(new FormData(e.target)));
+  if (r.ok) { setToken(r.d.token); e.target.reset(); location.hash = 'dash'; route(); }
+  else msg(e.target, r.d.error || 'Could not log in.'); };
+addEventListener('hashchange', route); route();
+</script>
+</body>
+</html>
