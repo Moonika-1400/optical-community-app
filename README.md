@@ -1,8 +1,15 @@
 # Optical Community
 
-A professional community website for optometry students, optical professionals,
-trainers/educators and employers. It includes a polished responsive homepage,
-working registration, secure login, persistent sessions and a protected dashboard.
+A LinkedIn-inspired professional network and recruitment platform for the optical
+industry. Optical students, professionals, trainers, shops, companies and recruiters
+can build profiles, share community posts, connect with each other, follow approved
+job openings and receive notifications — all inside the existing Express + SQLite
+application.
+
+The original public site, registration, secure login, persistent sessions and
+branding are preserved. The new authenticated app is a responsive, app-like web
+experience (installable via a web app manifest); it is **not** a native Android/iOS
+build.
 
 ## Stack
 
@@ -11,7 +18,82 @@ working registration, secure login, persistent sessions and a protected dashboar
 - **Database:** SQLite via `better-sqlite3` (file-backed, persistent)
 - **Passwords:** `bcryptjs`, cost factor 12 (configurable)
 - **Sessions:** opaque 256-bit random tokens in `HttpOnly` cookies, stored as SHA-256 hashes
-- **Frontend:** semantic HTML, shared CSS and vanilla JavaScript (no build step)
+- **Frontend:** semantic HTML, shared CSS and vanilla JavaScript modules (no build step)
+
+## Features
+
+### Accounts and roles
+
+Registration offers eight optical roles:
+
+| Role | Value |
+| --- | --- |
+| Optical Student | `student` |
+| Optometrist | `optometrist` |
+| Optician | `optician` |
+| Optical Technician | `optical_technician` |
+| Optical Shop Owner | `shop_owner` |
+| Optical Company | `company` |
+| Trainer / Educator | `trainer` |
+| Recruiter | `recruiter` |
+
+The legacy API values `professional` and `employer` remain accepted so existing
+accounts and clients keep working. Authorization is always enforced on the server;
+role labels are only presentation.
+
+### Community feed
+
+- Text and single-image posts (JPEG/PNG/WebP, validated by MIME **and** magic bytes).
+- Edit and delete your own posts; owners and admins can remove comments.
+- Likes, comments, threaded replies, share links and native sharing where supported.
+- Pagination, search and author filtering.
+- Stored as plain text and escaped when rendered, preventing stored XSS.
+
+### My Network
+
+- Discover members with search and role filters.
+- Send, accept, decline and remove connections.
+- Pending incoming/outgoing counts.
+
+### Jobs and approved publishers
+
+- Only users with the `company`, `trainer` or `recruiter` role are eligible to
+  publish. Eligible publishers must still request approval from an administrator.
+- Admins can approve, reject, revoke or suspend publishing access and set a per-user
+  active job limit (`null` = unlimited). Limits are enforced on the server when a job
+  is created or reopened.
+- Revoking/suspending closes that publisher's active jobs.
+- Public listings show only active, non-expired jobs from non-blocked publishers.
+  Jobs are never fabricated; an empty result is a real empty state.
+- Job detail pages offer application link, contact email and contact phone when the
+  publisher supplied them.
+
+### Notifications
+
+Persistent notifications are created for likes, comments, replies, shares, connection
+requests/acceptance, job access decisions and moderation. Users can mark one or all as
+read; unread counts are available in the app shell.
+
+### Admin Dashboard
+
+Server-protected pages and APIs only (`users.is_admin`), with:
+
+- Real database statistics (users, posts, jobs, permissions, reports, connections).
+- User search and filter, block/unblock/suspend, grant/revoke admin.
+- Publisher approval and job-limit management.
+- Job and comment moderation.
+- Report queue and resolution.
+- Audit log of administrative actions.
+
+Self-lockout guards prevent an admin from blocking, suspending or revoking their own
+admin access. Non-admin page visits redirect to `/home`; non-admin API calls return
+`403`.
+
+### Responsive app shell
+
+The authenticated screens share `views/app.html`, loaded only after the server checks
+the session. It uses a fixed bottom dock on phones (with safe-area padding) and a
+three-column layout on desktop. Admin uses a sidebar and tables on wide screens.
 
 ## Run locally on Windows
 
@@ -28,11 +110,11 @@ Other commands:
 
 ```powershell
 npm run dev    # restart automatically when server files change
-npm test       # full authentication/persistence integration test
+npm test       # authentication + social/recruitment integration tests
 ```
 
-The app reads `.env` automatically. A development `.env` is already present
-locally and is ignored by Git. To recreate it:
+The app reads `.env` automatically. A development `.env` is already present locally
+and is ignored by Git. To recreate it:
 
 ```powershell
 Copy-Item .env.example .env
@@ -47,112 +129,133 @@ Copy-Item .env.example .env
 | `DB_FILE` | SQLite database path | `./optical.db` |
 | `BCRYPT_ROUNDS` | Password hashing cost (10–14) | `12` |
 | `APP_ORIGIN` | Exact allowed browser origin | `http://localhost:3000` |
+| `ADMIN_EMAIL` | Optional: seed this account as an admin on first start | empty |
+| `ADMIN_PASSWORD` | Password for the seeded admin (only used with `ADMIN_EMAIL`) | empty |
+| `UPLOAD_DIR` | Persistent directory for uploaded images | `./public/uploads` |
 
-No JWT signing secret is required. The session cookie contains a random,
-unguessable token, and only its SHA-256 hash is stored in the database.
+No JWT signing secret is required. The session cookie contains a random, unguessable
+token, and only its SHA-256 hash is stored in the database.
+
+## Creating the first administrator
+
+There is no default admin account. To create one, start the server once with
+`ADMIN_EMAIL` and `ADMIN_PASSWORD` set (see `.env.example`). The account is created if
+it does not exist and marked as an administrator. Remove `ADMIN_PASSWORD` from the
+environment afterwards if you prefer; the account persists in the database.
 
 ## Database and migration
 
-The database file is `optical.db` by default. It persists across server restarts
-and is excluded from Git along with its `-wal`/`-shm` files.
+The database file is `optical.db` by default. It persists across restarts and is
+excluded from Git with its `-wal`/`-shm` files.
 
-The previous version already had a `users` table. This version **migrates it in
-place**:
+The migration runs in place on startup and never deletes user rows:
 
-- adds the optional `phone` column if it is missing (existing rows are preserved);
-- keeps the existing `users.id`, `name`, `email`, `role`, `password_hash` and
-  `created_at` fields;
-- adds a `sessions` table with hashed session tokens, expiry and remember-me state.
+- expands the `users.role` check constraint to the new roles while copying all
+  profile, admin and block columns;
+- adds profile fields (`headline`, `bio`, `skills`, experience, education, website,
+  organization details, profile picture);
+- adds `is_admin`, `is_blocked` and `blocked_reason`;
+- creates tables for posts, likes, comments, shares, connections, job permissions,
+  jobs, notifications, reports and administrative actions;
+- adds indexes and only creates missing columns/tables (idempotent).
 
-No user rows are deleted or replaced. If the database file does not exist, it is
-created automatically on first start.
-
-## Authentication design
-
-1. Registration validates name, email, optional phone, role, password length and
-   password confirmation on both the client and server.
-2. Emails are trimmed and lowercased; a unique index prevents duplicate accounts.
-3. Passwords are hashed with bcrypt before insertion. Plain passwords are never
-   stored and hashes are never returned by the API.
-4. Login always performs a bcrypt comparison, including for unknown emails, to
-   reduce account-enumeration timing differences.
-5. On success, a random session token is generated. The browser receives it in an
-   `HttpOnly`, `SameSite=Lax` cookie; production also sets `Secure`. Only a
-   SHA-256 hash of the token is stored in SQLite.
-6. `/api/me` and `/dashboard` verify the session against the database on every
-   request. Refreshing or reopening the page keeps the user logged in.
-7. Without “Keep me signed in”, the cookie has no `Max-Age` and disappears when the
-   browser session ends (token lifetime is capped at 12 hours). With it, the
-   cookie and database session last 30 days.
-8. Logout deletes the session row and clears the cookie, so the token cannot be
-   reused.
-9. All dashboard data is rendered using `textContent`, not HTML injection.
-10. State-changing API requests require JSON, pass a same-origin check and are rate
-    limited.
+If the database file does not exist, it is created automatically on first start.
+Always back up the database file before deploying a schema change.
 
 ## Routes
 
+Public pages: `/`, `/register`, `/login`.
+
 | Method | Route | Access |
 | --- | --- | --- |
-| `GET` | `/` | Public homepage |
-| `GET` | `/register` | Public registration page |
-| `GET` | `/login` | Public login page |
-| `GET` | `/dashboard` | Server-protected dashboard |
+| `GET` | `/dashboard` | Authenticated legacy dashboard (preserved design) |
+| `GET` | `/home` | Authenticated community app shell |
+| `GET` | `/network` | Authenticated app shell |
+| `GET` | `/jobs`, `/jobs/:id` | Authenticated app shell |
+| `GET` | `/create` | Authenticated app shell |
+| `GET` | `/notifications` | Authenticated app shell |
+| `GET` | `/profile`, `/profile/:id` | Authenticated app shell |
+| `GET` | `/organization`, `/organization/:id` | Authenticated app shell |
+| `GET` | `/settings` | Authenticated app shell |
+| `GET` | `/admin`, `/admin/:tab` | Admin only (redirects non-admins to `/home`) |
 | `POST` | `/api/register` | Public, validated and rate limited |
 | `POST` | `/api/login` | Public, rate limited |
 | `GET` | `/api/me` | Authenticated |
 | `POST` | `/api/logout` | Clears session |
 | `GET` | `/api/health` | Health check |
+| `GET/POST/PATCH/DELETE` | `/api/posts`, `/api/posts/:id`, likes, comments, share | Authenticated |
+| `GET` | `/api/network`, connection endpoints | Authenticated |
+| `GET/POST/PATCH/DELETE` | `/api/jobs`, permission endpoints | Authenticated; publishing role- and approval-gated |
+| `GET/POST` | `/api/notifications` | Authenticated |
+| `GET/POST` | `/api/reports` | Authenticated |
+| `GET/PATCH` | `/api/admin/*` | Admin only |
+
+All state-changing API requests require JSON (when a body is present), pass a
+same-origin check and are rate limited.
 
 ## Tests
 
-`npm test` starts the real server against a temporary SQLite database and checks:
+`npm test` starts the real server against throwaway SQLite databases and runs two
+suites:
 
-1. Homepage and auth pages load.
-2. Registration works.
-3. Password is stored as a bcrypt hash and compares correctly.
-4. Plain password/hash never appears in the API response or server logs.
-5. Duplicate email registration is rejected case-insensitively.
-6. Server-side field validation works.
-7. Correct login succeeds and wrong credentials are rejected.
-8. Session token is stored hashed; cookie flags and browser-session behavior are correct.
-9. Refresh-like requests remain authenticated.
-10. Protected page/API rejects anonymous access.
-11. Remember-me creates a persistent cookie/session.
-12. Logout invalidates the session both in the browser and database.
-13. Users and credentials still work after a server restart.
+- `test/auth.test.js` — the original 13 authentication/persistence checks (bcrypt,
+  hashed sessions, duplicate email, validation, remember-me, logout, restart
+  persistence, security headers).
+- `test/features.test.js` — social/recruitment coverage: all eight roles, invalid and
+  duplicate registration, session and admin-route protection, posts/likes/comments/
+  replies/shares, notifications, connections, role-gated job publishing, admin
+  approval, enforced active-job limits, job moderation, block/unblock, audit trail,
+  SQL-injection-safe search and authenticated page routes.
 
-Responsive layout was also checked in headless Chrome at **390px (phone)**,
-**768px (tablet)** and **1440px (desktop)** with zero horizontal overflow.
+The original smoke-tested flows also cover the public marketing pages and static
+assets. Responsive layout has been checked at phone, tablet and desktop widths with
+no horizontal overflow.
 
 ## Project structure
 
 ```
 optical-community-app/
-├─ server.js             Express app, auth API, security middleware
-├─ db.js                 SQLite connection, schema and in-place migration
+├─ server.js              Express app, auth, RBAC, social/jobs/admin APIs, page routes
+├─ db.js                  SQLite connection, schema and in-place migration
 ├─ views/
-│  └─ dashboard.html     Protected dashboard (served only by /dashboard)
+│  ├─ app.html            Community app shell (served only after session check)
+│  └─ dashboard.html      Original signed-in dashboard, preserved
 ├─ public/
-│  ├─ index.html         Homepage
-│  ├─ register.html      Registration page
-│  ├─ login.html         Login page
-│  ├─ css/styles.css     Shared responsive design system
-│  ├─ js/common.js       API helper, nav, password toggles, logout
-│  ├─ js/register.js     Registration validation and submit
-│  ├─ js/login.js        Login validation and redirect
-│  ├─ js/dashboard.js    Loads authenticated profile
-│  └─ assets/favicon.svg
-├─ test/auth.test.js     Integration tests
-├─ .env.example          Safe environment template
-└─ DEPLOYMENT.md         Production deployment guide
+│  ├─ index.html          Public homepage
+│  ├─ register.html       Registration page
+│  ├─ login.html          Login page
+│  ├─ manifest.json       Web app manifest
+│  ├─ css/
+│  │  ├─ styles.css       Public site design system
+│  │  ├─ app.css          Authenticated app shell and feed
+│  │  ├─ app-profile.css  Profiles, organization and settings
+│  │  └─ admin.css        Admin dashboard
+│  ├─ js/
+│  │  ├─ common.js        Public API helper and navigation
+│  │  ├─ app-core.js      Router, utilities, post rendering/interactions
+│  │  ├─ app-home.js      Feed, composer, notifications
+│  │  ├─ app-network.js   Connections and member discovery
+│  │  ├─ app-jobs.js      Jobs browse/detail/publisher flows
+│  │  ├─ app-profile.js   Profile, organization, settings
+│  │  └─ app-admin.js     Admin tabs
+│  └─ uploads/            Validated post/avatar images (runtime)
+├─ test/
+│  ├─ auth.test.js        Authentication/persistence suite
+│  └─ features.test.js    Social/recruitment/admin suite
+├─ .env.example           Safe environment template
+└─ DEPLOYMENT.md          Production deployment guide
 ```
 
 ## Notes and limitations
 
 - Password reset email is intentionally **not** offered because no email delivery
   provider is configured. The UI does not show a fake “Forgot password” link.
-- Rate limiting is in-memory and suitable for a single server instance. Use a
-  shared store (for example Redis) if you scale to multiple instances.
-- SQLite is ideal for this single-instance deployment and persists on a mounted
-  disk. See `DEPLOYMENT.md`.
+- Sample member previews on an otherwise-empty network are clearly labelled
+  “Sample” / “Example profile” and are replaced automatically once real members
+  exist. No mock jobs are ever shown as real openings.
+- Rate limiting is in-memory and suitable for a single server instance. Use a shared
+  store (for example Redis) if you scale to multiple instances.
+- Image uploads are stored on the local filesystem under `public/uploads`; mount that
+  path on persistent storage in production.
+- SQLite is ideal for this single-instance deployment and persists on a mounted disk.
+  See `DEPLOYMENT.md`.

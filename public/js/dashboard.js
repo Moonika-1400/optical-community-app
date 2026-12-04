@@ -9,10 +9,22 @@
   const roleBios = {
     student:
       'You are part of the next generation of optical professionals. Use your account to stay close to the people, guidance and perspective that help you grow.',
-    professional:
-      'Your experience matters. Stay connected to your profession, exchange practical insight and keep building the career you want in optics.',
+    optometrist:
+      'Your clinical expertise matters. Stay connected to your profession, exchange practical insight and keep building the career you want in optics.',
+    optician:
+      'Your craft turns prescriptions into clear vision. Connect with peers, share practical knowledge and keep growing in optical practice.',
+    optical_technician:
+      'Precision and technical skill keep optical care moving. Stay close to the community that values lab, surfacing and equipment expertise.',
+    shop_owner:
+      'You keep optical practices running. Connect with peers, discover talent and stay close to the community shaping the profession.',
+    company:
+      'Your organization helps the optical industry grow. Share opportunities, reach professionals and stay connected to the community.',
     trainer:
       'You help shape the future of optical care. Your account connects you with students and professionals who can learn from your experience.',
+    recruiter:
+      'You connect optical talent with the right opportunities. Reach students, professionals and practices through the community.',
+    professional:
+      'Your experience matters. Stay connected to your profession, exchange practical insight and keep building the career you want in optics.',
     employer:
       'You are connected to the people who make optical practices thrive. Use your account to stay close to the community shaping the profession.'
   };

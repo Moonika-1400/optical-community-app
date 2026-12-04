@@ -146,7 +146,14 @@
       document.querySelectorAll('[data-user-name]').forEach((element) => {
         element.textContent = user.name;
       });
+      document.querySelectorAll('[data-user-role]').forEach((element) => {
+        element.textContent = user.roleLabel || user.role || '';
+      });
     }
+
+    document.querySelectorAll('[data-admin]').forEach((element) => {
+      element.hidden = !user || !user.isAdmin;
+    });
 
     document.dispatchEvent(new CustomEvent('oc:auth', { detail: { user } }));
     return user;

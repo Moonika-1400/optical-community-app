@@ -79,7 +79,18 @@
     ) {
       errors.phone = 'Enter a valid phone number or leave this blank.';
     }
-    if (!['student', 'professional', 'trainer', 'employer'].includes(values.role)) {
+    if (
+      ![
+        'student',
+        'optometrist',
+        'optician',
+        'optical_technician',
+        'shop_owner',
+        'company',
+        'trainer',
+        'recruiter'
+      ].includes(values.role)
+    ) {
       errors.role = 'Choose the role that best describes you.';
     }
     if (values.password.length < 8) {

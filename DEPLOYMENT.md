@@ -1,9 +1,11 @@
 # Deployment guide
 
 Optical Community is a single Node.js service with a file-backed SQLite database.
-The important production constraint is simple: **the database file must live on a
-persistent disk**, and the app must be served over **HTTPS** so the `Secure`
-session cookie works.
+The important production constraints are simple:
+
+1. **The database file must live on a persistent disk.**
+2. **Uploaded images must live on a persistent disk** (or at least survive redeploys).
+3. **The app must be served over HTTPS** so the `Secure` session cookie works.
 
 ## Production environment variables
 
@@ -13,18 +15,29 @@ Set these in your hosting provider (do not commit a real `.env`):
 NODE_ENV=production
 PORT=3000
 DB_FILE=/var/data/optical.db
+UPLOAD_DIR=/var/data/uploads
 BCRYPT_ROUNDS=12
 APP_ORIGIN=https://your-domain.example
+
+# Optional, first boot only:
+ADMIN_EMAIL=you@your-domain.example
+ADMIN_PASSWORD=a-long-unique-password
 ```
 
 Notes:
 
 - `NODE_ENV=production` enables `Secure` session cookies and Express proxy trust.
-- `APP_ORIGIN` must match the public URL exactly, including `https://` and without
-  a trailing slash. Cross-origin state-changing requests are rejected otherwise.
+- `APP_ORIGIN` must match the public URL exactly, including `https://` and without a
+  trailing slash. Cross-origin state-changing requests are rejected otherwise.
 - `DB_FILE` must point inside the provider's mounted persistent disk.
+- `UPLOAD_DIR` defaults to `./public/uploads`; point it at the persistent disk in
+  production. The server creates the `posts/` and `avatars/` subdirectories.
+- `ADMIN_EMAIL` + `ADMIN_PASSWORD` create the first administrator only when the email
+  is not already registered. Remove `ADMIN_PASSWORD` after the first successful boot
+  if you prefer; the account and password hash persist in the database.
 - No JWT/secret key is needed. Session tokens are random and stored hashed.
-- Never commit `.env`, `optical.db`, `optical.db-wal` or `optical.db-shm`.
+- Never commit `.env`, `optical.db`, `optical.db-wal`, `optical.db-shm` or uploaded
+  images.
 
 ## Render (recommended)
 
@@ -40,70 +53,112 @@ Notes:
 5. Add a **persistent disk**:
    - Mount path: `/var/data`
    - Size: 1 GB is enough for a community of this size.
-   - Set `DB_FILE=/var/data/optical.db`.
+   - Set `DB_FILE=/var/data/optical.db` and `UPLOAD_DIR=/var/data/uploads`.
 6. Deploy. Render serves the site over HTTPS, so the session cookie is `Secure`.
-7. Verify:
-   - `https://your-domain.example/` loads.
-   - Register a new account.
-   - Log in and refresh the dashboard.
-   - Log out; `/dashboard` redirects to login.
-   - Restart/redeploy the service and log in again — the account must still exist.
+7. Verify with the deployment checklist below.
 
 > Free Render web services do not include persistent disks. Use a paid instance,
-> or use a platform with a volume. Without a mounted disk, SQLite data is lost on
-> redeploy.
+> or use a platform with a volume. Without a mounted disk, SQLite data and uploads
+> are lost on redeploy.
 
 ## Railway
 
 1. Create a project from the GitHub repository.
 2. Add a volume mounted at `/data`.
-3. Set `DB_FILE=/data/optical.db`.
+3. Set `DB_FILE=/data/optical.db` and `UPLOAD_DIR=/data/uploads`.
 4. Set `NODE_ENV=production` and `APP_ORIGIN=https://<your-railway-domain>`.
-5. Deploy and verify the same checklist as above.
+5. Optionally set `ADMIN_EMAIL`/`ADMIN_PASSWORD` for the first administrator.
+6. Deploy and verify the same checklist as above.
 
 ## Docker / VPS
 
-The repository can run in any Node 20.19+ container or VPS:
+The included `Dockerfile` uses `DB_FILE=/data/optical.db` and
+`UPLOAD_DIR=/data/uploads`. Mount `/data` as a persistent volume.
+
+```bash
+docker build -t optical-community .
+docker run -d \
+  -p 3000:3000 \
+  -v optical-data:/data \
+  -e APP_ORIGIN=https://your-domain.example \
+  -e ADMIN_EMAIL=you@your-domain.example \
+  -e ADMIN_PASSWORD='a-long-unique-password' \
+  --name optical-community \
+  optical-community
+```
+
+Without Docker:
 
 ```bash
 npm ci --omit=dev
 NODE_ENV=production \
 DB_FILE=/data/optical.db \
+UPLOAD_DIR=/data/uploads \
 APP_ORIGIN=https://your-domain.example \
 PORT=3000 \
 node server.js
 ```
 
-Mount `/data` as a persistent volume and place a TLS-terminating reverse proxy
-(Caddy, Nginx, or the platform's HTTPS load balancer) in front of the app. Do not
-run production over plain HTTP, because browsers will refuse to store the
-`Secure` session cookie.
+Place a TLS-terminating reverse proxy (Caddy, Nginx, or the platform's HTTPS load
+balancer) in front of the app. Do not run production over plain HTTP, because
+browsers will refuse to store the `Secure` session cookie.
 
 ## Backups
 
-SQLite keeps the main `optical.db` file plus `optical.db-wal` and
-`optical.db-shm` while running. For a consistent backup:
+SQLite keeps the main `optical.db` file plus `optical.db-wal` and `optical.db-shm`
+while running. For a consistent backup:
 
 ```bash
 sqlite3 /var/data/optical.db ".backup '/var/data/backup-$(date +%F).db'"
 ```
 
-Keep backups outside the container/deployment directory. Restore by stopping the
-service, replacing `optical.db`, and starting it again.
+Also back up `UPLOAD_DIR` (for example `/var/data/uploads`). Keep backups outside the
+container/deployment directory. Restore by stopping the service, replacing the
+database and uploads, and starting it again.
 
 ## Deployment verification checklist
 
+### Authentication and persistence
+
 - [ ] HTTPS URL loads the homepage.
-- [ ] Register creates a user.
+- [ ] Register creates a user with one of the eight optical roles.
 - [ ] Duplicate email is rejected.
-- [ ] Login succeeds with correct credentials.
-- [ ] Wrong password is rejected.
-- [ ] Dashboard survives a browser refresh.
+- [ ] Login succeeds with correct credentials; wrong password is rejected.
+- [ ] The authenticated app survives a browser refresh.
 - [ ] Logout redirects to the public site.
-- [ ] `/dashboard` redirects to `/login` after logout.
-- [ ] Re-deploy/restart preserves the user.
+- [ ] `/home` redirects to `/login` after logout.
+- [ ] Re-deploy/restart preserves users, posts and jobs.
 - [ ] Response includes no password hashes.
 - [ ] `Set-Cookie` includes `HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`.
+
+### Social and jobs
+
+- [ ] Create a post, like it from another account, comment and reply.
+- [ ] Edit/delete your own post; another member cannot edit it.
+- [ ] Send and accept a connection request.
+- [ ] Notifications appear for likes, comments and connections.
+- [ ] A student/optometrist account cannot publish jobs (`403`).
+- [ ] A company/trainer/recruiter cannot publish until an admin approves it.
+- [ ] The configured active-job limit is enforced; `null` allows unlimited.
+- [ ] Revoking a publisher closes their active jobs.
+
+### Admin and safety
+
+- [ ] Set `ADMIN_EMAIL`/`ADMIN_PASSWORD`, log in, and confirm `/admin` loads.
+- [ ] A non-admin visiting `/admin` is redirected to `/home`.
+- [ ] A non-admin calling `/api/admin/stats` receives `403`.
+- [ ] Admin stats match real database counts.
+- [ ] Admin can approve a publisher, block/unblock a user and moderate a job.
+- [ ] Blocked users cannot log in and their sessions are invalidated.
+- [ ] An admin cannot block/suspend/revoke their own admin access.
+- [ ] Admin actions appear in the audit log.
+
+### Layout and assets
+
+- [ ] Phone width has no horizontal overflow and the bottom dock is usable.
+- [ ] Desktop home shows the three-column layout.
+- [ ] Admin tables/sidebar are usable on desktop.
+- [ ] Uploaded post images load from `UPLOAD_DIR`.
 - [ ] No `.env` or database file is present in GitHub.
 
 ## GitHub update
@@ -112,7 +167,7 @@ After reviewing changes:
 
 ```bash
 git add .
-git commit -m "feat: secure optical community site with persistent auth"
+git commit -m "feat: expand optical community into a social and recruitment platform"
 git push origin main
 ```
 
