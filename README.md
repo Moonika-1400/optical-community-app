@@ -95,6 +95,15 @@ The authenticated screens share `views/app.html`, loaded only after the server c
 the session. It uses a fixed bottom dock on phones (with safe-area padding) and a
 three-column layout on desktop. Admin uses a sidebar and tables on wide screens.
 
+### Android and iOS apps (Expo)
+
+The `mobile/` folder is the Expo app for Android and iOS. Login and the home feed
+are native React Native screens that call the same API and reuse the site's theme;
+the remaining features open in an in-app browser until they are converted too. Set
+the public HTTPS URL in `mobile/app.json`, then follow `mobile/README.md` to produce
+an Android APK (`npm run build:apk`), Android AAB (`npm run build:aab`) or iOS IPA
+(`npm run build:ipa`) with EAS.
+
 ## Run locally on Windows
 
 Open PowerShell in the project folder:
@@ -237,11 +246,14 @@ optical-community-app/
 │  │  ├─ app-network.js   Connections and member discovery
 │  │  ├─ app-jobs.js      Jobs browse/detail/publisher flows
 │  │  ├─ app-profile.js   Profile, organization, settings
+│  │  ├─ app-chat.js      Direct and group messaging
+│  │  ├─ app-learning.js  Courses, lessons, live classes, certificates
 │  │  └─ app-admin.js     Admin tabs
 │  └─ uploads/            Validated post/avatar images (runtime)
 ├─ test/
 │  ├─ auth.test.js        Authentication/persistence suite
 │  └─ features.test.js    Social/recruitment/admin suite
+├─ mobile/                Expo app: native login/feed screens + website fallback
 ├─ .env.example           Safe environment template
 └─ DEPLOYMENT.md          Production deployment guide
 ```
