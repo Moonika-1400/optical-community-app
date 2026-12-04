@@ -35,7 +35,9 @@ Notes:
 - `ADMIN_EMAIL` + `ADMIN_PASSWORD` create the first administrator only when the email
   is not already registered. Remove `ADMIN_PASSWORD` after the first successful boot
   if you prefer; the account and password hash persist in the database.
-- No JWT/secret key is needed. Session tokens are random and stored hashed.
+- No JWT/secret key is needed. Session tokens are random and stored hashed in SQLite.
+  Logins last 30 days (90 with remember me) and survive server restarts and redeploys as
+  long as `DB_FILE` points at the persistent disk.
 - Never commit `.env`, `optical.db`, `optical.db-wal`, `optical.db-shm` or uploaded
   images.
 
@@ -138,7 +140,8 @@ database and uploads, and starting it again.
 - [ ] Send and accept a connection request.
 - [ ] Notifications appear for likes, comments and connections.
 - [ ] A student/optometrist account cannot publish jobs (`403`).
-- [ ] A company/trainer/recruiter cannot publish until an admin approves it.
+- [ ] A company/trainer/recruiter can publish immediately; requesting a verified badge
+      keeps the job visible and marks it verified once an admin approves.
 - [ ] The configured active-job limit is enforced; `null` allows unlimited.
 - [ ] Revoking a publisher closes their active jobs.
 

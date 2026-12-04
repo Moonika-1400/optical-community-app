@@ -61,7 +61,7 @@
       </div>
       ${
         course.enrolled
-          ? `<div class="progress-track" aria-label="Course progress"><i style="width:${course.progress}%"></i></div>
+          ? `<div class="progress-track" aria-label="Course progress"><i class="w-${course.progress}"></i></div>
              <span class="qa-meta">${course.completedLessons} of ${course.lessonCount} lessons complete · ${course.progress}%</span>`
           : ''
       }
@@ -150,7 +150,7 @@
     let extra = '';
     if (lesson.kind === 'video') {
       extra = lesson.materialPath
-        ? `<video src="${App.escAttr(lesson.materialPath)}" controls style="width:100%;border-radius:12px"></video>`
+        ? `<video src="${App.escAttr(lesson.materialPath)}" controls class="lesson-video"></video>`
         : lesson.videoUrl
         ? `<a class="btn btn-primary btn-sm" href="${App.escAttr(
             lesson.videoUrl
@@ -552,7 +552,7 @@
           ${
             item.enrolled && item.lessonCount
               ? `<div class="course-progress-block">
-                  <div class="progress-track"><i style="width:${item.progress}%"></i></div>
+                  <div class="progress-track"><i class="w-${item.progress}"></i></div>
                   <span class="qa-meta">${item.completedLessons} of ${item.lessonCount} lessons complete · ${item.progress}%</span>
                 </div>`
               : ''
@@ -986,7 +986,7 @@
         <p class="qa-meta">Issued ${App.esc(App.fullDate(certificate.issuedAt))}</p>
         <span class="certificate-code">${App.esc(certificate.code)}</span>
       </div>
-      <p class="form-help">Anyone can verify this certificate by opening the certificate link with the code above.</p>
+      <p class="form-help">Signed-in members can verify this certificate with the code above.</p>
     </div>`);
     document.title = `Certificate — ${certificate.courseTitle}`;
   };

@@ -110,33 +110,51 @@
         <a class="rail-link" href="/settings">Update your role in Settings</a>
       </section>`;
     }
-    if (permission.status === 'approved') {
-      return `<section class="side-card rail-card">
-        <h2>Job publishing access</h2>
-        <p class="access-line"><span class="status-badge status-verified">Approved</span></p>
-        <p>Active posts: <strong>${access.activeCount || 0}</strong>${
-          access.limit === null ? ' · unlimited' : ` of ${access.limit}`
-        }</p>
-        <button type="button" class="btn btn-primary btn-sm btn-block" data-open-job-form>Post a job</button>
-      </section>`;
-    }
-    if (permission.status === 'pending') {
-      return `<section class="side-card rail-card">
-        <h2>Job publishing access</h2>
-        <p class="access-line"><span class="status-badge status-pending">Pending review</span></p>
-        <p>Your request is with the administrators. You will be notified when it is reviewed.</p>
-      </section>`;
-    }
-    return `<section class="side-card rail-card">
-      <h2>Publish an optical vacancy</h2>
-      <p>Job publishing is approved by an administrator. Request access to post verified opportunities from your organization.</p>
-      <form data-permission-form>
+    if (access.allowed) {
+      const verified = permission.status === 'approved';
+      const notice =
+        permission.status === 'pending'
+          ? '<p class="form-help">Your verified badge request is with the administrators.</p>'
+          : permission.status === 'rejected'
+            ? '<p class="form-help">Your verification request was not approved. You can still publish jobs as an unverified organization.</p>'
+            : '<p class="form-help">Request verification to show a verified employer badge on your listings.</p>';
+      const requestForm =
+        permission.status === 'approved' || permission.status === 'pending'
+          ? ''
+          : `<form data-permission-form>
         <label class="field">
           <span class="field-label">Organization and roles you hire for</span>
           <textarea name="note" rows="3" maxlength="500" placeholder="e.g. Optometrist and optical assistant roles at ClearVision, Lagos"></textarea>
         </label>
-        <button type="submit" class="btn btn-primary btn-sm btn-block">Request publishing access</button>
-      </form>
+        <button type="submit" class="btn btn-secondary btn-sm btn-block">Request verified badge</button>
+      </form>`;
+      return `<section class="side-card rail-card">
+        <h2>Job publishing access</h2>
+        <p class="access-line">${
+          verified
+            ? '<span class="status-badge status-verified">Verified publisher</span>'
+            : permission.status === 'pending'
+              ? '<span class="status-badge status-pending">Verification pending</span>'
+              : '<span class="status-badge status-muted">Unverified publisher</span>'
+        }</p>
+        <p>Active posts: <strong>${access.activeCount || 0}</strong>${
+          access.limit === null ? ' · unlimited' : ` of ${access.limit}`
+        }</p>
+        <button type="button" class="btn btn-primary btn-sm btn-block" data-open-job-form>Post a job</button>
+        ${notice}
+        ${requestForm}
+      </section>`;
+    }
+    if (access.reason === 'limit') {
+      return `<section class="side-card rail-card">
+        <h2>Job publishing access</h2>
+        <p class="access-line"><span class="status-badge status-pending">Limit reached</span></p>
+        <p>You are using all ${access.limit} of your active job posts. Close an existing post or ask an administrator to raise the limit.</p>
+      </section>`;
+    }
+    return `<section class="side-card rail-card">
+      <h2>Publishing paused</h2>
+      <p>An administrator has suspended job publishing for your account. Contact the platform administrator to restore access.</p>
     </section>`;
   }
 
@@ -262,7 +280,7 @@
       <div class="jobs-main">
         <div class="page-head">
           <h1>Optical jobs</h1>
-          <p>Verified opportunities from approved optical companies, trainers and recruiters.</p>
+          <p>Opportunities posted by optical companies, trainers and recruiters. Verified employers are reviewed by administrators.</p>
         </div>
         <div class="jobs-tabs" role="tablist" aria-label="Jobs views">
           <a class="network-tab${activeTab === 'browse' ? ' is-active' : ''}" href="/jobs${query.toString() ? `?${query}` : ''}" role="tab">Browse jobs</a>
@@ -275,11 +293,11 @@
       <aside class="jobs-rail">
         ${permissionData ? permissionCard(permissionData) : ''}
         <section class="side-card rail-card">
-          <h2>How verified jobs work</h2>
+          <h2>How jobs work</h2>
           <ul class="plain-list">
-            <li>Only approved companies, trainers and recruiters can publish.</li>
-            <li>Administrators review publisher access and can revoke it.</li>
-            <li>Each publisher has an active-post limit set by an administrator.</li>
+            <li>Companies, trainers and recruiters can publish vacancies.</li>
+            <li>Administrators verify employers and can pause or revoke publishing.</li>
+            <li>Each publisher may have an active-post limit set by an administrator.</li>
             <li>Report anything misleading so it can be reviewed.</li>
           </ul>
         </section>
@@ -334,10 +352,10 @@
                 icon: '💼',
                 title: 'No job posts yet',
                 text: data.eligible
-                  ? 'Once you are approved to publish, your vacancies will appear here.'
+                  ? 'Publish your first vacancy and it will appear here and on the Jobs board.'
                   : 'Only Optical Companies, Trainers and Recruiters can publish jobs.',
                 action: data.eligible
-                  ? '<a class="btn btn-secondary" href="/jobs">Check your publishing access</a>'
+                  ? '<button type="button" class="btn btn-secondary" data-open-job-form>Post a job</button>'
                   : '<a class="btn btn-secondary" href="/settings">Update your role</a>'
               })
         }
@@ -345,6 +363,7 @@
       App.render(renderJobsLayout(content, { query, permissionData, activeTab }));
       document.title = 'My job posts — Optical Community';
       bindJobListActions();
+      bindPermissionForm();
       return;
     }
 
@@ -364,7 +383,7 @@
     const content = `<section class="feed-card jobs-results">
       <div class="jobs-results-head">
         <h2>${jobs.length} open role${jobs.length === 1 ? '' : 's'}</h2>
-        <span>${filtered ? 'Filtered results' : 'All verified and approved listings'}</span>
+        <span>${filtered ? 'Filtered results' : 'All live listings'}</span>
       </div>
       ${
         jobs.length
@@ -374,7 +393,7 @@
               title: filtered ? 'No roles match these filters' : 'No open roles right now',
               text: filtered
                 ? 'Try a different category, type or location.'
-                : 'Approved organizations will publish verified optical vacancies here. Check back soon.',
+                : 'Optical companies, trainers and recruiters will publish vacancies here. Check back soon.',
               action: filtered
                 ? '<a class="btn btn-secondary" href="/jobs">Clear filters</a>'
                 : '<a class="btn btn-secondary" href="/network">Grow your network</a>'
@@ -384,8 +403,12 @@
     App.render(renderJobsLayout(content, { query, permissionData, activeTab }));
     document.title = 'Optical jobs — Optical Community';
 
-    const permissionForm = document.querySelector('[data-permission-form]');
-    if (permissionForm) {
+    bindJobListActions();
+    bindPermissionForm();
+  };
+
+  function bindPermissionForm() {
+    document.querySelectorAll('[data-permission-form]').forEach((permissionForm) => {
       permissionForm.addEventListener('submit', async (event) => {
         event.preventDefault();
         const submit = permissionForm.querySelector('[type="submit"]');
@@ -395,17 +418,15 @@
             method: 'POST',
             body: { note: permissionForm.note.value }
           });
-          App.toast('Your request has been sent to the administrators.');
+          App.toast('Your verification request has been sent to the administrators.');
           App.reloadRoute();
         } catch (error) {
           App.toast(error.message, 'error');
           submit.disabled = false;
         }
       });
-    }
-
-    bindJobListActions();
-  };
+    });
+  }
 
   function bindJobListActions() {
     document.querySelectorAll('[data-open-job-form]').forEach((button) =>

@@ -17,7 +17,8 @@ build.
 - **Backend:** Express 4
 - **Database:** SQLite via `better-sqlite3` (file-backed, persistent)
 - **Passwords:** `bcryptjs`, cost factor 12 (configurable)
-- **Sessions:** opaque 256-bit random tokens in `HttpOnly` cookies, stored as SHA-256 hashes
+- **Sessions:** opaque 256-bit random tokens in persistent `HttpOnly` cookies (30 days, 90 with
+  remember me), stored as SHA-256 hashes in SQLite so restarts keep users signed in
 - **Frontend:** semantic HTML, shared CSS and vanilla JavaScript modules (no build step)
 
 ## Features
@@ -55,14 +56,17 @@ role labels are only presentation.
 - Send, accept, decline and remove connections.
 - Pending incoming/outgoing counts.
 
-### Jobs and approved publishers
+### Jobs and publishers
 
-- Only users with the `company`, `trainer` or `recruiter` role are eligible to
-  publish. Eligible publishers must still request approval from an administrator.
+- Users with the `company`, `trainer` or `recruiter` role can publish jobs straight
+  away. Other roles cannot publish.
+- Publishers can request a verified badge, which an administrator reviews. Approved
+  publishers show as verified employers; unverified listings stay publicly visible
+  with an "Awaiting verification" badge.
 - Admins can approve, reject, revoke or suspend publishing access and set a per-user
   active job limit (`null` = unlimited). Limits are enforced on the server when a job
   is created or reopened.
-- Revoking/suspending closes that publisher's active jobs.
+- Revoking/suspending closes that publisher's active jobs and pauses new posts.
 - Public listings show only active, non-expired jobs from non-blocked publishers.
   Jobs are never fabricated; an empty result is a real empty state.
 - Job detail pages offer application link, contact email and contact phone when the

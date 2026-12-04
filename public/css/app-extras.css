@@ -366,6 +366,11 @@
   background: linear-gradient(90deg, var(--blue-500), var(--blue-600));
 }
 
+.lesson-video {
+  width: 100%;
+  border-radius: 12px;
+}
+
 .lesson-list {
   display: flex;
   flex-direction: column;

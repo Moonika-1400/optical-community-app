@@ -63,7 +63,7 @@
     const percent = Math.round((filled / fields.length) * 100);
     return `<section class="side-card rail-card completion-card">
       <h2>Profile strength</h2>
-      <div class="completion-bar" role="img" aria-label="Profile ${percent}% complete"><span style="width:${percent}%"></span></div>
+      <div class="completion-bar" role="img" aria-label="Profile ${percent}% complete"><span class="w-${percent}"></span></div>
       <p>${percent}% complete</p>
       ${percent < 100 ? '<a class="rail-link" href="/settings">Complete your profile</a>' : '<p class="form-help">Your profile looks great.</p>'}
     </section>`;

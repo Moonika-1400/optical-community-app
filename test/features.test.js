@@ -425,7 +425,7 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
     assert.ok(acceptedNotice.json.notifications.some((item) => item.type === 'connection_accepted'));
   });
 
-  await t.test('job publishing is role-gated, admin-approved and limit-enforced', async () => {
+  await t.test('job publishing is role-gated, open to eligible roles and limit-enforced', async () => {
     const studentAttempt = await api('/api/jobs', {
       method: 'POST',
       cookie: cookies.student,
@@ -433,13 +433,24 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
     });
     assert.equal(studentAttempt.status, 403);
 
-    const unapproved = await api('/api/jobs', {
+    // Companies, trainers and recruiters can publish immediately as unverified employers.
+    const unverified = await api('/api/jobs', {
       method: 'POST',
       cookie: cookies.company,
-      body: jobBody()
+      body: jobBody({ title: 'Locum Optometrist' })
     });
-    assert.equal(unapproved.status, 403);
+    assert.equal(unverified.status, 201);
+    assert.equal(unverified.json.job.isVerified, false);
+    const unverifiedJobId = unverified.json.job.id;
 
+    const closeUnverified = await api(`/api/jobs/${unverifiedJobId}`, {
+      method: 'PATCH',
+      cookie: cookies.company,
+      body: { status: 'closed' }
+    });
+    assert.equal(closeUnverified.status, 200);
+
+    // Verification is requested separately and still needs administrator review.
     const request = await api('/api/jobs/permission/request', {
       method: 'POST',
       cookie: cookies.company,
@@ -448,12 +459,18 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
     assert.equal(request.status, 201);
     assert.equal(request.json.status, 'pending');
 
-    const stillBlocked = await api('/api/jobs', {
+    const pendingPost = await api('/api/jobs', {
       method: 'POST',
       cookie: cookies.company,
-      body: jobBody()
+      body: jobBody({ title: 'Optical Assistant' })
     });
-    assert.equal(stillBlocked.status, 403);
+    assert.equal(pendingPost.status, 201);
+    assert.equal(pendingPost.json.job.isVerified, false);
+    await api(`/api/jobs/${pendingPost.json.job.id}`, {
+      method: 'PATCH',
+      cookie: cookies.company,
+      body: { status: 'closed' }
+    });
 
     const approve = await api(`/api/admin/job-permissions/${ids.company}`, {
       method: 'PATCH',
@@ -470,6 +487,7 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
       body: jobBody({ title: 'Community Optometrist' })
     });
     assert.equal(firstJob.status, 201);
+    assert.equal(firstJob.json.job.isVerified, true);
     const firstJobId = firstJob.json.job.id;
 
     const limited = await api('/api/jobs', {

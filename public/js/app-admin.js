@@ -129,7 +129,7 @@
                 .map(
                   (role) => `<li>
                     <span>${App.esc(role.label)}</span>
-                    <span class="role-bar"><i style="width:${Math.round((role.count / maxRole) * 100)}%"></i></span>
+                    <span class="role-bar"><i class="w-${Math.round((role.count / maxRole) * 100)}"></i></span>
                     <b>${role.count}</b>
                   </li>`
                 )

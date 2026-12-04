@@ -19,8 +19,11 @@ const BCRYPT_ROUNDS = Math.min(
   Math.max(10, Number.parseInt(process.env.BCRYPT_ROUNDS, 10) || 12)
 );
 const SESSION_COOKIE = 'oc_session';
-const SESSION_DURATION_MS = 12 * 60 * 60 * 1000; // browser session, 12 hour maximum
-const REMEMBER_DURATION_MS = 30 * 24 * 60 * 60 * 1000; // remember me, 30 days
+// Logins last 30 days by default and 90 days with "remember me". The cookie is
+// always persistent so restarting or redeploying the server does not sign people
+// out, and the session row lives in SQLite rather than in server memory.
+const SESSION_DURATION_MS = 30 * 24 * 60 * 60 * 1000; // default login, 30 days
+const REMEMBER_DURATION_MS = 90 * 24 * 60 * 60 * 1000; // remember me, 90 days
 const ALLOWED_ROLES = new Set([
   'student',
   'optometrist',
@@ -526,27 +529,27 @@ function activeJobCount(userId) {
 
 function jobPostingAccess(user) {
   if (user.isAdmin) {
-    return { allowed: true, status: 'approved', activeCount: activeJobCount(user.id), limit: null, isAdmin: true };
+    return { allowed: true, status: 'approved', activeCount: activeJobCount(user.id), limit: null, isAdmin: true, verified: true };
   }
   if (!isJobEligibleRole(user.role)) {
     return { allowed: false, reason: 'role', status: 'not-eligible', activeCount: activeJobCount(user.id), limit: null };
   }
   const permission = getJobPermission(user.id);
-  if (!permission || permission.status !== 'approved') {
-    return {
-      allowed: false,
-      reason: permission ? permission.status : 'none',
-      status: permission ? permission.status : 'none',
-      activeCount: activeJobCount(user.id),
-      limit: permission ? permission.job_limit : null
-    };
-  }
   const activeCount = activeJobCount(user.id);
-  const limit = permission.job_limit;
-  if (limit !== null && activeCount >= limit) {
-    return { allowed: false, reason: 'limit', status: 'approved', activeCount, limit };
+  const status = permission ? permission.status : 'none';
+  const limit = permission ? permission.job_limit : null;
+
+  // Suspended or revoked publishers stay blocked until an administrator restores access.
+  if (status === 'suspended' || status === 'revoked') {
+    return { allowed: false, reason: status, status, activeCount, limit };
   }
-  return { allowed: true, status: 'approved', activeCount, limit };
+
+  // Eligible companies, trainers and recruiters can publish straight away;
+  // administrator approval adds the verified badge and an optional post limit.
+  if (limit !== null && activeCount >= limit) {
+    return { allowed: false, reason: 'limit', status, activeCount, limit };
+  }
+  return { allowed: true, status, activeCount, limit, verified: status === 'approved' };
 }
 
 function permissionPayload(userId) {
@@ -716,14 +719,13 @@ function createSession(userId, remember) {
 }
 
 function sessionCookieOptions(remember) {
-  const options = {
+  return {
     httpOnly: true,
     secure: IS_PRODUCTION,
     sameSite: 'lax',
-    path: '/'
+    path: '/',
+    maxAge: remember ? REMEMBER_DURATION_MS : SESSION_DURATION_MS
   };
-  if (remember) options.maxAge = REMEMBER_DURATION_MS;
-  return options;
 }
 
 function setSessionCookie(res, session) {
@@ -1799,7 +1801,7 @@ app.post('/api/jobs', requireAuth, (req, res, next) => {
         });
       }
       return res.status(403).json({
-        error: 'Your organization is not approved to publish jobs yet. Request access from the Jobs page.'
+        error: 'An administrator has suspended job publishing for your account. Contact the administrator to restore it.'
       });
     }
 
@@ -1858,8 +1860,10 @@ app.patch('/api/jobs/:id', requireAuth, (req, res, next) => {
     if (wantsActivation && existing.user_id === req.user.id && !req.user.isAdmin) {
       const access = jobPostingAccess(req.user);
       const activeExcludingThis = activeJobCount(req.user.id) - (effectiveJobStatus(existing) === 'active' ? 1 : 0);
-      if (access.status !== 'approved') {
-        return res.status(403).json({ error: 'Your organization is not approved to publish jobs.' });
+      if (!access.allowed && access.reason !== 'limit') {
+        return res.status(403).json({
+          error: 'An administrator has suspended job publishing for your account. Contact the administrator to restore it.'
+        });
       }
       if (access.limit !== null && activeExcludingThis >= access.limit) {
         return res.status(403).json({

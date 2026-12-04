@@ -260,7 +260,7 @@ test('Optical Community authentication and persistence flow', async (t) => {
     assert.match(header, /HttpOnly/i);
     assert.match(header, /SameSite=Lax/i);
     assert.match(header, /Path=\//i);
-    assert.doesNotMatch(header, /Max-Age=/i, 'non-remembered login uses a browser session cookie');
+    assert.match(header, /Max-Age=/i, 'login sets a persistent cookie so updates do not sign users out');
   });
 
   await t.test('session tokens are stored hashed, never raw', async () => {
