@@ -12,6 +12,8 @@ const bcrypt = require('bcryptjs');
 const db = require('./db');
 
 const app = express();
+
+
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PRODUCTION = process.env.NODE_ENV === 'production';
 const BCRYPT_ROUNDS = Math.min(
@@ -173,7 +175,7 @@ app.use(express.json({ limit: '12mb' }));
 
 // State-changing requests must be JSON and same-origin. Combined with the
 // SameSite=Lax session cookie this blocks common CSRF and form-based attacks.
-app.use((req, res, next) => {
+app.use(async (req, res, next) => {
   if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) return next();
   // Only body-bearing requests must be JSON. A bodyless DELETE (for example
   // removing a post or connection) is legitimate and has no content type.
@@ -186,9 +188,13 @@ app.use((req, res, next) => {
   if (origin) {
     let allowedOrigin;
     try {
-      allowedOrigin = process.env.APP_ORIGIN
-        ? new URL(process.env.APP_ORIGIN).origin
-        : `${req.protocol}://${req.get('host')}`;
+      if (process.env.APP_ORIGIN) {
+        allowedOrigin = new URL(process.env.APP_ORIGIN).origin;
+      } else if (IS_PRODUCTION) {
+        return res.status(500).json({ error: 'APP_ORIGIN must be configured in production.' });
+      } else {
+        allowedOrigin = `${req.protocol}://${req.get('host')}`;
+      }
     } catch {
       return res.status(500).json({ error: 'Server origin is not configured correctly.' });
     }
@@ -250,6 +256,26 @@ const registerLimiter = createRateLimiter({
   windowMs: 60 * 60 * 1000,
   max: 10,
   message: 'Too many accounts created from this connection. Please try again later.'
+});
+const postLimiter = createRateLimiter({
+  windowMs: 60 * 60 * 1000,
+  max: 60,
+  message: 'Too many posts or comments created. Please try again later.'
+});
+const jobLimiter = createRateLimiter({
+  windowMs: 60 * 60 * 1000,
+  max: 30,
+  message: 'Too many job actions. Please try again later.'
+});
+const chatLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  max: 60,
+  message: 'Too many chat messages. Please slow down.'
+});
+const adminLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  max: 120,
+  message: 'Too many administrative requests. Please try again later.'
 });
 
 function normalizeEmail(value) {
@@ -477,35 +503,35 @@ function removeUpload(relativePath) {
   fs.promises.unlink(absolute).catch(() => {});
 }
 
-function createNotification(userId, { actorId = null, type, title, body = '', link = '' }) {
+async function createNotification(userId, { actorId = null, type, title, body = '', link = '' }) {
   if (!userId || Number(userId) === Number(actorId)) return;
-  db.prepare(
+  await db.prepare(
     `INSERT INTO notifications (user_id, actor_id, type, title, body, link)
      VALUES (?, ?, ?, ?, ?, ?)`
   ).run(userId, actorId || null, type, safeText(title, 200), optionalText(body, 500), optionalText(link, 300));
 }
 
-function adminUserIds() {
-  return db
+async function adminUserIds() {
+  return (await db
     .prepare('SELECT id FROM users WHERE is_admin = 1 AND is_blocked = 0')
     .all()
-    .map((row) => row.id);
+  ).map((row) => row.id);
 }
 
-function notifyAdmins(payload) {
-  for (const id of adminUserIds()) createNotification(id, payload);
+async function notifyAdmins(payload) {
+  for (const id of await adminUserIds()) createNotification(id, payload);
 }
 
-function logAdminAction(req, action, targetType = null, targetId = null, details = '') {
-  db.prepare(
+async function logAdminAction(req, action, targetType = null, targetId = null, details = '') {
+  await db.prepare(
     `INSERT INTO admin_actions (admin_id, action, target_type, target_id, details)
      VALUES (?, ?, ?, ?, ?)`
   ).run(req.user.id, action, targetType, targetId, optionalText(details, 1000));
 }
 
-function getJobPermission(userId) {
+async function getJobPermission(userId) {
   return (
-    db
+    await db
       .prepare(
         `SELECT jp.*, reviewer.name AS reviewer_name
          FROM job_permissions jp
@@ -516,26 +542,26 @@ function getJobPermission(userId) {
   );
 }
 
-function activeJobCount(userId) {
-  return db
+async function activeJobCount(userId) {
+  return (await db
     .prepare(
       `SELECT COUNT(*) AS count FROM jobs
        WHERE user_id = ?
          AND status = 'active'
          AND (deadline IS NULL OR deadline = '' OR deadline >= date('now'))`
     )
-    .get(userId).count;
+    .get(userId)).count;
 }
 
-function jobPostingAccess(user) {
+async function jobPostingAccess(user) {
   if (user.isAdmin) {
-    return { allowed: true, status: 'approved', activeCount: activeJobCount(user.id), limit: null, isAdmin: true, verified: true };
+    return { allowed: true, status: 'approved', activeCount: await activeJobCount(user.id), limit: null, isAdmin: true, verified: true };
   }
   if (!isJobEligibleRole(user.role)) {
-    return { allowed: false, reason: 'role', status: 'not-eligible', activeCount: activeJobCount(user.id), limit: null };
+    return { allowed: false, reason: 'role', status: 'not-eligible', activeCount: await activeJobCount(user.id), limit: null };
   }
-  const permission = getJobPermission(user.id);
-  const activeCount = activeJobCount(user.id);
+  const permission = await getJobPermission(user.id);
+  const activeCount = await activeJobCount(user.id);
   const status = permission ? permission.status : 'none';
   const limit = permission ? permission.job_limit : null;
 
@@ -552,9 +578,9 @@ function jobPostingAccess(user) {
   return { allowed: true, status, activeCount, limit, verified: status === 'approved' };
 }
 
-function permissionPayload(userId) {
-  const permission = getJobPermission(userId);
-  const activeCount = activeJobCount(userId);
+async function permissionPayload(userId) {
+  const permission = await getJobPermission(userId);
+  const activeCount = await activeJobCount(userId);
   return {
     status: permission ? permission.status : 'none',
     jobLimit: permission ? permission.job_limit : null,
@@ -594,8 +620,8 @@ function publicJob(row, viewer) {
     salary: row.salary || '',
     deadline: row.deadline || '',
     applicationLink: row.application_link || '',
-    contactEmail: row.contact_email || '',
-    contactPhone: row.contact_phone || '',
+    contactEmail: (viewer && (viewer.isAdmin || viewer.id === row.user_id)) ? (row.contact_email || '') : '',
+    contactPhone: (viewer && (viewer.isAdmin || viewer.id === row.user_id)) ? (row.contact_phone || '') : '',
     status: row.status,
     effectiveStatus: effectiveJobStatus(row),
     isVerified: verified,
@@ -622,12 +648,12 @@ function profileRowQuery() {
     FROM users u`;
 }
 
-function getProfileRow(id) {
-  return db.prepare(`${profileRowQuery()} WHERE u.id = ?`).get(id) || null;
+async function getProfileRow(id) {
+  return (await db.prepare(`${profileRowQuery()} WHERE u.id = ?`).get(id)) || null;
 }
 
-function relationStatus(viewerId, otherId) {
-  const row = db
+async function relationStatus(viewerId, otherId) {
+  const row = await db
     .prepare(
       `SELECT requester_id, receiver_id, status FROM connections
        WHERE (requester_id = ? AND receiver_id = ?)
@@ -704,14 +730,14 @@ function publicComment(row, viewer, postOwnerId) {
   };
 }
 
-function createSession(userId, remember) {
+async function createSession(userId, remember) {
   const token = crypto.randomBytes(32).toString('base64url');
   const now = Date.now();
   const expiresAt = new Date(now + (remember ? REMEMBER_DURATION_MS : SESSION_DURATION_MS)).toISOString();
   const nowIso = new Date(now).toISOString();
 
-  db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(nowIso);
-  db.prepare(
+  await db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(nowIso);
+  await db.prepare(
     'INSERT INTO sessions (token_hash, user_id, remember, expires_at, last_seen_at) VALUES (?, ?, ?, ?, ?)'
   ).run(hashSessionToken(token), userId, remember ? 1 : 0, expiresAt, nowIso);
 
@@ -741,11 +767,11 @@ function clearSessionCookie(res) {
   });
 }
 
-function getSession(req) {
+async function getSession(req) {
   const token = req.cookies?.[SESSION_COOKIE];
   if (!token || typeof token !== 'string' || token.length > 128) return null;
 
-  const row = db
+  const row = await db
     .prepare(
       `SELECT
          s.id AS session_id,
@@ -763,13 +789,13 @@ function getSession(req) {
 
   if (!row) return null;
   if (Date.parse(row.expires_at) <= Date.now()) {
-    db.prepare('DELETE FROM sessions WHERE id = ?').run(row.session_id);
+    await db.prepare('DELETE FROM sessions WHERE id = ?').run(row.session_id);
     return null;
   }
 
   const now = Date.now();
   if (!row.last_seen_at || now - Date.parse(row.last_seen_at) > 60 * 60 * 1000) {
-    db.prepare('UPDATE sessions SET last_seen_at = ? WHERE id = ?').run(
+    await db.prepare('UPDATE sessions SET last_seen_at = ? WHERE id = ?').run(
       new Date(now).toISOString(),
       row.session_id
     );
@@ -781,15 +807,15 @@ function getSession(req) {
   };
 }
 
-function requireAuth(req, res, next) {
-  const session = getSession(req);
+async function requireAuth(req, res, next) {
+  const session = await getSession(req);
   if (!session) {
     res.set('Cache-Control', 'no-store');
     return res.status(401).json({ error: 'Please log in to continue.' });
   }
   if (session.user.isBlocked) {
     clearSessionCookie(res);
-    db.prepare('DELETE FROM sessions WHERE id = ?').run(session.id);
+    await db.prepare('DELETE FROM sessions WHERE id = ?').run(session.id);
     res.set('Cache-Control', 'no-store');
     return res.status(403).json({ error: 'Your account has been blocked. Please contact the administrator.' });
   }
@@ -798,15 +824,15 @@ function requireAuth(req, res, next) {
   return next();
 }
 
-function requireAuthPage(req, res, next) {
-  const session = getSession(req);
+async function requireAuthPage(req, res, next) {
+  const session = await getSession(req);
   if (!session) {
     const nextPath = encodeURIComponent(req.originalUrl || '/home');
     return res.redirect(302, `/login?next=${nextPath}`);
   }
   if (session.user.isBlocked) {
     clearSessionCookie(res);
-    db.prepare('DELETE FROM sessions WHERE id = ?').run(session.id);
+    await db.prepare('DELETE FROM sessions WHERE id = ?').run(session.id);
     return res.redirect(302, '/login?blocked=1');
   }
   req.user = session.user;
@@ -882,11 +908,10 @@ app.post('/api/register', registerLimiter, async (req, res, next) => {
       });
     }
 
-    const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(data.email);
+    const existing = await db.prepare('SELECT id FROM users WHERE email = ?').get(data.email);
     if (existing) {
       return res.status(409).json({
-        error: 'An account with this email already exists. Please log in instead.',
-        fields: { email: 'This email is already registered.' }
+        error: 'Unable to create an account with these details. If an account already exists, please log in instead.'
       });
     }
 
@@ -894,7 +919,7 @@ app.post('/api/register', registerLimiter, async (req, res, next) => {
 
     let result;
     try {
-      result = db
+      result = await db
         .prepare(
           'INSERT INTO users (name, email, phone, role, password_hash) VALUES (?, ?, ?, ?, ?)'
         )
@@ -902,8 +927,7 @@ app.post('/api/register', registerLimiter, async (req, res, next) => {
     } catch (error) {
       if (String(error.code || '').startsWith('SQLITE_CONSTRAINT')) {
         return res.status(409).json({
-          error: 'An account with this email already exists. Please log in instead.',
-          fields: { email: 'This email is already registered.' }
+          error: 'Unable to create an account with these details. If an account already exists, please log in instead.'
         });
       }
       throw error;
@@ -933,7 +957,7 @@ app.post('/api/login', loginLimiter, async (req, res, next) => {
       return res.status(400).json({ error: 'Enter your email address and password.' });
     }
 
-    const user = db
+    const user = await db
       .prepare(
         `SELECT id, name, email, phone, role, password_hash, created_at,
                 bio, headline, skills, experience, location, education, website,
@@ -959,7 +983,7 @@ app.post('/api/login', loginLimiter, async (req, res, next) => {
       });
     }
 
-    const session = createSession(user.id, remember);
+    const session = await createSession(user.id, remember);
     setSessionCookie(res, session);
     res.set('Cache-Control', 'no-store');
     return res.json({ ok: true, user: publicUser(user) });
@@ -968,16 +992,16 @@ app.post('/api/login', loginLimiter, async (req, res, next) => {
   }
 });
 
-app.get('/api/me', requireAuth, (req, res) => {
+app.get('/api/me', requireAuth, async (req, res) => {
   res.set('Cache-Control', 'no-store');
   return res.json({ user: req.user });
 });
 
-app.post('/api/logout', (req, res, next) => {
+app.post('/api/logout', async (req, res, next) => {
   try {
     const token = req.cookies?.[SESSION_COOKIE];
     if (token && typeof token === 'string') {
-      db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashSessionToken(token));
+      await db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashSessionToken(token));
     }
     clearSessionCookie(res);
     res.set('Cache-Control', 'no-store');
@@ -987,7 +1011,7 @@ app.post('/api/logout', (req, res, next) => {
   }
 });
 
-app.get('/api/health', (req, res) => {
+app.get('/api/health', async (req, res) => {
   res.set('Cache-Control', 'no-store');
   return res.json({ ok: true });
 });
@@ -996,7 +1020,7 @@ app.get('/api/health', (req, res) => {
 // Profile API
 // ---------------------------------------------------------------------------
 
-app.patch('/api/profile', requireAuth, (req, res, next) => {
+app.patch('/api/profile', requireAuth, async (req, res, next) => {
   try {
     const body = req.body || {};
     const errors = {};
@@ -1058,10 +1082,10 @@ app.patch('/api/profile', requireAuth, (req, res, next) => {
     const assignments = columns.map((column) => `${column} = ?`).join(', ');
     const values = columns.map((column) => updates[column]);
     values.push(req.user.id);
-    db.prepare(`UPDATE users SET ${assignments} WHERE id = ?`).run(...values);
+    await db.prepare(`UPDATE users SET ${assignments} WHERE id = ?`).run(...values);
 
     if (updates.role && !isJobEligibleRole(updates.role)) {
-      db.prepare(
+      await db.prepare(
         `UPDATE job_permissions SET status = 'suspended', reviewed_at = ?
          WHERE user_id = ? AND status IN ('approved','pending')`
       ).run(new Date().toISOString(), req.user.id);
@@ -1100,19 +1124,19 @@ app.post('/api/profile/password', requireAuth, async (req, res, next) => {
       return res.status(400).json({ error: 'The new passwords do not match.' });
     }
 
-    const row = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(req.user.id);
+    const row = await db.prepare('SELECT password_hash FROM users WHERE id = ?').get(req.user.id);
     const matches = await bcrypt.compare(currentPassword, row.password_hash);
     if (!matches) {
       return res.status(401).json({ error: 'Your current password is incorrect.' });
     }
 
     const hash = await bcrypt.hash(newPassword, BCRYPT_ROUNDS);
-    db.prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?').run(
+    await db.prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?').run(
       hash,
       new Date().toISOString(),
       req.user.id
     );
-    db.prepare('DELETE FROM sessions WHERE user_id = ? AND id != ?').run(
+    await db.prepare('DELETE FROM sessions WHERE user_id = ? AND id != ?').run(
       req.user.id,
       req.sessionId
     );
@@ -1122,9 +1146,9 @@ app.post('/api/profile/password', requireAuth, async (req, res, next) => {
   }
 });
 
-app.post('/api/profile/logout-all', requireAuth, (req, res, next) => {
+app.post('/api/profile/logout-all', requireAuth, async (req, res, next) => {
   try {
-    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(req.user.id);
+    await db.prepare('DELETE FROM sessions WHERE user_id = ?').run(req.user.id);
     clearSessionCookie(res);
     return res.json({ ok: true });
   } catch (error) {
@@ -1132,7 +1156,7 @@ app.post('/api/profile/logout-all', requireAuth, (req, res, next) => {
   }
 });
 
-app.get('/api/users/:id', requireAuth, (req, res) => {
+app.get('/api/users/:id', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
   if (!Number.isFinite(id)) return res.status(404).json({ error: 'Profile not found.' });
   const row = getProfileRow(id);
@@ -1141,7 +1165,7 @@ app.get('/api/users/:id', requireAuth, (req, res) => {
   }
   return res.json({
     user: publicProfile(row, req.user),
-    relation: relationStatus(req.user.id, id),
+    relation: await relationStatus(req.user.id, id),
     isSelf: id === req.user.id
   });
 });
@@ -1150,7 +1174,7 @@ app.get('/api/users/:id', requireAuth, (req, res) => {
 // Community feed API
 // ---------------------------------------------------------------------------
 
-app.get('/api/posts', requireAuth, (req, res) => {
+app.get('/api/posts', requireAuth, async (req, res) => {
   const limit = positiveInt(req.query.limit, 20, 50);
   const before = Number.parseInt(req.query.before, 10);
   const author = Number.parseInt(req.query.author, 10);
@@ -1173,22 +1197,22 @@ app.get('/api/posts', requireAuth, (req, res) => {
   sql += ' ORDER BY p.id DESC LIMIT ?';
   params.push(limit);
 
-  const rows = db.prepare(sql).all(...params);
+  const rows = await db.prepare(sql).all(...params);
   return res.json({
     posts: rows.map((row) => publicPost(row, req.user)),
     nextBefore: rows.length === limit ? rows[rows.length - 1].id : null
   });
 });
 
-app.get('/api/posts/:id', requireAuth, (req, res) => {
+app.get('/api/posts/:id', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
   if (!Number.isFinite(id)) return res.status(404).json({ error: 'Post not found.' });
-  const row = db.prepare(`${postSelect(req.user.id)} AND p.id = ?`).get(req.user.id, id);
+  const row = await db.prepare(`${postSelect(req.user.id)} AND p.id = ?`).get(req.user.id, id);
   if (!row) return res.status(404).json({ error: 'Post not found.' });
   return res.json({ post: publicPost(row, req.user) });
 });
 
-app.post('/api/posts', requireAuth, (req, res, next) => {
+app.post('/api/posts', postLimiter, requireAuth, async (req, res, next) => {
   try {
     if (exceedsLength(req.body?.content, 3000)) {
       return res.status(400).json({
@@ -1203,10 +1227,10 @@ app.post('/api/posts', requireAuth, (req, res, next) => {
     }
 
     const imagePath = imageInput ? saveImageDataUrl(imageInput, 'posts') : null;
-    const result = db
+    const result = await db
       .prepare('INSERT INTO posts (user_id, content, image_path) VALUES (?, ?, ?)')
       .run(req.user.id, content, imagePath);
-    const row = db
+    const row = await db
       .prepare(`${postSelect(req.user.id)} AND p.id = ?`)
       .get(req.user.id, result.lastInsertRowid);
     return res.status(201).json({ ok: true, post: publicPost(row, req.user) });
@@ -1215,10 +1239,10 @@ app.post('/api/posts', requireAuth, (req, res, next) => {
   }
 });
 
-app.patch('/api/posts/:id', requireAuth, (req, res, next) => {
+app.patch('/api/posts/:id', requireAuth, async (req, res, next) => {
   try {
     const id = Number.parseInt(req.params.id, 10);
-    const post = db.prepare('SELECT * FROM posts WHERE id = ?').get(id);
+    const post = await db.prepare('SELECT * FROM posts WHERE id = ?').get(id);
     if (!post) return res.status(404).json({ error: 'Post not found.' });
     if (post.user_id !== req.user.id) {
       return res.status(403).json({ error: 'You can only edit your own posts.' });
@@ -1242,7 +1266,7 @@ app.patch('/api/posts/:id', requireAuth, (req, res, next) => {
       return res.status(400).json({ error: 'A post needs text or an image.' });
     }
 
-    db.prepare('UPDATE posts SET content = ?, image_path = ?, updated_at = ? WHERE id = ?').run(
+    await db.prepare('UPDATE posts SET content = ?, image_path = ?, updated_at = ? WHERE id = ?').run(
       content,
       imagePath,
       new Date().toISOString(),
@@ -1250,21 +1274,21 @@ app.patch('/api/posts/:id', requireAuth, (req, res, next) => {
     );
     if (post.image_path && post.image_path !== imagePath) removeUpload(post.image_path);
 
-    const row = db.prepare(`${postSelect(req.user.id)} AND p.id = ?`).get(req.user.id, id);
+    const row = await db.prepare(`${postSelect(req.user.id)} AND p.id = ?`).get(req.user.id, id);
     return res.json({ ok: true, post: publicPost(row, req.user) });
   } catch (error) {
     return next(error);
   }
 });
 
-app.delete('/api/posts/:id', requireAuth, (req, res) => {
+app.delete('/api/posts/:id', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
-  const post = db.prepare('SELECT * FROM posts WHERE id = ?').get(id);
+  const post = await db.prepare('SELECT * FROM posts WHERE id = ?').get(id);
   if (!post) return res.status(404).json({ error: 'Post not found.' });
   if (post.user_id !== req.user.id && !req.user.isAdmin) {
     return res.status(403).json({ error: 'You can only delete your own posts.' });
   }
-  db.prepare('DELETE FROM posts WHERE id = ?').run(id);
+  await db.prepare('DELETE FROM posts WHERE id = ?').run(id);
   if (post.image_path) removeUpload(post.image_path);
   if (req.user.isAdmin && post.user_id !== req.user.id) {
     logAdminAction(req, 'post.delete', 'post', id, 'Removed a community post');
@@ -1279,20 +1303,20 @@ app.delete('/api/posts/:id', requireAuth, (req, res) => {
   return res.json({ ok: true });
 });
 
-app.post('/api/posts/:id/like', requireAuth, (req, res) => {
+app.post('/api/posts/:id/like', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
-  const post = db.prepare('SELECT id, user_id FROM posts WHERE id = ?').get(id);
+  const post = await db.prepare('SELECT id, user_id FROM posts WHERE id = ?').get(id);
   if (!post) return res.status(404).json({ error: 'Post not found.' });
 
-  const existing = db
+  const existing = await db
     .prepare('SELECT id FROM post_likes WHERE post_id = ? AND user_id = ?')
     .get(id, req.user.id);
   let liked;
   if (existing) {
-    db.prepare('DELETE FROM post_likes WHERE id = ?').run(existing.id);
+    await db.prepare('DELETE FROM post_likes WHERE id = ?').run(existing.id);
     liked = false;
   } else {
-    db.prepare('INSERT INTO post_likes (post_id, user_id) VALUES (?, ?)').run(id, req.user.id);
+    await db.prepare('INSERT INTO post_likes (post_id, user_id) VALUES (?, ?)').run(id, req.user.id);
     liked = true;
     createNotification(post.user_id, {
       actorId: req.user.id,
@@ -1302,17 +1326,17 @@ app.post('/api/posts/:id/like', requireAuth, (req, res) => {
       link: '/home'
     });
   }
-  const likeCount = db
+  const likeCount = (await db
     .prepare('SELECT COUNT(*) AS count FROM post_likes WHERE post_id = ?')
-    .get(id).count;
+    .get(id)).count;
   return res.json({ ok: true, liked, likeCount });
 });
 
-app.get('/api/posts/:id/comments', requireAuth, (req, res) => {
+app.get('/api/posts/:id/comments', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
-  const post = db.prepare('SELECT id, user_id FROM posts WHERE id = ?').get(id);
+  const post = await db.prepare('SELECT id, user_id FROM posts WHERE id = ?').get(id);
   if (!post) return res.status(404).json({ error: 'Post not found.' });
-  const rows = db
+  const rows = await db
     .prepare(
       `SELECT c.*, u.name AS author_name, u.role AS author_role,
               u.profile_picture AS author_picture
@@ -1328,9 +1352,9 @@ app.get('/api/posts/:id/comments', requireAuth, (req, res) => {
   });
 });
 
-app.post('/api/posts/:id/comments', requireAuth, (req, res) => {
+app.post('/api/posts/:id/comments', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
-  const post = db.prepare('SELECT id, user_id FROM posts WHERE id = ?').get(id);
+  const post = await db.prepare('SELECT id, user_id FROM posts WHERE id = ?').get(id);
   if (!post) return res.status(404).json({ error: 'Post not found.' });
 
   if (exceedsLength(req.body?.content, 1000)) {
@@ -1345,17 +1369,17 @@ app.post('/api/posts/:id/comments', requireAuth, (req, res) => {
   const parentId = Number.parseInt(req.body?.parentId, 10);
   let parent = null;
   if (Number.isFinite(parentId)) {
-    parent = db
+    parent = await db
       .prepare('SELECT id, user_id FROM post_comments WHERE id = ? AND post_id = ?')
       .get(parentId, id);
     if (!parent) return res.status(400).json({ error: 'The comment you replied to no longer exists.' });
   }
 
-  const result = db
+  const result = await db
     .prepare('INSERT INTO post_comments (post_id, user_id, parent_id, content) VALUES (?, ?, ?, ?)')
     .run(id, req.user.id, parent ? parent.id : null, content);
 
-  const row = db
+  const row = await db
     .prepare(
       `SELECT c.*, u.name AS author_name, u.role AS author_role,
               u.profile_picture AS author_picture
@@ -1386,9 +1410,9 @@ app.post('/api/posts/:id/comments', requireAuth, (req, res) => {
   });
 });
 
-app.delete('/api/comments/:id', requireAuth, (req, res) => {
+app.delete('/api/comments/:id', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
-  const row = db
+  const row = await db
     .prepare(
       `SELECT c.*, p.user_id AS post_owner_id FROM post_comments c
        JOIN posts p ON p.id = c.post_id WHERE c.id = ?`
@@ -1398,18 +1422,18 @@ app.delete('/api/comments/:id', requireAuth, (req, res) => {
   if (row.user_id !== req.user.id && row.post_owner_id !== req.user.id && !req.user.isAdmin) {
     return res.status(403).json({ error: 'You cannot delete this comment.' });
   }
-  db.prepare('DELETE FROM post_comments WHERE id = ?').run(id);
+  await db.prepare('DELETE FROM post_comments WHERE id = ?').run(id);
   if (req.user.isAdmin && row.user_id !== req.user.id) {
     logAdminAction(req, 'comment.delete', 'comment', id, 'Removed a community comment');
   }
   return res.json({ ok: true });
 });
 
-app.post('/api/posts/:id/share', requireAuth, (req, res) => {
+app.post('/api/posts/:id/share', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
-  const post = db.prepare('SELECT id, user_id FROM posts WHERE id = ?').get(id);
+  const post = await db.prepare('SELECT id, user_id FROM posts WHERE id = ?').get(id);
   if (!post) return res.status(404).json({ error: 'Post not found.' });
-  db.prepare('INSERT INTO post_shares (post_id, user_id) VALUES (?, ?)').run(id, req.user.id);
+  await db.prepare('INSERT INTO post_shares (post_id, user_id) VALUES (?, ?)').run(id, req.user.id);
   createNotification(post.user_id, {
     actorId: req.user.id,
     type: 'share',
@@ -1417,9 +1441,9 @@ app.post('/api/posts/:id/share', requireAuth, (req, res) => {
     body: 'Your post is reaching more people in the community.',
     link: '/home#post-' + id
   });
-  const shareCount = db
+  const shareCount = (await db
     .prepare('SELECT COUNT(*) AS count FROM post_shares WHERE post_id = ?')
-    .get(id).count;
+    .get(id)).count;
   return res.json({ ok: true, shareCount, url: `/home#post-${id}` });
 });
 
@@ -1427,7 +1451,7 @@ app.post('/api/posts/:id/share', requireAuth, (req, res) => {
 // Network and connections API
 // ---------------------------------------------------------------------------
 
-app.get('/api/network', requireAuth, (req, res) => {
+app.get('/api/network', requireAuth, async (req, res) => {
   const search = optionalText(req.query.search, 120);
   const role = optionalText(req.query.role, 40);
   const params = { viewer: req.user.id };
@@ -1456,7 +1480,7 @@ app.get('/api/network', requireAuth, (req, res) => {
   }
   sql += ' ORDER BY u.is_admin ASC, u.created_at DESC LIMIT 200';
 
-  const rows = db.prepare(sql).all(params);
+  const rows = await db.prepare(sql).all(params);
   const people = rows.map((row) => {
     let connectionStatus = 'none';
     if (row.conn_status === 'accepted') connectionStatus = 'connected';
@@ -1467,18 +1491,18 @@ app.get('/api/network', requireAuth, (req, res) => {
     return { ...profile, connectionStatus };
   });
 
-  const accepted = db
+  const accepted = (await db
     .prepare(
       `SELECT COUNT(*) AS count FROM connections
        WHERE status = 'accepted' AND (requester_id = ? OR receiver_id = ?)`
     )
-    .get(req.user.id, req.user.id).count;
-  const incoming = db
+    .get(req.user.id, req.user.id)).count;
+  const incoming = (await db
     .prepare(`SELECT COUNT(*) AS count FROM connections WHERE receiver_id = ? AND status = 'pending'`)
-    .get(req.user.id).count;
-  const outgoing = db
+    .get(req.user.id)).count;
+  const outgoing = (await db
     .prepare(`SELECT COUNT(*) AS count FROM connections WHERE requester_id = ? AND status = 'pending'`)
-    .get(req.user.id).count;
+    .get(req.user.id)).count;
 
   return res.json({
     people,
@@ -1486,17 +1510,17 @@ app.get('/api/network', requireAuth, (req, res) => {
   });
 });
 
-app.post('/api/connections/:userId/request', requireAuth, (req, res) => {
+app.post('/api/connections/:userId/request', requireAuth, async (req, res) => {
   const targetId = Number.parseInt(req.params.userId, 10);
   if (!Number.isFinite(targetId) || targetId === req.user.id) {
     return res.status(400).json({ error: 'Choose a valid community member.' });
   }
-  const target = db
+  const target = await db
     .prepare('SELECT id, name, is_blocked FROM users WHERE id = ?')
     .get(targetId);
   if (!target || target.is_blocked) return res.status(404).json({ error: 'Member not found.' });
 
-  const existing = db
+  const existing = await db
     .prepare(
       `SELECT * FROM connections
        WHERE (requester_id = ? AND receiver_id = ?) OR (requester_id = ? AND receiver_id = ?)`
@@ -1506,7 +1530,7 @@ app.post('/api/connections/:userId/request', requireAuth, (req, res) => {
     if (existing.status === 'accepted') return res.json({ ok: true, status: 'connected' });
     if (existing.status === 'pending') {
       if (existing.receiver_id === req.user.id) {
-        db.prepare('UPDATE connections SET status = ?, updated_at = ? WHERE id = ?').run(
+        await db.prepare('UPDATE connections SET status = ?, updated_at = ? WHERE id = ?').run(
           'accepted',
           new Date().toISOString(),
           existing.id
@@ -1523,7 +1547,7 @@ app.post('/api/connections/:userId/request', requireAuth, (req, res) => {
       return res.json({ ok: true, status: 'pending_out' });
     }
     if (existing.status === 'declined') {
-      db.prepare('UPDATE connections SET status = ?, updated_at = ? WHERE id = ?').run(
+      await db.prepare('UPDATE connections SET status = ?, updated_at = ? WHERE id = ?').run(
         'pending',
         new Date().toISOString(),
         existing.id
@@ -1539,7 +1563,7 @@ app.post('/api/connections/:userId/request', requireAuth, (req, res) => {
     }
   }
 
-  db.prepare(
+  await db.prepare(
     `INSERT INTO connections (requester_id, receiver_id, status) VALUES (?, ?, 'pending')`
   ).run(req.user.id, targetId);
   createNotification(targetId, {
@@ -1552,13 +1576,13 @@ app.post('/api/connections/:userId/request', requireAuth, (req, res) => {
   return res.status(201).json({ ok: true, status: 'pending_out' });
 });
 
-app.post('/api/connections/:userId/respond', requireAuth, (req, res) => {
+app.post('/api/connections/:userId/respond', requireAuth, async (req, res) => {
   const targetId = Number.parseInt(req.params.userId, 10);
   const action = req.body?.action === 'accept' ? 'accept' : req.body?.action === 'decline' ? 'decline' : '';
   if (!Number.isFinite(targetId) || !action) {
     return res.status(400).json({ error: 'Choose whether to accept or decline the request.' });
   }
-  const request = db
+  const request = await db
     .prepare(
       `SELECT * FROM connections
        WHERE requester_id = ? AND receiver_id = ? AND status = 'pending'`
@@ -1566,7 +1590,7 @@ app.post('/api/connections/:userId/respond', requireAuth, (req, res) => {
     .get(targetId, req.user.id);
   if (!request) return res.status(404).json({ error: 'Connection request not found.' });
 
-  db.prepare('UPDATE connections SET status = ?, updated_at = ? WHERE id = ?').run(
+  await db.prepare('UPDATE connections SET status = ?, updated_at = ? WHERE id = ?').run(
     action === 'accept' ? 'accepted' : 'declined',
     new Date().toISOString(),
     request.id
@@ -1584,16 +1608,16 @@ app.post('/api/connections/:userId/respond', requireAuth, (req, res) => {
   return res.json({ ok: true, status: action === 'accept' ? 'connected' : 'declined' });
 });
 
-app.delete('/api/connections/:userId', requireAuth, (req, res) => {
+app.delete('/api/connections/:userId', requireAuth, async (req, res) => {
   const targetId = Number.parseInt(req.params.userId, 10);
-  const row = db
+  const row = await db
     .prepare(
       `SELECT * FROM connections
        WHERE (requester_id = ? AND receiver_id = ?) OR (requester_id = ? AND receiver_id = ?)`
     )
     .get(req.user.id, targetId, targetId, req.user.id);
   if (!row) return res.json({ ok: true });
-  db.prepare('DELETE FROM connections WHERE id = ?').run(row.id);
+  await db.prepare('DELETE FROM connections WHERE id = ?').run(row.id);
   return res.json({ ok: true });
 });
 
@@ -1609,7 +1633,7 @@ function jobSelect() {
     FROM jobs j JOIN users u ON u.id = j.user_id`;
 }
 
-app.get('/api/jobs', requireAuth, (req, res) => {
+app.get('/api/jobs', requireAuth, async (req, res) => {
   const search = optionalText(req.query.search, 120);
   const category = optionalText(req.query.category, 60);
   const type = optionalText(req.query.type, 30);
@@ -1642,7 +1666,7 @@ app.get('/api/jobs', requireAuth, (req, res) => {
     params.location = `%${location}%`;
   }
   sql += ' ORDER BY j.created_at DESC, j.id DESC LIMIT 100';
-  const rows = db.prepare(sql).all(params);
+  const rows = await db.prepare(sql).all(params);
   return res.json({
     jobs: rows.map((row) => publicJob(row, req.user)),
     categories: JOB_CATEGORIES,
@@ -1650,67 +1674,67 @@ app.get('/api/jobs', requireAuth, (req, res) => {
   });
 });
 
-app.get('/api/jobs/my', requireAuth, (req, res) => {
-  const rows = db
+app.get('/api/jobs/my', requireAuth, async (req, res) => {
+  const rows = await db
     .prepare(`${jobSelect()} WHERE j.user_id = ? ORDER BY j.id DESC LIMIT 100`)
     .all(req.user.id);
-  const access = jobPostingAccess(req.user);
+  const access = await jobPostingAccess(req.user);
   return res.json({
     jobs: rows.map((row) => publicJob(row, req.user)),
-    permission: permissionPayload(req.user.id),
+    permission: await permissionPayload(req.user.id),
     access,
     eligible: isJobEligibleRole(req.user.role)
   });
 });
 
-app.get('/api/jobs/permission/me', requireAuth, (req, res) => {
-  const access = jobPostingAccess(req.user);
+app.get('/api/jobs/permission/me', requireAuth, async (req, res) => {
+  const access = await jobPostingAccess(req.user);
   return res.json({
-    permission: permissionPayload(req.user.id),
+    permission: await permissionPayload(req.user.id),
     eligible: isJobEligibleRole(req.user.role),
     isAdmin: req.user.isAdmin,
     access
   });
 });
 
-app.post('/api/jobs/permission/request', requireAuth, (req, res) => {
+app.post('/api/jobs/permission/request', requireAuth, async (req, res) => {
   if (req.user.isAdmin) {
-    return res.json({ ok: true, permission: permissionPayload(req.user.id), status: 'approved' });
+    return res.json({ ok: true, permission: await permissionPayload(req.user.id), status: 'approved' });
   }
   if (!isJobEligibleRole(req.user.role)) {
     return res.status(403).json({
       error: 'Job publishing is limited to Optical Companies, Trainers and Recruiters.'
     });
   }
-  const existing = getJobPermission(req.user.id);
+  const existing = await getJobPermission(req.user.id);
   if (existing && existing.status === 'approved') {
-    return res.json({ ok: true, permission: permissionPayload(req.user.id), status: 'approved' });
+    return res.json({ ok: true, permission: await permissionPayload(req.user.id), status: 'approved' });
   }
   const note = optionalText(req.body?.note, 500);
   const now = new Date().toISOString();
   if (existing) {
-    db.prepare(
+    await db.prepare(
       `UPDATE job_permissions SET status = 'pending', note = ?, requested_at = ? WHERE user_id = ?`
     ).run(note || existing.note, now, req.user.id);
   } else {
-    db.prepare(
+    await db.prepare(
       `INSERT INTO job_permissions (user_id, status, note) VALUES (?, 'pending', ?)`
     ).run(req.user.id, note);
   }
 
-  notifyAdmins({
+  await notifyAdmins({
     actorId: req.user.id,
     type: 'job_access',
     title: 'New job publishing request',
     body: `${req.user.name} requested permission to publish jobs.`,
     link: '/admin?tab=access'
   });
-  return res.status(201).json({ ok: true, permission: permissionPayload(req.user.id), status: 'pending' });
+  return res.status(201).json({ ok: true, permission: await permissionPayload(req.user.id), status: 'pending' });
 });
 
-app.get('/api/jobs/:id', requireAuth, (req, res) => {
+app.get('/api/jobs/:id', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
-  const row = db.prepare(`${jobSelect()} WHERE j.id = ?`).get(id);
+  const row = await db.prepare(`${jobSelect()} WHERE j.id = ?`).get(id);
   if (!row) return res.status(404).json({ error: 'Job not found.' });
   const isOwner = row.user_id === req.user.id;
   if (row.status === 'removed' && !isOwner && !req.user.isAdmin) {
@@ -1718,12 +1742,12 @@ app.get('/api/jobs/:id', requireAuth, (req, res) => {
   }
   const job = publicJob(row, req.user);
   job.hasApplied = Boolean(
-    db.prepare('SELECT 1 FROM job_applications WHERE job_id = ? AND user_id = ?').get(id, req.user.id)
+    await db.prepare('SELECT 1 FROM job_applications WHERE job_id = ? AND user_id = ?').get(id, req.user.id)
   );
   if (isOwner || req.user.isAdmin) {
-    job.applicationCount = db
+    job.applicationCount = (await db
       .prepare('SELECT COUNT(*) AS count FROM job_applications WHERE job_id = ?')
-      .get(id).count;
+      .get(id)).count;
   }
   return res.json({ job });
 });
@@ -1786,9 +1810,9 @@ function validateJobFields(body, existing = null) {
   return { errors, job };
 }
 
-app.post('/api/jobs', requireAuth, (req, res, next) => {
+app.post('/api/jobs', jobLimiter, requireAuth, async (req, res, next) => {
   try {
-    const access = jobPostingAccess(req.user);
+    const access = await jobPostingAccess(req.user);
     if (!access.allowed) {
       if (access.reason === 'limit') {
         return res.status(403).json({
@@ -1810,7 +1834,7 @@ app.post('/api/jobs', requireAuth, (req, res, next) => {
       return res.status(400).json({ error: 'Please correct the highlighted job details.', fields: errors });
     }
 
-    const result = db
+    const result = await db
       .prepare(
         `INSERT INTO jobs (
           user_id, title, company_name, description, category, qualifications, skills,
@@ -1835,17 +1859,17 @@ app.post('/api/jobs', requireAuth, (req, res, next) => {
         job.contactEmail || null,
         job.contactPhone || null
       );
-    const row = db.prepare(`${jobSelect()} WHERE j.id = ?`).get(result.lastInsertRowid);
+    const row = await db.prepare(`${jobSelect()} WHERE j.id = ?`).get(result.lastInsertRowid);
     return res.status(201).json({ ok: true, job: publicJob(row, req.user) });
   } catch (error) {
     return next(error);
   }
 });
 
-app.patch('/api/jobs/:id', requireAuth, (req, res, next) => {
+app.patch('/api/jobs/:id', requireAuth, async (req, res, next) => {
   try {
     const id = Number.parseInt(req.params.id, 10);
-    const existing = db.prepare('SELECT * FROM jobs WHERE id = ?').get(id);
+    const existing = await db.prepare('SELECT * FROM jobs WHERE id = ?').get(id);
     if (!existing) return res.status(404).json({ error: 'Job not found.' });
     if (existing.user_id !== req.user.id && !req.user.isAdmin) {
       return res.status(403).json({ error: 'You can only manage your own job posts.' });
@@ -1858,8 +1882,8 @@ app.patch('/api/jobs/:id', requireAuth, (req, res, next) => {
 
     const wantsActivation = requestedStatus === 'active' && existing.status !== 'active';
     if (wantsActivation && existing.user_id === req.user.id && !req.user.isAdmin) {
-      const access = jobPostingAccess(req.user);
-      const activeExcludingThis = activeJobCount(req.user.id) - (effectiveJobStatus(existing) === 'active' ? 1 : 0);
+      const access = await jobPostingAccess(req.user);
+      const activeExcludingThis = await activeJobCount(req.user.id) - (effectiveJobStatus(existing) === 'active' ? 1 : 0);
       if (!access.allowed && access.reason !== 'limit') {
         return res.status(403).json({
           error: 'An administrator has suspended job publishing for your account. Contact the administrator to restore it.'
@@ -1878,7 +1902,7 @@ app.patch('/api/jobs/:id', requireAuth, (req, res, next) => {
     }
 
     const status = requestedStatus || existing.status;
-    db.prepare(
+    await db.prepare(
       `UPDATE jobs SET title = ?, company_name = ?, description = ?, category = ?,
         qualifications = ?, skills = ?, experience_required = ?, location = ?,
         employment_type = ?, salary = ?, deadline = ?, application_link = ?,
@@ -1915,21 +1939,21 @@ app.patch('/api/jobs/:id', requireAuth, (req, res, next) => {
       });
     }
 
-    const row = db.prepare(`${jobSelect()} WHERE j.id = ?`).get(id);
+    const row = await db.prepare(`${jobSelect()} WHERE j.id = ?`).get(id);
     return res.json({ ok: true, job: publicJob(row, req.user) });
   } catch (error) {
     return next(error);
   }
 });
 
-app.delete('/api/jobs/:id', requireAuth, (req, res) => {
+app.delete('/api/jobs/:id', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
-  const existing = db.prepare('SELECT * FROM jobs WHERE id = ?').get(id);
+  const existing = await db.prepare('SELECT * FROM jobs WHERE id = ?').get(id);
   if (!existing) return res.status(404).json({ error: 'Job not found.' });
   if (existing.user_id !== req.user.id && !req.user.isAdmin) {
     return res.status(403).json({ error: 'You can only remove your own job posts.' });
   }
-  db.prepare('UPDATE jobs SET status = ?, updated_at = ? WHERE id = ?').run(
+  await db.prepare('UPDATE jobs SET status = ?, updated_at = ? WHERE id = ?').run(
     'removed',
     new Date().toISOString(),
     id
@@ -1951,8 +1975,8 @@ app.delete('/api/jobs/:id', requireAuth, (req, res) => {
 // Notifications API
 // ---------------------------------------------------------------------------
 
-app.get('/api/notifications', requireAuth, (req, res) => {
-  const rows = db
+app.get('/api/notifications', requireAuth, async (req, res) => {
+  const rows = await db
     .prepare(
       `SELECT n.*, u.name AS actor_name, u.role AS actor_role,
               u.profile_picture AS actor_picture
@@ -1984,24 +2008,24 @@ app.get('/api/notifications', requireAuth, (req, res) => {
   });
 });
 
-app.get('/api/notifications/unread-count', requireAuth, (req, res) => {
-  const count = db
+app.get('/api/notifications/unread-count', requireAuth, async (req, res) => {
+  const count = (await db
     .prepare('SELECT COUNT(*) AS count FROM notifications WHERE user_id = ? AND is_read = 0')
-    .get(req.user.id).count;
+    .get(req.user.id)).count;
   return res.json({ count });
 });
 
-app.post('/api/notifications/read-all', requireAuth, (req, res) => {
-  db.prepare('UPDATE notifications SET is_read = 1, read_at = ? WHERE user_id = ? AND is_read = 0').run(
+app.post('/api/notifications/read-all', requireAuth, async (req, res) => {
+  await db.prepare('UPDATE notifications SET is_read = 1, read_at = ? WHERE user_id = ? AND is_read = 0').run(
     new Date().toISOString(),
     req.user.id
   );
   return res.json({ ok: true });
 });
 
-app.post('/api/notifications/:id/read', requireAuth, (req, res) => {
+app.post('/api/notifications/:id/read', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
-  db.prepare(
+  await db.prepare(
     'UPDATE notifications SET is_read = 1, read_at = ? WHERE id = ? AND user_id = ?'
   ).run(new Date().toISOString(), id, req.user.id);
   return res.json({ ok: true });
@@ -2011,7 +2035,7 @@ app.post('/api/notifications/:id/read', requireAuth, (req, res) => {
 // Reporting API
 // ---------------------------------------------------------------------------
 
-app.post('/api/reports', requireAuth, (req, res) => {
+app.post('/api/reports', requireAuth, async (req, res) => {
   const targetType = optionalText(req.body?.targetType, 20);
   const targetId = Number.parseInt(req.body?.targetId, 10);
   const reason = safeText(req.body?.reason, 1000);
@@ -2022,17 +2046,17 @@ app.post('/api/reports', requireAuth, (req, res) => {
     return res.status(400).json({ error: 'Tell us briefly why you are reporting this.' });
   }
   const table = { post: 'posts', comment: 'post_comments', user: 'users', job: 'jobs' }[targetType];
-  const target = db.prepare(`SELECT id FROM ${table} WHERE id = ?`).get(targetId);
+  const target = await db.prepare(`SELECT id FROM ${table} WHERE id = ?`).get(targetId);
   if (!target) return res.status(404).json({ error: 'The reported item no longer exists.' });
 
-  const duplicate = db
+  const duplicate = await db
     .prepare(
       `SELECT id FROM reports WHERE reporter_id = ? AND target_type = ? AND target_id = ? AND status = 'open'`
     )
     .get(req.user.id, targetType, targetId);
   if (duplicate) return res.json({ ok: true, message: 'This report is already being reviewed.' });
 
-  db.prepare(
+  await db.prepare(
     `INSERT INTO reports (reporter_id, target_type, target_id, reason) VALUES (?, ?, ?, ?)`
   ).run(req.user.id, targetType, targetId, reason);
   notifyAdmins({
@@ -2087,9 +2111,9 @@ function publicApplication(row, viewer) {
   };
 }
 
-app.post('/api/jobs/:id/apply', requireAuth, (req, res) => {
+app.post('/api/jobs/:id/apply', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
-  const job = db.prepare('SELECT * FROM jobs WHERE id = ?').get(id);
+  const job = await db.prepare('SELECT * FROM jobs WHERE id = ?').get(id);
   if (!job) return res.status(404).json({ error: 'Job not found.' });
   if (job.user_id === req.user.id) {
     return res.status(400).json({ error: 'You cannot apply to your own job post.' });
@@ -2099,14 +2123,14 @@ app.post('/api/jobs/:id/apply', requireAuth, (req, res) => {
   }
 
   const note = optionalText(req.body?.note, 1500);
-  const existing = db
+  const existing = await db
     .prepare('SELECT * FROM job_applications WHERE job_id = ? AND user_id = ?')
     .get(id, req.user.id);
   if (existing) {
     return res.status(409).json({ error: 'You have already applied for this role.' });
   }
 
-  db.prepare('INSERT INTO job_applications (job_id, user_id, note) VALUES (?, ?, ?)').run(
+  await db.prepare('INSERT INTO job_applications (job_id, user_id, note) VALUES (?, ?, ?)').run(
     id,
     req.user.id,
     note || null
@@ -2125,29 +2149,29 @@ app.post('/api/jobs/:id/apply', requireAuth, (req, res) => {
   });
 });
 
-app.get('/api/jobs/:id/applications', requireAuth, (req, res) => {
+app.get('/api/jobs/:id/applications', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
-  const job = db.prepare('SELECT * FROM jobs WHERE id = ?').get(id);
+  const job = await db.prepare('SELECT * FROM jobs WHERE id = ?').get(id);
   if (!job) return res.status(404).json({ error: 'Job not found.' });
   if (job.user_id !== req.user.id && !req.user.isAdmin) {
     return res.status(403).json({ error: 'Only the job owner can view applicants.' });
   }
-  const rows = db
+  const rows = await db
     .prepare(`${applicationSelect()} WHERE ja.job_id = ? ORDER BY ja.id DESC LIMIT 300`)
     .all(id);
   return res.json({ applications: rows.map((row) => publicApplication(row, req.user)) });
 });
 
-app.get('/api/applications/mine', requireAuth, (req, res) => {
-  const rows = db
+app.get('/api/applications/mine', requireAuth, async (req, res) => {
+  const rows = await db
     .prepare(`${applicationSelect()} WHERE ja.user_id = ? ORDER BY ja.id DESC LIMIT 200`)
     .all(req.user.id);
   return res.json({ applications: rows.map((row) => publicApplication(row, req.user)) });
 });
 
-app.patch('/api/applications/:id', requireAuth, (req, res) => {
+app.patch('/api/applications/:id', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
-  const application = db
+  const application = await db
     .prepare(
       `SELECT ja.*, j.user_id AS job_owner_id, j.title AS job_title
        FROM job_applications ja JOIN jobs j ON j.id = ja.job_id WHERE ja.id = ?`
@@ -2161,7 +2185,7 @@ app.patch('/api/applications/:id', requireAuth, (req, res) => {
   if (!APPLICATION_STATUSES.includes(status)) {
     return res.status(400).json({ error: 'Choose a valid application status.' });
   }
-  db.prepare('UPDATE job_applications SET status = ?, updated_at = ? WHERE id = ?').run(
+  await db.prepare('UPDATE job_applications SET status = ?, updated_at = ? WHERE id = ?').run(
     status,
     new Date().toISOString(),
     id
@@ -2186,16 +2210,16 @@ app.patch('/api/applications/:id', requireAuth, (req, res) => {
 // Personal and group chat
 // ---------------------------------------------------------------------------
 
-function chatMember(conversationId, userId) {
+async function chatMember(conversationId, userId) {
   return (
-    db
+    await db
       .prepare('SELECT * FROM conversation_members WHERE conversation_id = ? AND user_id = ?')
       .get(conversationId, userId) || null
   );
 }
 
-function chatMembers(conversationId) {
-  return db
+async function chatMembers(conversationId) {
+  return await db
     .prepare(
       `SELECT cm.role AS member_role, u.id, u.name, u.role, u.profile_picture
        FROM conversation_members cm JOIN users u ON u.id = cm.user_id
@@ -2236,8 +2260,8 @@ function publicChatMessage(row, viewerId) {
   };
 }
 
-function conversationPayload(row, viewerId) {
-  const members = chatMembers(row.id);
+async function conversationPayload(row, viewerId) {
+  const members = await chatMembers(row.id);
   const others = members.filter((member) => member.id !== viewerId);
   return {
     id: row.id,
@@ -2253,8 +2277,8 @@ function conversationPayload(row, viewerId) {
   };
 }
 
-app.get('/api/chat/conversations', requireAuth, (req, res) => {
-  const rows = db
+app.get('/api/chat/conversations', requireAuth, async (req, res) => {
+  const rows = await db
     .prepare(
       `SELECT c.*, cm.last_read_at,
          (SELECT COUNT(*) FROM messages m
@@ -2269,13 +2293,13 @@ app.get('/api/chat/conversations', requireAuth, (req, res) => {
     )
     .all({ me: req.user.id });
   return res.json({
-    conversations: rows.map((row) => conversationPayload(row, req.user.id)),
+    conversations: await Promise.all(rows.map((row) => conversationPayload(row, req.user.id))),
     unreadTotal: rows.reduce((total, row) => total + Number(row.unread || 0), 0)
   });
 });
 
-app.get('/api/chat/unread-count', requireAuth, (req, res) => {
-  const row = db
+app.get('/api/chat/unread-count', requireAuth, async (req, res) => {
+  const row = await db
     .prepare(
       `SELECT COUNT(*) AS count FROM conversation_members cm
        JOIN messages m ON m.conversation_id = cm.conversation_id
@@ -2286,7 +2310,7 @@ app.get('/api/chat/unread-count', requireAuth, (req, res) => {
   return res.json({ count: row.count });
 });
 
-app.post('/api/chat/conversations', requireAuth, (req, res) => {
+app.post('/api/chat/conversations', requireAuth, async (req, res) => {
   const type = req.body?.type === 'group' ? 'group' : 'direct';
   let memberIds = Array.isArray(req.body?.memberIds)
     ? req.body.memberIds.map((value) => Number.parseInt(value, 10)).filter(Number.isFinite)
@@ -2299,7 +2323,7 @@ app.post('/api/chat/conversations', requireAuth, (req, res) => {
     return res.status(400).json({ error: 'Choose one member for a personal chat.' });
   }
   const placeholders = memberIds.map(() => '?').join(',');
-  const validMembers = db
+  const validMembers = await db
     .prepare(`SELECT id FROM users WHERE id IN (${placeholders}) AND is_blocked = 0`)
     .all(...memberIds);
   if (validMembers.length !== memberIds.length) {
@@ -2307,7 +2331,7 @@ app.post('/api/chat/conversations', requireAuth, (req, res) => {
   }
 
   if (type === 'direct') {
-    const existing = db
+    const existing = await db
       .prepare(
         `SELECT c.id FROM conversations c
          JOIN conversation_members a ON a.conversation_id = c.id AND a.user_id = ?
@@ -2316,7 +2340,7 @@ app.post('/api/chat/conversations', requireAuth, (req, res) => {
       )
       .get(req.user.id, memberIds[0]);
     if (existing) {
-      const row = db
+      const row = await db
         .prepare(
           `SELECT c.*, cm.last_read_at, 0 AS unread
            FROM conversations c JOIN conversation_members cm
@@ -2324,7 +2348,7 @@ app.post('/api/chat/conversations', requireAuth, (req, res) => {
            WHERE c.id = ?`
         )
         .get(req.user.id, existing.id);
-      return res.json({ ok: true, conversation: conversationPayload(row, req.user.id) });
+      return res.json({ ok: true, conversation: await conversationPayload(row, req.user.id) });
     }
   }
 
@@ -2333,21 +2357,16 @@ app.post('/api/chat/conversations', requireAuth, (req, res) => {
     return res.status(400).json({ error: 'Give the group a name (2 to 100 characters).' });
   }
 
-  const createConversation = db.transaction(() => {
-    const result = db
-      .prepare('INSERT INTO conversations (type, title, created_by) VALUES (?, ?, ?)')
-      .run(type, title || null, req.user.id);
-    const conversationId = result.lastInsertRowid;
-    const insertMember = db.prepare(
-      'INSERT INTO conversation_members (conversation_id, user_id, role) VALUES (?, ?, ?)'
-    );
-    insertMember.run(conversationId, req.user.id, 'admin');
-    for (const memberId of memberIds) insertMember.run(conversationId, memberId, 'member');
-    return conversationId;
-  });
-
-  const conversationId = createConversation();
-  const row = db
+  const result = await db
+    .prepare('INSERT INTO conversations (type, title, created_by) VALUES (?, ?, ?)')
+    .run(type, title || null, req.user.id);
+  const conversationId = result.lastInsertRowid;
+  const insertMember = await db.prepare(
+    'INSERT INTO conversation_members (conversation_id, user_id, role) VALUES (?, ?, ?)'
+  );
+  await insertMember.run(conversationId, req.user.id, 'admin');
+  for (const memberId of memberIds) await insertMember.run(conversationId, memberId, 'member');
+  const row = await db
     .prepare(
       `SELECT c.*, cm.last_read_at, 0 AS unread FROM conversations c
        JOIN conversation_members cm ON cm.conversation_id = c.id AND cm.user_id = ?
@@ -2368,15 +2387,15 @@ app.post('/api/chat/conversations', requireAuth, (req, res) => {
   return res.status(201).json({ ok: true, conversation: conversationPayload(row, req.user.id) });
 });
 
-app.get('/api/chat/conversations/:id/messages', requireAuth, (req, res) => {
+app.get('/api/chat/conversations/:id/messages', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
-  const conversation = db.prepare('SELECT * FROM conversations WHERE id = ?').get(id);
+  const conversation = await db.prepare('SELECT * FROM conversations WHERE id = ?').get(id);
   if (!conversation) return res.status(404).json({ error: 'Conversation not found.' });
-  if (!chatMember(id, req.user.id)) {
+  if (!(await chatMember(id, req.user.id))) {
     return res.status(403).json({ error: 'You are not a member of this conversation.' });
   }
   const after = Number.parseInt(req.query.after, 10);
-  const rows = db
+  const rows = await db
     .prepare(
       `SELECT m.*, u.name AS author_name, u.role AS author_role, u.profile_picture AS author_picture
        FROM messages m JOIN users u ON u.id = m.user_id
@@ -2387,18 +2406,18 @@ app.get('/api/chat/conversations/:id/messages', requireAuth, (req, res) => {
   if (!Number.isFinite(after)) rows.reverse();
   return res.json({
     messages: rows.map((row) => publicChatMessage(row, req.user.id)),
-    conversation: conversationPayload(
+    conversation: await conversationPayload(
       { ...conversation, last_read_at: null, unread: 0 },
       req.user.id
     )
   });
 });
 
-app.post('/api/chat/conversations/:id/messages', requireAuth, (req, res) => {
+app.post('/api/chat/conversations/:id/messages', chatLimiter, requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
-  const conversation = db.prepare('SELECT * FROM conversations WHERE id = ?').get(id);
+  const conversation = await db.prepare('SELECT * FROM conversations WHERE id = ?').get(id);
   if (!conversation) return res.status(404).json({ error: 'Conversation not found.' });
-  if (!chatMember(id, req.user.id)) {
+  if (!(await chatMember(id, req.user.id))) {
     return res.status(403).json({ error: 'You are not a member of this conversation.' });
   }
   const body = optionalText(req.body?.body, 4000);
@@ -2416,7 +2435,7 @@ app.post('/api/chat/conversations/:id/messages', requireAuth, (req, res) => {
     return res.status(400).json({ error: 'Write a message or attach a file.' });
   }
   const now = new Date().toISOString();
-  const result = db
+  const result = await db
     .prepare(
       `INSERT INTO messages (conversation_id, user_id, body, attachment_path, attachment_type, attachment_name)
        VALUES (?, ?, ?, ?, ?, ?)`
@@ -2429,13 +2448,13 @@ app.post('/api/chat/conversations/:id/messages', requireAuth, (req, res) => {
       attachment ? attachment.type : null,
       attachment ? attachment.name : null
     );
-  db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(now, id);
-  db.prepare(
+  await db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(now, id);
+  await db.prepare(
     'UPDATE conversation_members SET last_read_at = ? WHERE conversation_id = ? AND user_id = ?'
   ).run(now, id, req.user.id);
 
   if (conversation.type === 'direct') {
-    for (const member of chatMembers(id)) {
+    for (const member of await chatMembers(id)) {
       if (member.id === req.user.id) continue;
       createNotification(member.id, {
         actorId: req.user.id,
@@ -2447,7 +2466,7 @@ app.post('/api/chat/conversations/:id/messages', requireAuth, (req, res) => {
     }
   }
 
-  const row = db
+  const row = await db
     .prepare(
       `SELECT m.*, u.name AS author_name, u.role AS author_role, u.profile_picture AS author_picture
        FROM messages m JOIN users u ON u.id = m.user_id WHERE m.id = ?`
@@ -2456,22 +2475,22 @@ app.post('/api/chat/conversations/:id/messages', requireAuth, (req, res) => {
   return res.status(201).json({ ok: true, message: publicChatMessage(row, req.user.id) });
 });
 
-app.post('/api/chat/conversations/:id/read', requireAuth, (req, res) => {
+app.post('/api/chat/conversations/:id/read', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
-  if (!chatMember(id, req.user.id)) {
+  if (!(await chatMember(id, req.user.id))) {
     return res.status(403).json({ error: 'You are not a member of this conversation.' });
   }
-  db.prepare(
+  await db.prepare(
     'UPDATE conversation_members SET last_read_at = ? WHERE conversation_id = ? AND user_id = ?'
   ).run(new Date().toISOString(), id, req.user.id);
   return res.json({ ok: true });
 });
 
-app.post('/api/chat/conversations/:id/members', requireAuth, (req, res) => {
+app.post('/api/chat/conversations/:id/members', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
-  const conversation = db.prepare('SELECT * FROM conversations WHERE id = ?').get(id);
+  const conversation = await db.prepare('SELECT * FROM conversations WHERE id = ?').get(id);
   if (!conversation) return res.status(404).json({ error: 'Conversation not found.' });
-  const membership = chatMember(id, req.user.id);
+  const membership = await chatMember(id, req.user.id);
   if (!membership) return res.status(403).json({ error: 'You are not a member of this conversation.' });
   if (conversation.type !== 'group') {
     return res.status(400).json({ error: 'Only group chats can have members added.' });
@@ -2480,12 +2499,12 @@ app.post('/api/chat/conversations/:id/members', requireAuth, (req, res) => {
     return res.status(403).json({ error: 'Only the group creator can add members.' });
   }
   const userId = Number.parseInt(req.body?.userId, 10);
-  const user = db.prepare('SELECT id, name FROM users WHERE id = ? AND is_blocked = 0').get(userId);
+  const user = await db.prepare('SELECT id, name FROM users WHERE id = ? AND is_blocked = 0').get(userId);
   if (!user) return res.status(404).json({ error: 'Member not found.' });
-  if (chatMember(id, userId)) {
+  if (await chatMember(id, userId)) {
     return res.json({ ok: true, message: 'This member is already in the group.' });
   }
-  db.prepare('INSERT INTO conversation_members (conversation_id, user_id) VALUES (?, ?)').run(id, userId);
+  await db.prepare('INSERT INTO conversation_members (conversation_id, user_id) VALUES (?, ?)').run(id, userId);
   createNotification(userId, {
     actorId: req.user.id,
     type: 'group_added',
@@ -2493,17 +2512,17 @@ app.post('/api/chat/conversations/:id/members', requireAuth, (req, res) => {
     body: conversation.title || 'Group chat',
     link: `/messages?c=${id}`
   });
-  return res.status(201).json({ ok: true, members: chatMembers(id) });
+  return res.status(201).json({ ok: true, members: await chatMembers(id) });
 });
 
-app.delete('/api/chat/conversations/:id/members/:userId', requireAuth, (req, res) => {
+app.delete('/api/chat/conversations/:id/members/:userId', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
   const userId = Number.parseInt(req.params.userId, 10);
-  const membership = chatMember(id, req.user.id);
+  const membership = await chatMember(id, req.user.id);
   if (!membership || (userId !== req.user.id && membership.role !== 'admin')) {
     return res.status(403).json({ error: 'You cannot remove this member.' });
   }
-  db.prepare('DELETE FROM conversation_members WHERE conversation_id = ? AND user_id = ?').run(id, userId);
+  await db.prepare('DELETE FROM conversation_members WHERE conversation_id = ? AND user_id = ?').run(id, userId);
   return res.json({ ok: true });
 });
 
@@ -2523,22 +2542,22 @@ function courseSelect() {
     FROM courses c JOIN users u ON u.id = c.user_id`;
 }
 
-function courseLessonCount(courseId) {
-  return db.prepare('SELECT COUNT(*) AS count FROM lessons WHERE course_id = ?').get(courseId).count;
+async function courseLessonCount(courseId) {
+  return (await db.prepare('SELECT COUNT(*) AS count FROM lessons WHERE course_id = ?').get(courseId)).count;
 }
 
-function publicCourse(row, viewer) {
+async function publicCourse(row, viewer) {
   const enrolled = viewer
-    ? Boolean(db.prepare('SELECT 1 FROM enrollments WHERE course_id = ? AND user_id = ?').get(row.id, viewer.id))
+    ? Boolean(await db.prepare('SELECT 1 FROM enrollments WHERE course_id = ? AND user_id = ?').get(row.id, viewer.id))
     : false;
   const completedLessons = viewer
-    ? db
+    ? (await db
         .prepare(
           `SELECT COUNT(*) AS count FROM lesson_completions lc
            JOIN lessons l ON l.id = lc.lesson_id
            WHERE l.course_id = ? AND lc.user_id = ?`
         )
-        .get(row.id, viewer.id).count
+        .get(row.id, viewer.id)).count
     : 0;
   const lessonCount = Number(row.lesson_count || 0);
   const isOwner = Boolean(viewer && viewer.id === row.user_id);
@@ -2569,10 +2588,10 @@ function publicCourse(row, viewer) {
   };
 }
 
-function publicLesson(row, viewer) {
+async function publicLesson(row, viewer) {
   const completed = viewer
     ? Boolean(
-        db
+        await db
           .prepare('SELECT 1 FROM lesson_completions WHERE lesson_id = ? AND user_id = ?')
           .get(row.id, viewer.id)
       )
@@ -2592,40 +2611,40 @@ function publicLesson(row, viewer) {
   };
 }
 
-function issueCertificateIfComplete(userId, courseId) {
-  const lessonCount = courseLessonCount(courseId);
+async function issueCertificateIfComplete(userId, courseId) {
+  const lessonCount = await courseLessonCount(courseId);
   if (!lessonCount) return null;
-  const completed = db
+  const completed = (await db
     .prepare(
       `SELECT COUNT(*) AS count FROM lesson_completions lc
        JOIN lessons l ON l.id = lc.lesson_id
        WHERE l.course_id = ? AND lc.user_id = ?`
     )
-    .get(courseId, userId).count;
+    .get(courseId, userId)).count;
   if (completed < lessonCount) return null;
 
   const now = new Date().toISOString();
-  db.prepare(
+  await db.prepare(
     `UPDATE enrollments SET completed_at = COALESCE(completed_at, ?)
      WHERE course_id = ? AND user_id = ?`
   ).run(now, courseId, userId);
 
-  const existing = db
+  const existing = await db
     .prepare('SELECT * FROM certificates WHERE user_id = ? AND course_id = ?')
     .get(userId, courseId);
   if (existing) return existing;
   const code = `OC-${crypto.randomBytes(4).toString('hex').toUpperCase()}-${String(courseId).padStart(3, '0')}`;
-  db.prepare('INSERT INTO certificates (user_id, course_id, code) VALUES (?, ?, ?)').run(
+  await db.prepare('INSERT INTO certificates (user_id, course_id, code) VALUES (?, ?, ?)').run(
     userId,
     courseId,
     code
   );
-  return db.prepare('SELECT * FROM certificates WHERE user_id = ? AND course_id = ?').get(userId, courseId);
+  return await db.prepare('SELECT * FROM certificates WHERE user_id = ? AND course_id = ?').get(userId, courseId);
 }
 
-function certificatePayload(row) {
-  const course = db.prepare('SELECT title, category FROM courses WHERE id = ?').get(row.course_id);
-  const user = db.prepare('SELECT name, role FROM users WHERE id = ?').get(row.user_id);
+async function certificatePayload(row) {
+  const course = await db.prepare('SELECT title, category FROM courses WHERE id = ?').get(row.course_id);
+  const user = await db.prepare('SELECT name, role FROM users WHERE id = ?').get(row.user_id);
   return {
     code: row.code,
     issuedAt: row.issued_at,
@@ -2637,7 +2656,7 @@ function certificatePayload(row) {
   };
 }
 
-app.get('/api/courses', requireAuth, (req, res) => {
+app.get('/api/courses', requireAuth, async (req, res) => {
   const search = optionalText(req.query.search, 120);
   const category = optionalText(req.query.category, 60);
   const tab = optionalText(req.query.tab, 20);
@@ -2664,13 +2683,13 @@ app.get('/api/courses', requireAuth, (req, res) => {
     params.category = category;
   }
   sql += ` WHERE ${conditions.join(' AND ')} ORDER BY c.created_at DESC, c.id DESC LIMIT 100`;
-  const rows = db.prepare(sql).all(params);
-  const certificates = db
+  const rows = await db.prepare(sql).all(params);
+  const certificates = await db
     .prepare('SELECT * FROM certificates WHERE user_id = ? ORDER BY id DESC LIMIT 20')
     .all(req.user.id)
     .map(certificatePayload);
   return res.json({
-    courses: rows.map((row) => publicCourse(row, req.user)),
+    courses: await Promise.all(rows.map((row) => publicCourse(row, req.user))),
     categories: COURSE_CATEGORIES,
     levels: COURSE_LEVELS,
     canTeach: canTeach(req.user),
@@ -2678,30 +2697,31 @@ app.get('/api/courses', requireAuth, (req, res) => {
   });
 });
 
-app.get('/api/courses/:id', requireAuth, (req, res) => {
+app.get('/api/courses/:id', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
-  const row = db.prepare(`${courseSelect()} WHERE c.id = ?`).get(id);
+  const row = await db.prepare(`${courseSelect()} WHERE c.id = ?`).get(id);
   if (!row) return res.status(404).json({ error: 'Course not found.' });
-  const course = publicCourse(row, req.user);
+  const course = await publicCourse(row, req.user);
   if (!course.isPublished && !course.canManage) {
     return res.status(404).json({ error: 'Course not found.' });
   }
-  const lessons = db
+  const lessonRows = await db
     .prepare('SELECT * FROM lessons WHERE course_id = ? ORDER BY position, id')
-    .all(id)
-    .map((lesson) => publicLesson(lesson, req.user));
-  const certificate = db
+    .all(id);
+  const lessons = await Promise.all(lessonRows.map((lesson) => publicLesson(lesson, req.user)));
+
+  const certificate = await db
     .prepare('SELECT * FROM certificates WHERE user_id = ? AND course_id = ?')
     .get(req.user.id, id);
   return res.json({
     course,
     lessons,
-    certificate: certificate ? certificatePayload(certificate) : null,
+    certificate: certificate ? await certificatePayload(certificate) : null,
     canTeach: canTeach(req.user)
   });
 });
 
-app.post('/api/courses', requireAuth, (req, res) => {
+app.post('/api/courses', requireAuth, async (req, res) => {
   if (!canTeach(req.user)) {
     return res.status(403).json({ error: 'Only trainers and administrators can create courses.' });
   }
@@ -2718,19 +2738,19 @@ app.post('/api/courses', requireAuth, (req, res) => {
   if (!COURSE_LEVELS.includes(level)) return res.status(400).json({ error: 'Choose a course level.' });
   if (price < 0) return res.status(400).json({ error: 'Enter a valid price.' });
 
-  const result = db
+  const result = await db
     .prepare(
       `INSERT INTO courses (user_id, title, summary, description, category, level, price)
        VALUES (?, ?, ?, ?, ?, ?, ?)`
     )
     .run(req.user.id, title, summary || null, description || null, category, level, price);
-  const row = db.prepare(`${courseSelect()} WHERE c.id = ?`).get(result.lastInsertRowid);
-  return res.status(201).json({ ok: true, course: publicCourse(row, req.user) });
+  const row = await db.prepare(`${courseSelect()} WHERE c.id = ?`).get(result.lastInsertRowid);
+  return res.status(201).json({ ok: true, course: await publicCourse(row, req.user) });
 });
 
-app.patch('/api/courses/:id', requireAuth, (req, res) => {
+app.patch('/api/courses/:id', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
-  const existing = db.prepare('SELECT * FROM courses WHERE id = ?').get(id);
+  const existing = await db.prepare('SELECT * FROM courses WHERE id = ?').get(id);
   if (!existing) return res.status(404).json({ error: 'Course not found.' });
   if (existing.user_id !== req.user.id && !req.user.isAdmin) {
     return res.status(403).json({ error: 'Only the course trainer can edit this course.' });
@@ -2751,7 +2771,7 @@ app.patch('/api/courses/:id', requireAuth, (req, res) => {
   if (!COURSE_LEVELS.includes(level)) return res.status(400).json({ error: 'Choose a course level.' });
   if (price < 0) return res.status(400).json({ error: 'Enter a valid price.' });
 
-  db.prepare(
+  await db.prepare(
     `UPDATE courses SET title = ?, summary = ?, description = ?, category = ?, level = ?,
        price = ?, is_published = ?, updated_at = ? WHERE id = ?`
   ).run(
@@ -2765,13 +2785,13 @@ app.patch('/api/courses/:id', requireAuth, (req, res) => {
     new Date().toISOString(),
     id
   );
-  const row = db.prepare(`${courseSelect()} WHERE c.id = ?`).get(id);
-  return res.json({ ok: true, course: publicCourse(row, req.user) });
+  const row = await db.prepare(`${courseSelect()} WHERE c.id = ?`).get(id);
+  return res.json({ ok: true, course: await publicCourse(row, req.user) });
 });
 
-app.post('/api/courses/:id/lessons', requireAuth, (req, res) => {
+app.post('/api/courses/:id/lessons', requireAuth, async (req, res) => {
   const courseId = Number.parseInt(req.params.id, 10);
-  const course = db.prepare('SELECT * FROM courses WHERE id = ?').get(courseId);
+  const course = await db.prepare('SELECT * FROM courses WHERE id = ?').get(courseId);
   if (!course) return res.status(404).json({ error: 'Course not found.' });
   if (course.user_id !== req.user.id && !req.user.isAdmin) {
     return res.status(403).json({ error: 'Only the course trainer can add lessons.' });
@@ -2798,8 +2818,8 @@ app.post('/api/courses/:id/lessons', requireAuth, (req, res) => {
   }
 
   const position =
-    db.prepare('SELECT COALESCE(MAX(position), 0) AS value FROM lessons WHERE course_id = ?').get(courseId).value + 1;
-  const result = db
+    (await db.prepare('SELECT COALESCE(MAX(position), 0) AS value FROM lessons WHERE course_id = ?').get(courseId)).value + 1;
+  const result = await db
     .prepare(
       `INSERT INTO lessons (course_id, title, kind, content, video_url, material_path, material_name, position)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
@@ -2814,13 +2834,13 @@ app.post('/api/courses/:id/lessons', requireAuth, (req, res) => {
       material ? material.name : null,
       position
     );
-  const lesson = db.prepare('SELECT * FROM lessons WHERE id = ?').get(result.lastInsertRowid);
-  return res.status(201).json({ ok: true, lesson: publicLesson(lesson, req.user) });
+  const lesson = await db.prepare('SELECT * FROM lessons WHERE id = ?').get(result.lastInsertRowid);
+  return res.status(201).json({ ok: true, lesson: await publicLesson(lesson, req.user) });
 });
 
-app.delete('/api/lessons/:id', requireAuth, (req, res) => {
+app.delete('/api/lessons/:id', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
-  const lesson = db
+  const lesson = await db
     .prepare(
       `SELECT l.*, c.user_id AS course_owner FROM lessons l
        JOIN courses c ON c.id = l.course_id WHERE l.id = ?`
@@ -2830,40 +2850,40 @@ app.delete('/api/lessons/:id', requireAuth, (req, res) => {
   if (lesson.course_owner !== req.user.id && !req.user.isAdmin) {
     return res.status(403).json({ error: 'Only the course trainer can remove lessons.' });
   }
-  db.prepare('DELETE FROM lessons WHERE id = ?').run(id);
+  await db.prepare('DELETE FROM lessons WHERE id = ?').run(id);
   return res.json({ ok: true });
 });
 
-app.post('/api/courses/:id/enroll', requireAuth, (req, res) => {
+app.post('/api/courses/:id/enroll', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
-  const course = db
+  const course = await db
     .prepare(`${courseSelect()} WHERE c.id = ?`)
     .get(id);
   if (!course) return res.status(404).json({ error: 'Course not found.' });
   if (!course.is_published && course.user_id !== req.user.id && !req.user.isAdmin) {
     return res.status(404).json({ error: 'Course not found.' });
   }
-  db.prepare('INSERT OR IGNORE INTO enrollments (course_id, user_id) VALUES (?, ?)').run(
+  await db.prepare('INSERT INTO enrollments (course_id, user_id) VALUES (?, ?) ON CONFLICT (course_id, user_id) DO NOTHING').run(
     id,
     req.user.id
   );
   return res.json({ ok: true, enrolled: true });
 });
 
-app.post('/api/lessons/:id/complete', requireAuth, (req, res) => {
+app.post('/api/lessons/:id/complete', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
-  const lesson = db.prepare('SELECT * FROM lessons WHERE id = ?').get(id);
+  const lesson = await db.prepare('SELECT * FROM lessons WHERE id = ?').get(id);
   if (!lesson) return res.status(404).json({ error: 'Lesson not found.' });
-  const enrolled = db
+  const enrolled = await db
     .prepare('SELECT 1 FROM enrollments WHERE course_id = ? AND user_id = ?')
     .get(lesson.course_id, req.user.id);
   if (!enrolled) {
     return res.status(400).json({ error: 'Enrol in the course before marking lessons complete.' });
   }
-  db.prepare(
-    'INSERT OR IGNORE INTO lesson_completions (lesson_id, user_id) VALUES (?, ?)'
+  await db.prepare(
+    'INSERT INTO lesson_completions (lesson_id, user_id) VALUES (?, ?) ON CONFLICT (lesson_id, user_id) DO NOTHING'
   ).run(id, req.user.id);
-  const certificate = issueCertificateIfComplete(req.user.id, lesson.course_id);
+  const certificate = await issueCertificateIfComplete(req.user.id, lesson.course_id);
   if (certificate) {
     createNotification(req.user.id, {
       type: 'certificate',
@@ -2875,23 +2895,23 @@ app.post('/api/lessons/:id/complete', requireAuth, (req, res) => {
   return res.json({
     ok: true,
     completed: true,
-    certificate: certificate ? certificatePayload(certificate) : null
+    certificate: certificate ? await certificatePayload(certificate) : null
   });
 });
 
-app.get('/api/certificates/mine', requireAuth, (req, res) => {
-  const rows = db
+app.get('/api/certificates/mine', requireAuth, async (req, res) => {
+  const rows = await db
     .prepare('SELECT * FROM certificates WHERE user_id = ? ORDER BY id DESC LIMIT 50')
     .all(req.user.id);
   return res.json({ certificates: rows.map(certificatePayload) });
 });
 
-app.get('/api/certificates/:code', requireAuth, (req, res) => {
-  const row = db
+app.get('/api/certificates/:code', requireAuth, async (req, res) => {
+  const row = (await db
     .prepare('SELECT * FROM certificates WHERE code = ?')
-    .get(optionalText(req.params.code, 40).toUpperCase());
+    .get(optionalText(req.params.code, 40)).toUpperCase());
   if (!row) return res.status(404).json({ error: 'Certificate not found.' });
-  return res.json({ certificate: certificatePayload(row) });
+  return res.json({ certificate: await certificatePayload(row) });
 });
 
 // ---------------------------------------------------------------------------
@@ -2941,7 +2961,7 @@ function publicLiveClass(row, viewer) {
   };
 }
 
-app.get('/api/live-classes', requireAuth, (req, res) => {
+app.get('/api/live-classes', requireAuth, async (req, res) => {
   const tab = optionalText(req.query.tab, 20);
   const params = {};
   let sql = liveClassSelect();
@@ -2955,11 +2975,11 @@ app.get('/api/live-classes', requireAuth, (req, res) => {
     conditions.push("lc.status IN ('scheduled','live')");
   }
   sql += ` WHERE ${conditions.join(' AND ')} ORDER BY lc.scheduled_at ${tab === 'past' ? 'DESC' : 'ASC'} LIMIT 100`;
-  const rows = db.prepare(sql).all(params);
+  const rows = await db.prepare(sql).all(params);
   return res.json({ classes: rows.map((row) => publicLiveClass(row, req.user)), canTeach: canTeach(req.user) });
 });
 
-app.post('/api/live-classes', requireAuth, (req, res) => {
+app.post('/api/live-classes', requireAuth, async (req, res) => {
   if (!canTeach(req.user)) {
     return res.status(403).json({ error: 'Only trainers and administrators can schedule live classes.' });
   }
@@ -2979,7 +2999,7 @@ app.post('/api/live-classes', requireAuth, (req, res) => {
   }
   let course = null;
   if (Number.isFinite(courseId)) {
-    course = db.prepare('SELECT * FROM courses WHERE id = ?').get(courseId);
+    course = await db.prepare('SELECT * FROM courses WHERE id = ?').get(courseId);
     if (!course) return res.status(400).json({ error: 'Choose a valid course.' });
   }
   if (req.body?.meetingUrl && !meetingUrl) {
@@ -2989,7 +3009,7 @@ app.post('/api/live-classes', requireAuth, (req, res) => {
     meetingUrl = `https://meet.jit.si/OpticalCommunity${crypto.randomBytes(4).toString('hex')}`;
   }
 
-  const result = db
+  const result = await db
     .prepare(
       `INSERT INTO live_classes (trainer_id, course_id, title, description, scheduled_at, duration_minutes, meeting_url)
        VALUES (?, ?, ?, ?, ?, ?, ?)`
@@ -3003,16 +3023,16 @@ app.post('/api/live-classes', requireAuth, (req, res) => {
       duration,
       meetingUrl
     );
-  const row = db.prepare(`${liveClassSelect()} WHERE lc.id = ?`).get(result.lastInsertRowid);
+  const row = await db.prepare(`${liveClassSelect()} WHERE lc.id = ?`).get(result.lastInsertRowid);
   return res.status(201).json({ ok: true, liveClass: publicLiveClass(row, req.user) });
 });
 
-app.get('/api/live-classes/:id', requireAuth, (req, res) => {
+app.get('/api/live-classes/:id', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
-  const row = db.prepare(`${liveClassSelect()} WHERE lc.id = ?`).get(id);
+  const row = await db.prepare(`${liveClassSelect()} WHERE lc.id = ?`).get(id);
   if (!row) return res.status(404).json({ error: 'Live class not found.' });
   const liveClass = publicLiveClass(row, req.user);
-  const questions = db
+  const questions = await db
     .prepare(
       `SELECT q.*, u.name AS asker_name, u.role AS asker_role, u.profile_picture AS asker_picture
        FROM live_class_questions q JOIN users u ON u.id = q.user_id
@@ -3034,7 +3054,7 @@ app.get('/api/live-classes/:id', requireAuth, (req, res) => {
         profilePicture: question.asker_picture || ''
       }
     }));
-  const chat = db
+  const chat = await db
     .prepare(
       `SELECT msg.*, u.name AS author_name, u.role AS author_role, u.profile_picture AS author_picture
        FROM live_class_messages msg JOIN users u ON u.id = msg.user_id
@@ -3054,7 +3074,7 @@ app.get('/api/live-classes/:id', requireAuth, (req, res) => {
       }
     }));
   const attending = Boolean(
-    db.prepare('SELECT 1 FROM live_class_attendance WHERE class_id = ? AND user_id = ?').get(id, req.user.id)
+    await db.prepare('SELECT 1 FROM live_class_attendance WHERE class_id = ? AND user_id = ?').get(id, req.user.id)
   );
   return res.json({
     liveClass,
@@ -3065,9 +3085,9 @@ app.get('/api/live-classes/:id', requireAuth, (req, res) => {
   });
 });
 
-app.patch('/api/live-classes/:id', requireAuth, (req, res) => {
+app.patch('/api/live-classes/:id', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
-  const existing = db.prepare('SELECT * FROM live_classes WHERE id = ?').get(id);
+  const existing = await db.prepare('SELECT * FROM live_classes WHERE id = ?').get(id);
   if (!existing) return res.status(404).json({ error: 'Live class not found.' });
   if (existing.trainer_id !== req.user.id && !req.user.isAdmin) {
     return res.status(403).json({ error: 'Only the trainer can manage this class.' });
@@ -3079,58 +3099,58 @@ app.patch('/api/live-classes/:id', requireAuth, (req, res) => {
   if (req.body?.recordingUrl && !recordingUrl) {
     return res.status(400).json({ error: 'Enter a valid http:// or https:// recording link.' });
   }
-  db.prepare(
+  await db.prepare(
     'UPDATE live_classes SET status = ?, recording_url = ?, updated_at = ? WHERE id = ?'
   ).run(status, recordingUrl || null, new Date().toISOString(), id);
-  const row = db.prepare(`${liveClassSelect()} WHERE lc.id = ?`).get(id);
+  const row = await db.prepare(`${liveClassSelect()} WHERE lc.id = ?`).get(id);
   return res.json({ ok: true, liveClass: publicLiveClass(row, req.user) });
 });
 
-app.post('/api/live-classes/:id/join', requireAuth, (req, res) => {
+app.post('/api/live-classes/:id/join', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
-  const liveClass = db.prepare('SELECT * FROM live_classes WHERE id = ?').get(id);
+  const liveClass = await db.prepare('SELECT * FROM live_classes WHERE id = ?').get(id);
   if (!liveClass) return res.status(404).json({ error: 'Live class not found.' });
   if (liveClass.status === 'cancelled') {
     return res.status(400).json({ error: 'This class was cancelled.' });
   }
-  db.prepare('INSERT OR IGNORE INTO live_class_attendance (class_id, user_id) VALUES (?, ?)').run(
+  await db.prepare('INSERT INTO live_class_attendance (class_id, user_id) VALUES (?, ?) ON CONFLICT (class_id, user_id) DO NOTHING').run(
     id,
     req.user.id
   );
   return res.json({ ok: true, meetingUrl: liveClass.meeting_url || '' });
 });
 
-app.post('/api/live-classes/:id/chat', requireAuth, (req, res) => {
+app.post('/api/live-classes/:id/chat', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
-  const liveClass = db.prepare('SELECT * FROM live_classes WHERE id = ?').get(id);
+  const liveClass = await db.prepare('SELECT * FROM live_classes WHERE id = ?').get(id);
   if (!liveClass) return res.status(404).json({ error: 'Live class not found.' });
   if (liveClass.status === 'ended' || liveClass.status === 'cancelled') {
     return res.status(400).json({ error: 'This class has ended. The chat is closed.' });
   }
   const body = optionalText(req.body?.body, 1000);
   if (!body) return res.status(400).json({ error: 'Write a message first.' });
-  db.prepare('INSERT INTO live_class_messages (class_id, user_id, body) VALUES (?, ?, ?)').run(
+  await db.prepare('INSERT INTO live_class_messages (class_id, user_id, body) VALUES (?, ?, ?)').run(
     id,
     req.user.id,
     body
   );
-  db.prepare('INSERT OR IGNORE INTO live_class_attendance (class_id, user_id) VALUES (?, ?)').run(
+  await db.prepare('INSERT INTO live_class_attendance (class_id, user_id) VALUES (?, ?) ON CONFLICT (class_id, user_id) DO NOTHING').run(
     id,
     req.user.id
   );
   return res.status(201).json({ ok: true });
 });
 
-app.post('/api/live-classes/:id/questions', requireAuth, (req, res) => {
+app.post('/api/live-classes/:id/questions', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
-  const liveClass = db.prepare('SELECT * FROM live_classes WHERE id = ?').get(id);
+  const liveClass = await db.prepare('SELECT * FROM live_classes WHERE id = ?').get(id);
   if (!liveClass) return res.status(404).json({ error: 'Live class not found.' });
   if (liveClass.status === 'ended' || liveClass.status === 'cancelled') {
     return res.status(400).json({ error: 'This class has ended. Questions are closed.' });
   }
   const question = optionalText(req.body?.question, 1000);
   if (question.length < 5) return res.status(400).json({ error: 'Write your question in at least 5 characters.' });
-  db.prepare('INSERT INTO live_class_questions (class_id, user_id, question) VALUES (?, ?, ?)').run(
+  await db.prepare('INSERT INTO live_class_questions (class_id, user_id, question) VALUES (?, ?, ?)').run(
     id,
     req.user.id,
     question
@@ -3145,21 +3165,21 @@ app.post('/api/live-classes/:id/questions', requireAuth, (req, res) => {
   return res.status(201).json({ ok: true });
 });
 
-app.patch('/api/live-classes/:id/questions/:questionId', requireAuth, (req, res) => {
+app.patch('/api/live-classes/:id/questions/:questionId', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
   const questionId = Number.parseInt(req.params.questionId, 10);
-  const liveClass = db.prepare('SELECT * FROM live_classes WHERE id = ?').get(id);
+  const liveClass = await db.prepare('SELECT * FROM live_classes WHERE id = ?').get(id);
   if (!liveClass) return res.status(404).json({ error: 'Live class not found.' });
   if (liveClass.trainer_id !== req.user.id && !req.user.isAdmin) {
     return res.status(403).json({ error: 'Only the trainer can answer questions.' });
   }
-  const question = db
+  const question = await db
     .prepare('SELECT * FROM live_class_questions WHERE id = ? AND class_id = ?')
     .get(questionId, id);
   if (!question) return res.status(404).json({ error: 'Question not found.' });
   const answer = optionalText(req.body?.answer, 2000);
   if (!answer) return res.status(400).json({ error: 'Write an answer first.' });
-  db.prepare(
+  await db.prepare(
     'UPDATE live_class_questions SET answer = ?, answered_by = ?, answered_at = ? WHERE id = ?'
   ).run(answer, req.user.id, new Date().toISOString(), questionId);
   createNotification(question.user_id, {
@@ -3176,8 +3196,8 @@ app.patch('/api/live-classes/:id/questions/:questionId', requireAuth, (req, res)
 // Subscriptions and payments
 // ---------------------------------------------------------------------------
 
-function subscriptionFor(userId) {
-  const row = db.prepare('SELECT * FROM subscriptions WHERE user_id = ?').get(userId);
+async function subscriptionFor(userId) {
+  const row = await db.prepare('SELECT * FROM subscriptions WHERE user_id = ?').get(userId);
   if (!row) {
     return {
       plan: 'free',
@@ -3214,28 +3234,28 @@ function publicPayment(row) {
   };
 }
 
-app.get('/api/plans', requireAuth, (req, res) => {
+app.get('/api/plans', requireAuth, async (req, res) => {
   return res.json({
     plans: Object.values(SUBSCRIPTION_PLANS),
     currency: PLAN_CURRENCY,
-    subscription: subscriptionFor(req.user.id)
+    subscription: await subscriptionFor(req.user.id)
   });
 });
 
-app.get('/api/subscription', requireAuth, (req, res) => {
-  const payments = db
+app.get('/api/subscription', requireAuth, async (req, res) => {
+  const payments = await db
     .prepare('SELECT * FROM payments WHERE user_id = ? ORDER BY id DESC LIMIT 20')
     .all(req.user.id)
     .map(publicPayment);
   return res.json({
-    subscription: subscriptionFor(req.user.id),
+    subscription: await subscriptionFor(req.user.id),
     payments,
     plans: Object.values(SUBSCRIPTION_PLANS),
     currency: PLAN_CURRENCY
   });
 });
 
-app.post('/api/subscription/subscribe', requireAuth, (req, res) => {
+app.post('/api/subscription/subscribe', requireAuth, async (req, res) => {
   const planId = optionalText(req.body?.plan, 20);
   const plan = SUBSCRIPTION_PLANS[planId];
   if (!plan) return res.status(400).json({ error: 'Choose a valid plan.' });
@@ -3243,15 +3263,15 @@ app.post('/api/subscription/subscribe', requireAuth, (req, res) => {
   const now = new Date().toISOString();
 
   if (plan.id === 'free') {
-    db.prepare(
+    await db.prepare(
       `INSERT INTO subscriptions (user_id, plan, status, started_at, updated_at)
        VALUES (?, 'free', 'active', ?, ?)
        ON CONFLICT(user_id) DO UPDATE SET plan = 'free', status = 'active', updated_at = excluded.updated_at`
     ).run(req.user.id, now, now);
-    return res.json({ ok: true, subscription: subscriptionFor(req.user.id) });
+    return res.json({ ok: true, subscription: await subscriptionFor(req.user.id) });
   }
 
-  const result = db
+  const result = await db
     .prepare(
       `INSERT INTO payments (user_id, plan, amount, currency, status, reference, note)
        VALUES (?, ?, ?, ?, 'pending', ?, ?)`
@@ -3264,7 +3284,7 @@ app.post('/api/subscription/subscribe', requireAuth, (req, res) => {
       reference || null,
       'Awaiting administrator confirmation.'
     );
-  db.prepare(
+  await db.prepare(
     `INSERT INTO subscriptions (user_id, plan, status, updated_at)
      VALUES (?, ?, 'pending', ?)
      ON CONFLICT(user_id) DO UPDATE SET plan = excluded.plan, status = 'pending', updated_at = excluded.updated_at`
@@ -3280,7 +3300,7 @@ app.post('/api/subscription/subscribe', requireAuth, (req, res) => {
     ok: true,
     message: 'Your payment request was recorded. An administrator will confirm it.',
     paymentId: result.lastInsertRowid,
-    subscription: subscriptionFor(req.user.id)
+    subscription: await subscriptionFor(req.user.id)
   });
 });
 
@@ -3288,16 +3308,17 @@ app.post('/api/subscription/subscribe', requireAuth, (req, res) => {
 // Admin API - every route is protected on the server, not just in the UI.
 // ---------------------------------------------------------------------------
 
-app.get('/api/admin/stats', requireAdmin, (req, res) => {
-  const count = (sql, ...params) => db.prepare(sql).get(...params).count;
+app.use('/api/admin', adminLimiter);
+app.get('/api/admin/stats', requireAdmin, async (req, res) => {
+  const count = async (sql, ...params) => (await db.prepare(sql).get(...params)).count;
   const stats = {
-    users: count('SELECT COUNT(*) AS count FROM users'),
-    activeUsers: count('SELECT COUNT(*) AS count FROM users WHERE is_blocked = 0'),
-    blockedUsers: count('SELECT COUNT(*) AS count FROM users WHERE is_blocked = 1'),
-    admins: count('SELECT COUNT(*) AS count FROM users WHERE is_admin = 1'),
-    posts: count('SELECT COUNT(*) AS count FROM posts'),
-    comments: count('SELECT COUNT(*) AS count FROM post_comments'),
-    jobs: count('SELECT COUNT(*) AS count FROM jobs'),
+    users: await count('SELECT COUNT(*) AS count FROM users'),
+    activeUsers: await count('SELECT COUNT(*) AS count FROM users WHERE is_blocked = 0'),
+    blockedUsers: await count('SELECT COUNT(*) AS count FROM users WHERE is_blocked = 1'),
+    admins: await count('SELECT COUNT(*) AS count FROM users WHERE is_admin = 1'),
+    posts: await count('SELECT COUNT(*) AS count FROM posts'),
+    comments: await count('SELECT COUNT(*) AS count FROM post_comments'),
+    jobs: await count('SELECT COUNT(*) AS count FROM jobs'),
     activeJobs: count(
       `SELECT COUNT(*) AS count FROM jobs WHERE status = 'active'
        AND (deadline IS NULL OR deadline = '' OR deadline >= date('now'))`
@@ -3316,14 +3337,14 @@ app.get('/api/admin/stats', requireAdmin, (req, res) => {
     posts7d: count(
       "SELECT COUNT(*) AS count FROM posts WHERE created_at >= datetime('now', '-7 days')"
     ),
-    applications: count('SELECT COUNT(*) AS count FROM job_applications'),
-    conversations: count('SELECT COUNT(*) AS count FROM conversations'),
-    messages: count('SELECT COUNT(*) AS count FROM messages'),
-    courses: count('SELECT COUNT(*) AS count FROM courses'),
-    publishedCourses: count('SELECT COUNT(*) AS count FROM courses WHERE is_published = 1'),
-    enrollments: count('SELECT COUNT(*) AS count FROM enrollments'),
-    certificates: count('SELECT COUNT(*) AS count FROM certificates'),
-    liveClasses: count('SELECT COUNT(*) AS count FROM live_classes'),
+    applications: await count('SELECT COUNT(*) AS count FROM job_applications'),
+    conversations: await count('SELECT COUNT(*) AS count FROM conversations'),
+    messages: await count('SELECT COUNT(*) AS count FROM messages'),
+    courses: await count('SELECT COUNT(*) AS count FROM courses'),
+    publishedCourses: await count('SELECT COUNT(*) AS count FROM courses WHERE is_published = 1'),
+    enrollments: await count('SELECT COUNT(*) AS count FROM enrollments'),
+    certificates: await count('SELECT COUNT(*) AS count FROM certificates'),
+    liveClasses: await count('SELECT COUNT(*) AS count FROM live_classes'),
     upcomingClasses: count(
       "SELECT COUNT(*) AS count FROM live_classes WHERE status IN ('scheduled','live')"
     ),
@@ -3331,13 +3352,13 @@ app.get('/api/admin/stats', requireAdmin, (req, res) => {
       "SELECT COUNT(*) AS count FROM subscriptions WHERE status = 'active' AND plan <> 'free'"
     ),
     pendingPayments: count("SELECT COUNT(*) AS count FROM payments WHERE status = 'pending'"),
-    revenue: db.prepare("SELECT COALESCE(SUM(amount), 0) AS total FROM payments WHERE status = 'paid'").get().total
+    revenue: (await db.prepare("SELECT COALESCE(SUM(amount), 0) AS total FROM payments WHERE status = 'paid'").get()).total
   };
-  const roles = db
+  const roles = (await db
     .prepare('SELECT role, COUNT(*) AS count FROM users GROUP BY role ORDER BY count DESC')
     .all()
-    .map((row) => ({ role: row.role, label: roleLabel(row.role), count: row.count }));
-  const recentActions = db
+  ).map((row) => ({ role: row.role, label: roleLabel(row.role), count: row.count }));
+  const recentActions = await db
     .prepare(
       `SELECT a.*, u.name AS admin_name FROM admin_actions a
        LEFT JOIN users u ON u.id = a.admin_id
@@ -3347,7 +3368,7 @@ app.get('/api/admin/stats', requireAdmin, (req, res) => {
   return res.json({ stats, roles, recentActions });
 });
 
-app.get('/api/admin/users', requireAdmin, (req, res) => {
+app.get('/api/admin/users', requireAdmin, async (req, res) => {
   const search = optionalText(req.query.search, 120);
   const role = optionalText(req.query.role, 40);
   const status = optionalText(req.query.status, 20);
@@ -3372,7 +3393,7 @@ app.get('/api/admin/users', requireAdmin, (req, res) => {
   else if (status === 'active') sql += ' AND u.is_blocked = 0';
   else if (status === 'admin') sql += ' AND u.is_admin = 1';
   sql += ' ORDER BY u.created_at DESC, u.id DESC LIMIT 500';
-  const users = db.prepare(sql).all(params).map((row) => ({
+  const users = (await db.prepare(sql).all(params)).map((row) => ({
     id: row.id,
     name: row.name,
     email: row.email,
@@ -3393,10 +3414,10 @@ app.get('/api/admin/users', requireAdmin, (req, res) => {
   return res.json({ users });
 });
 
-app.patch('/api/admin/users/:id', requireAdmin, (req, res) => {
+app.patch('/api/admin/users/:id', requireAdmin, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
   const action = optionalText(req.body?.action, 30);
-  const target = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+  const target = await db.prepare('SELECT * FROM users WHERE id = ?').get(id);
   if (!target) return res.status(404).json({ error: 'User not found.' });
   if (id === req.user.id && ['block', 'suspend', 'revoke_admin'].includes(action)) {
     return res.status(400).json({ error: 'You cannot apply this action to your own admin account.' });
@@ -3404,12 +3425,12 @@ app.patch('/api/admin/users/:id', requireAdmin, (req, res) => {
 
   const reason = optionalText(req.body?.reason, 300);
   if (action === 'block' || action === 'suspend') {
-    db.prepare('UPDATE users SET is_blocked = 1, blocked_reason = ?, updated_at = ? WHERE id = ?').run(
+    await db.prepare('UPDATE users SET is_blocked = 1, blocked_reason = ?, updated_at = ? WHERE id = ?').run(
       reason || (action === 'suspend' ? 'Account suspended by an administrator.' : 'Blocked by an administrator.'),
       new Date().toISOString(),
       id
     );
-    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+    await db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
     logAdminAction(req, `user.${action}`, 'user', id, reason || `User ${action}ed`);
     createNotification(id, {
       actorId: req.user.id,
@@ -3419,7 +3440,7 @@ app.patch('/api/admin/users/:id', requireAdmin, (req, res) => {
       link: '/'
     });
   } else if (action === 'unblock') {
-    db.prepare('UPDATE users SET is_blocked = 0, blocked_reason = NULL, updated_at = ? WHERE id = ?').run(
+    await db.prepare('UPDATE users SET is_blocked = 0, blocked_reason = NULL, updated_at = ? WHERE id = ?').run(
       new Date().toISOString(),
       id
     );
@@ -3432,10 +3453,11 @@ app.patch('/api/admin/users/:id', requireAdmin, (req, res) => {
       link: '/login'
     });
   } else if (action === 'grant_admin') {
-    db.prepare('UPDATE users SET is_admin = 1, updated_at = ? WHERE id = ?').run(
+    await db.prepare('UPDATE users SET is_admin = 1, updated_at = ? WHERE id = ?').run(
       new Date().toISOString(),
       id
     );
+    await db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
     logAdminAction(req, 'user.grant_admin', 'user', id, `${target.name} granted admin access`);
     createNotification(id, {
       actorId: req.user.id,
@@ -3445,16 +3467,17 @@ app.patch('/api/admin/users/:id', requireAdmin, (req, res) => {
       link: '/admin'
     });
   } else if (action === 'revoke_admin') {
-    db.prepare('UPDATE users SET is_admin = 0, updated_at = ? WHERE id = ?').run(
+    await db.prepare('UPDATE users SET is_admin = 0, updated_at = ? WHERE id = ?').run(
       new Date().toISOString(),
       id
     );
+    await db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
     logAdminAction(req, 'user.revoke_admin', 'user', id, `${target.name} lost admin access`);
   } else {
     return res.status(400).json({ error: 'Choose a valid admin action.' });
   }
 
-  const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+  const updated = await db.prepare('SELECT * FROM users WHERE id = ?').get(id);
   return res.json({
     ok: true,
     user: {
@@ -3466,7 +3489,7 @@ app.patch('/api/admin/users/:id', requireAdmin, (req, res) => {
   });
 });
 
-app.get('/api/admin/job-permissions', requireAdmin, (req, res) => {
+app.get('/api/admin/job-permissions', requireAdmin, async (req, res) => {
   const status = optionalText(req.query.status, 20);
   const params = {};
   let sql = `SELECT jp.*, u.name, u.email, u.role, u.organization_name, u.is_blocked,
@@ -3482,7 +3505,7 @@ app.get('/api/admin/job-permissions', requireAdmin, (req, res) => {
     params.status = status;
   }
   sql += ' ORDER BY jp.requested_at DESC, jp.id DESC LIMIT 300';
-  const requests = db.prepare(sql).all(params).map((row) => ({
+  const requests = (await db.prepare(sql).all(params)).map((row) => ({
     userId: row.user_id,
     name: row.name,
     email: row.email,
@@ -3501,10 +3524,10 @@ app.get('/api/admin/job-permissions', requireAdmin, (req, res) => {
   return res.json({ requests });
 });
 
-app.patch('/api/admin/job-permissions/:userId', requireAdmin, (req, res) => {
+app.patch('/api/admin/job-permissions/:userId', requireAdmin, async (req, res) => {
   const userId = Number.parseInt(req.params.userId, 10);
   const action = optionalText(req.body?.action, 20);
-  const target = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
+  const target = await db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
   if (!target) return res.status(404).json({ error: 'User not found.' });
   if (!JOB_ELIGIBLE_ROLES.has(target.role) && !target.is_admin) {
     return res.status(400).json({
@@ -3520,7 +3543,7 @@ app.patch('/api/admin/job-permissions/:userId', requireAdmin, (req, res) => {
   const status = statusMap[action];
   if (!status) return res.status(400).json({ error: 'Choose a valid permission decision.' });
 
-  const existing = getJobPermission(userId);
+  const existing = await getJobPermission(userId);
   let jobLimit = existing ? existing.job_limit : null;
   if (req.body?.jobLimit !== undefined) {
     const raw = req.body.jobLimit;
@@ -3539,19 +3562,19 @@ app.patch('/api/admin/job-permissions/:userId', requireAdmin, (req, res) => {
 
   const now = new Date().toISOString();
   if (existing) {
-    db.prepare(
+    await db.prepare(
       `UPDATE job_permissions SET status = ?, job_limit = ?, reviewed_at = ?, reviewed_by = ?
        WHERE user_id = ?`
     ).run(status, jobLimit, now, req.user.id, userId);
   } else {
-    db.prepare(
+    await db.prepare(
       `INSERT INTO job_permissions (user_id, status, job_limit, reviewed_at, reviewed_by)
        VALUES (?, ?, ?, ?, ?)`
     ).run(userId, status, jobLimit, now, req.user.id);
   }
 
   if (status === 'revoked' || status === 'suspended') {
-    db.prepare(
+    await db.prepare(
       `UPDATE jobs SET status = 'closed', updated_at = ?
        WHERE user_id = ? AND status = 'active'`
     ).run(now, userId);
@@ -3570,10 +3593,10 @@ app.patch('/api/admin/job-permissions/:userId', requireAdmin, (req, res) => {
   });
   logAdminAction(req, `job_permission.${action}`, 'user', userId, `${target.name}: ${label}`);
 
-  return res.json({ ok: true, permission: permissionPayload(userId), status });
+  return res.json({ ok: true, permission: await permissionPayload(userId), status });
 });
 
-app.get('/api/admin/jobs', requireAdmin, (req, res) => {
+app.get('/api/admin/jobs', requireAdmin, async (req, res) => {
   const search = optionalText(req.query.search, 120);
   const status = optionalText(req.query.status, 20);
   const params = {};
@@ -3587,20 +3610,20 @@ app.get('/api/admin/jobs', requireAdmin, (req, res) => {
     params.query = `%${search}%`;
   }
   sql += ' ORDER BY j.id DESC LIMIT 300';
-  const rows = db.prepare(sql).all(params);
+  const rows = await db.prepare(sql).all(params);
   return res.json({ jobs: rows.map((row) => publicJob(row, req.user)) });
 });
 
-app.patch('/api/admin/jobs/:id', requireAdmin, (req, res) => {
+app.patch('/api/admin/jobs/:id', requireAdmin, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
   const action = optionalText(req.body?.action, 20);
-  const job = db.prepare('SELECT * FROM jobs WHERE id = ?').get(id);
+  const job = await db.prepare('SELECT * FROM jobs WHERE id = ?').get(id);
   if (!job) return res.status(404).json({ error: 'Job not found.' });
   const statusMap = { remove: 'removed', close: 'closed', restore: 'active' };
   const status = statusMap[action];
   if (!status) return res.status(400).json({ error: 'Choose a valid job moderation action.' });
 
-  db.prepare('UPDATE jobs SET status = ?, updated_at = ? WHERE id = ?').run(
+  await db.prepare('UPDATE jobs SET status = ?, updated_at = ? WHERE id = ?').run(
     status,
     new Date().toISOString(),
     id
@@ -3613,11 +3636,11 @@ app.patch('/api/admin/jobs/:id', requireAdmin, (req, res) => {
     body: `“${job.title}” was updated by a platform administrator.`,
     link: action === 'remove' ? '/jobs' : `/jobs/${id}`
   });
-  const row = db.prepare(`${jobSelect()} WHERE j.id = ?`).get(id);
+  const row = await db.prepare(`${jobSelect()} WHERE j.id = ?`).get(id);
   return res.json({ ok: true, job: publicJob(row, req.user) });
 });
 
-app.get('/api/admin/reports', requireAdmin, (req, res) => {
+app.get('/api/admin/reports', requireAdmin, async (req, res) => {
   const status = optionalText(req.query.status, 20);
   const params = {};
   let sql = `SELECT r.*, u.name AS reporter_name, u.email AS reporter_email,
@@ -3631,7 +3654,7 @@ app.get('/api/admin/reports', requireAdmin, (req, res) => {
     params.status = status;
   }
   sql += ' ORDER BY r.id DESC LIMIT 200';
-  const reports = db.prepare(sql).all(params).map((row) => ({
+  const reports = (await db.prepare(sql).all(params)).map((row) => ({
     id: row.id,
     reporterId: row.reporter_id,
     reporterName: row.reporter_name,
@@ -3647,15 +3670,15 @@ app.get('/api/admin/reports', requireAdmin, (req, res) => {
   return res.json({ reports });
 });
 
-app.patch('/api/admin/reports/:id', requireAdmin, (req, res) => {
+app.patch('/api/admin/reports/:id', requireAdmin, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
   const action = optionalText(req.body?.action, 20);
-  const report = db.prepare('SELECT * FROM reports WHERE id = ?').get(id);
+  const report = await db.prepare('SELECT * FROM reports WHERE id = ?').get(id);
   if (!report) return res.status(404).json({ error: 'Report not found.' });
   if (!['resolve', 'dismiss'].includes(action)) {
     return res.status(400).json({ error: 'Choose a valid report decision.' });
   }
-  db.prepare('UPDATE reports SET status = ?, reviewed_at = ?, reviewed_by = ? WHERE id = ?').run(
+  await db.prepare('UPDATE reports SET status = ?, reviewed_at = ?, reviewed_by = ? WHERE id = ?').run(
     action === 'resolve' ? 'reviewed' : 'dismissed',
     new Date().toISOString(),
     req.user.id,
@@ -3672,15 +3695,15 @@ app.patch('/api/admin/reports/:id', requireAdmin, (req, res) => {
   return res.json({ ok: true });
 });
 
-app.get('/api/admin/actions', requireAdmin, (req, res) => {
-  const actions = db
+app.get('/api/admin/actions', requireAdmin, async (req, res) => {
+  const actions = (await db
     .prepare(
       `SELECT a.*, u.name AS admin_name FROM admin_actions a
        LEFT JOIN users u ON u.id = a.admin_id
        ORDER BY a.id DESC LIMIT 300`
     )
     .all()
-    .map((row) => ({
+  ).map((row) => ({
       id: row.id,
       adminId: row.admin_id,
       adminName: row.admin_name || 'System',
@@ -3697,7 +3720,7 @@ app.get('/api/admin/actions', requireAdmin, (req, res) => {
 // Admin learning, live class and billing management
 // ---------------------------------------------------------------------------
 
-app.get('/api/admin/courses', requireAdmin, (req, res) => {
+app.get('/api/admin/courses', requireAdmin, async (req, res) => {
   const search = optionalText(req.query.search, 120);
   const params = {};
   let sql = courseSelect();
@@ -3706,20 +3729,20 @@ app.get('/api/admin/courses', requireAdmin, (req, res) => {
     params.query = `%${search}%`;
   }
   sql += ' ORDER BY c.id DESC LIMIT 200';
-  const rows = db.prepare(sql).all(params);
-  return res.json({ courses: rows.map((row) => publicCourse(row, req.user)) });
+  const rows = await db.prepare(sql).all(params);
+  return res.json({ courses: await Promise.all(rows.map((row) => publicCourse(row, req.user))) });
 });
 
-app.patch('/api/admin/courses/:id', requireAdmin, (req, res) => {
+app.patch('/api/admin/courses/:id', requireAdmin, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
-  const course = db.prepare('SELECT * FROM courses WHERE id = ?').get(id);
+  const course = await db.prepare('SELECT * FROM courses WHERE id = ?').get(id);
   if (!course) return res.status(404).json({ error: 'Course not found.' });
   const action = optionalText(req.body?.action, 20);
   if (!['publish', 'unpublish'].includes(action)) {
     return res.status(400).json({ error: 'Choose a valid course action.' });
   }
   const published = action === 'publish' ? 1 : 0;
-  db.prepare('UPDATE courses SET is_published = ?, updated_at = ? WHERE id = ?').run(
+  await db.prepare('UPDATE courses SET is_published = ?, updated_at = ? WHERE id = ?').run(
     published,
     new Date().toISOString(),
     id
@@ -3734,26 +3757,26 @@ app.patch('/api/admin/courses/:id', requireAdmin, (req, res) => {
       link: `/learning/${id}`
     });
   }
-  const row = db.prepare(`${courseSelect()} WHERE c.id = ?`).get(id);
-  return res.json({ ok: true, course: publicCourse(row, req.user) });
+  const row = await db.prepare(`${courseSelect()} WHERE c.id = ?`).get(id);
+  return res.json({ ok: true, course: await publicCourse(row, req.user) });
 });
 
-app.get('/api/admin/live-classes', requireAdmin, (req, res) => {
-  const rows = db
+app.get('/api/admin/live-classes', requireAdmin, async (req, res) => {
+  const rows = await db
     .prepare(`${liveClassSelect()} ORDER BY lc.scheduled_at DESC LIMIT 200`)
     .all();
   return res.json({ classes: rows.map((row) => publicLiveClass(row, req.user)) });
 });
 
-app.patch('/api/admin/live-classes/:id', requireAdmin, (req, res) => {
+app.patch('/api/admin/live-classes/:id', requireAdmin, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
-  const liveClass = db.prepare('SELECT * FROM live_classes WHERE id = ?').get(id);
+  const liveClass = await db.prepare('SELECT * FROM live_classes WHERE id = ?').get(id);
   if (!liveClass) return res.status(404).json({ error: 'Live class not found.' });
   const action = optionalText(req.body?.action, 20);
   const statusMap = { end: 'ended', cancel: 'cancelled' };
   const status = statusMap[action];
   if (!status) return res.status(400).json({ error: 'Choose a valid class action.' });
-  db.prepare('UPDATE live_classes SET status = ?, updated_at = ? WHERE id = ?').run(
+  await db.prepare('UPDATE live_classes SET status = ?, updated_at = ? WHERE id = ?').run(
     status,
     new Date().toISOString(),
     id
@@ -3766,11 +3789,11 @@ app.patch('/api/admin/live-classes/:id', requireAdmin, (req, res) => {
     body: liveClass.title,
     link: `/live/${id}`
   });
-  const row = db.prepare(`${liveClassSelect()} WHERE lc.id = ?`).get(id);
+  const row = await db.prepare(`${liveClassSelect()} WHERE lc.id = ?`).get(id);
   return res.json({ ok: true, liveClass: publicLiveClass(row, req.user) });
 });
 
-app.get('/api/admin/payments', requireAdmin, (req, res) => {
+app.get('/api/admin/payments', requireAdmin, async (req, res) => {
   const status = optionalText(req.query.status, 20);
   const params = {};
   let sql = `SELECT p.*, u.name AS user_name, u.email AS user_email
@@ -3780,13 +3803,13 @@ app.get('/api/admin/payments', requireAdmin, (req, res) => {
     params.status = status;
   }
   sql += ' ORDER BY p.id DESC LIMIT 300';
-  const payments = db.prepare(sql).all(params).map(publicPayment);
+  const payments = (await db.prepare(sql).all(params)).map(publicPayment);
   return res.json({ payments, currency: PLAN_CURRENCY });
 });
 
-app.patch('/api/admin/payments/:id', requireAdmin, (req, res) => {
+app.patch('/api/admin/payments/:id', requireAdmin, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
-  const payment = db.prepare('SELECT * FROM payments WHERE id = ?').get(id);
+  const payment = await db.prepare('SELECT * FROM payments WHERE id = ?').get(id);
   if (!payment) return res.status(404).json({ error: 'Payment not found.' });
   const action = optionalText(req.body?.action, 20);
   const statusMap = { mark_paid: 'paid', refund: 'refunded', fail: 'failed' };
@@ -3794,7 +3817,7 @@ app.patch('/api/admin/payments/:id', requireAdmin, (req, res) => {
   if (!status) return res.status(400).json({ error: 'Choose a valid payment action.' });
 
   const now = new Date();
-  db.prepare('UPDATE payments SET status = ?, reviewed_by = ?, reviewed_at = ? WHERE id = ?').run(
+  await db.prepare('UPDATE payments SET status = ?, reviewed_by = ?, reviewed_at = ? WHERE id = ?').run(
     status,
     req.user.id,
     now.toISOString(),
@@ -3803,7 +3826,7 @@ app.patch('/api/admin/payments/:id', requireAdmin, (req, res) => {
 
   if (status === 'paid') {
     const expires = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString();
-    db.prepare(
+    await db.prepare(
       `INSERT INTO subscriptions (user_id, plan, status, started_at, expires_at, updated_at)
        VALUES (?, ?, 'active', ?, ?, ?)
        ON CONFLICT(user_id) DO UPDATE SET plan = excluded.plan, status = 'active',
@@ -3817,7 +3840,7 @@ app.patch('/api/admin/payments/:id', requireAdmin, (req, res) => {
       link: '/learning?tab=membership'
     });
   } else if (status === 'refunded') {
-    db.prepare(
+    await db.prepare(
       "UPDATE subscriptions SET status = 'cancelled', updated_at = ? WHERE user_id = ? AND plan = ?"
     ).run(now.toISOString(), payment.user_id, payment.plan);
     createNotification(payment.user_id, {
@@ -3832,8 +3855,8 @@ app.patch('/api/admin/payments/:id', requireAdmin, (req, res) => {
   return res.json({ ok: true, status });
 });
 
-app.get('/api/admin/subscriptions', requireAdmin, (req, res) => {
-  const rows = db
+app.get('/api/admin/subscriptions', requireAdmin, async (req, res) => {
+  const rows = await db
     .prepare(
       `SELECT s.*, u.name AS user_name, u.email AS user_email,
         (SELECT COUNT(*) FROM payments p WHERE p.user_id = s.user_id AND p.status = 'paid') AS paid_count
@@ -3858,9 +3881,9 @@ app.get('/api/admin/subscriptions', requireAdmin, (req, res) => {
   });
 });
 
-app.patch('/api/admin/subscriptions/:id', requireAdmin, (req, res) => {
+app.patch('/api/admin/subscriptions/:id', requireAdmin, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
-  const subscription = db.prepare('SELECT * FROM subscriptions WHERE id = ?').get(id);
+  const subscription = await db.prepare('SELECT * FROM subscriptions WHERE id = ?').get(id);
   if (!subscription) return res.status(404).json({ error: 'Subscription not found.' });
   const action = optionalText(req.body?.action, 20);
   if (!['cancel', 'activate'].includes(action)) {
@@ -3869,11 +3892,11 @@ app.patch('/api/admin/subscriptions/:id', requireAdmin, (req, res) => {
   const now = new Date();
   if (action === 'activate') {
     const expires = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString();
-    db.prepare(
+    await db.prepare(
       `UPDATE subscriptions SET status = 'active', started_at = ?, expires_at = ?, updated_at = ? WHERE id = ?`
     ).run(now.toISOString(), expires, now.toISOString(), id);
   } else {
-    db.prepare("UPDATE subscriptions SET status = 'cancelled', updated_at = ? WHERE id = ?").run(
+    await db.prepare("UPDATE subscriptions SET status = 'cancelled', updated_at = ? WHERE id = ?").run(
       now.toISOString(),
       id
     );
@@ -3889,7 +3912,7 @@ app.patch('/api/admin/subscriptions/:id', requireAdmin, (req, res) => {
   return res.json({ ok: true });
 });
 
-app.use('/api', (req, res) => {
+app.use('/api', async (req, res) => {
   res.status(404).json({ error: 'API endpoint not found.' });
 });
 
@@ -3947,15 +3970,44 @@ app.get(
 app.get('/admin', requireAdminPage, sendAppShell);
 app.get('/admin/:tab', requireAdminPage, sendAppShell);
 
-// Uploaded images may live outside `public` when UPLOAD_DIR points at a
-// persistent volume. Serve them explicitly so both layouts work.
-app.use(
-  '/uploads',
-  express.static(UPLOAD_DIR, {
-    fallthrough: true,
-    maxAge: IS_PRODUCTION ? '7d' : 0
-  })
-);
+// Private uploads are served only after authentication and ownership checks.
+// Public static access to /uploads is intentionally disabled.
+app.get('/uploads/:folder/:filename', requireAuth, async (req, res, next) => {
+  try {
+    const folder = String(req.params.folder || '');
+    const filename = String(req.params.filename || '');
+    if (!['avatars', 'posts', 'chat'].includes(folder) || !/^[A-Za-z0-9._-]+$/.test(filename)) {
+      return res.status(404).end();
+    }
+
+    const relativePath = `/uploads/${folder}/${filename}`;
+    const absolutePath = path.join(UPLOAD_DIR, folder, filename);
+    if (!absolutePath.startsWith(`${UPLOAD_DIR}${path.sep}`)) {
+      return res.status(404).end();
+    }
+
+    if (folder === 'avatars') {
+      const owner = await db.prepare('SELECT id FROM users WHERE profile_picture = ?').get(relativePath);
+      if (!owner) return res.status(404).end();
+    } else if (folder === 'posts') {
+      const post = await db.prepare('SELECT id FROM posts WHERE image_path = ?').get(relativePath);
+      if (!post) return res.status(404).end();
+    } else {
+      const message = await db.prepare(
+        `SELECT m.id
+         FROM messages m
+         JOIN conversation_members cm ON cm.conversation_id = m.conversation_id
+         WHERE m.attachment_path = ? AND cm.user_id = ?`
+      ).get(relativePath, req.user.id);
+      if (!message) return res.status(404).end();
+    }
+
+    res.set('Cache-Control', 'private, no-store');
+    return res.sendFile(absolutePath);
+  } catch (error) {
+    return next(error);
+  }
+});
 
 app.use(
   express.static(publicDir, {
@@ -3978,28 +4030,35 @@ app.use((err, req, res, next) => {
   if (err.type === 'entity.too.large') {
     return res.status(413).json({ error: 'Request body is too large.' });
   }
-  // Log only the route and error message. Request bodies and credentials are
-  // never logged.
-  console.error(`[${new Date().toISOString()}] ${req.method} ${req.path}: ${err.message}`);
+  // Log only the route and a short error name/message. Request bodies and
+  // credentials are never logged; database driver details are intentionally omitted.
+  console.error(`[${new Date().toISOString()}] ${req.method} ${req.path}: ${err.name || 'Error'}`);
   return res.status(500).json({ error: 'Something went wrong. Please try again.' });
 });
 
 let server;
 if (require.main === module) {
-  server = app.listen(PORT, () => {
-    console.log(`Optical Community is running at http://localhost:${PORT}`);
-    console.log(`Environment: ${IS_PRODUCTION ? 'production' : 'development'}`);
-  });
+  (async () => {
+    try {
+      await db.init();
+    } catch (error) {
+      console.error("Database initialisation failed:", error && error.message ? error.message : 'unknown error');
+      process.exit(1);
+    }
 
-  const shutdown = () => {
-    server.close(() => {
-      db.close();
-      process.exit(0);
+    server = app.listen(PORT, () => {
+      console.log(`Optical Community is running at http://localhost:${PORT}`);
+      console.log(`Environment: ${IS_PRODUCTION ? "production" : "development"}`);
     });
-    setTimeout(() => process.exit(1), 5000).unref();
-  };
-  process.on('SIGINT', shutdown);
-  process.on('SIGTERM', shutdown);
+
+    const shutdown = () => {
+      if (server) server.close(() => process.exit(0));
+      else process.exit(0);
+      setTimeout(() => process.exit(1), 5000).unref();
+    };
+    process.on("SIGINT", shutdown);
+    process.on("SIGTERM", shutdown);
+  })();
 }
 
 module.exports = { app, server };

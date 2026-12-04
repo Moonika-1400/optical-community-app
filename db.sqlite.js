@@ -4,9 +4,11 @@ const fs = require('fs');
 const path = require('path');
 const Database = require('better-sqlite3');
 
-const databaseFile = process.env.DB_FILE
-  ? path.resolve(process.cwd(), process.env.DB_FILE)
-  : path.join(__dirname, 'optical.db');
+const databaseFile = process.env.DB_FILE === ':memory:'
+  ? ':memory:'
+  : process.env.DB_FILE
+    ? path.resolve(process.cwd(), process.env.DB_FILE)
+    : path.join(__dirname, 'optical.db');
 
 if (databaseFile !== ':memory:') {
   fs.mkdirSync(path.dirname(databaseFile), { recursive: true });
@@ -550,7 +552,8 @@ db.exec(`
   }
   // Only create if env is explicitly set; do not create random demo accounts.
   const bcrypt = require('bcryptjs');
-  const hash = bcrypt.hashSync(adminPassword, 12);
+  const bcryptRounds = Math.min(14, Math.max(10, Number.parseInt(process.env.BCRYPT_ROUNDS, 10) || 12));
+  const hash = bcrypt.hashSync(adminPassword, bcryptRounds);
   db.prepare(
     `INSERT INTO users (name, email, role, password_hash, is_admin)
      VALUES (?, ?, 'company', ?, 1)`

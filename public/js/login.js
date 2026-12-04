@@ -110,11 +110,12 @@
     setLoading(true);
 
     try {
-      await window.OC.api('/api/login', {
+      const data = await window.OC.api('/api/login', {
         method: 'POST',
         body: { email, password, remember }
       });
-      window.location.replace(safeNextPath());
+      const nextPath = params.get('next') ? safeNextPath() : (data?.user?.isAdmin ? '/admin' : '/dashboard');
+      window.location.replace(nextPath);
     } catch (error) {
       if (error.fields) {
         Object.entries(error.fields).forEach(([name, message]) => {
