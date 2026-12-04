@@ -11,6 +11,9 @@
     { id: 'users', label: 'People' },
     { id: 'access', label: 'Publisher access' },
     { id: 'jobs', label: 'Jobs' },
+    { id: 'courses', label: 'Courses' },
+    { id: 'live', label: 'Live classes' },
+    { id: 'payments', label: 'Payments' },
     { id: 'reports', label: 'Reports' },
     { id: 'actions', label: 'Audit log' }
   ];
@@ -66,7 +69,16 @@
       closed: 'Closed',
       removed: 'Removed',
       expired: 'Expired',
-      none: 'Not requested'
+      none: 'Not requested',
+      live: 'Live now',
+      ended: 'Ended',
+      cancelled: 'Cancelled',
+      paid: 'Paid',
+      refunded: 'Refunded',
+      failed: 'Failed',
+      submitted: 'Received',
+      shortlisted: 'Shortlisted',
+      accepted: 'Accepted'
     };
     return `<span class="status-badge status-${App.escAttr(status)}">${App.esc(labels[status] || status)}</span>`;
   }
@@ -100,6 +112,14 @@
         ${statCard('Open reports', stats.openReports)}
         ${statCard('Connections', stats.connections)}
         ${statCard('Administrators', stats.admins)}
+        ${statCard('Job applications', stats.applications)}
+        ${statCard('Courses', stats.publishedCourses, `${stats.courses} total · ${stats.enrollments} enrolments`)}
+        ${statCard('Certificates issued', stats.certificates)}
+        ${statCard('Live classes', stats.upcomingClasses, `${stats.liveClasses} total`)}
+        ${statCard('Chat messages', stats.messages, `${stats.conversations} conversations`)}
+        ${statCard('Active subscriptions', stats.activeSubscriptions)}
+        ${statCard('Pending payments', stats.pendingPayments)}
+        ${statCard('Confirmed revenue', (Number(stats.revenue || 0) / 100).toFixed(2))}
       </div>
       <div class="admin-columns">
         <section class="admin-card">
@@ -135,6 +155,9 @@
         <a href="/admin?tab=users">Manage people</a>
         <a href="/admin?tab=access">Review publisher access</a>
         <a href="/admin?tab=jobs">Moderate jobs</a>
+        <a href="/admin?tab=courses">Manage courses</a>
+        <a href="/admin?tab=live">Manage live classes</a>
+        <a href="/admin?tab=payments">Payments and subscriptions</a>
         <a href="/admin?tab=reports">Handle reports</a>
       </div>`
     );
@@ -412,6 +435,190 @@
   }
 
   // ---------------------------------------------------------------------------
+  // Courses
+  // ---------------------------------------------------------------------------
+
+  async function renderCourses(query) {
+    const search = query.get('search') || '';
+    const params = new URLSearchParams();
+    if (search) params.set('search', search);
+    const data = await App.api(`/api/admin/courses?${params}`);
+    const courses = data.courses || [];
+    return adminShell(
+      'courses',
+      `${pageHead('Course management', `${courses.length} course${courses.length === 1 ? '' : 's'}. Publish or unpublish courses created by trainers.`)}
+      <section class="admin-card">
+        <form class="admin-filters" method="get" action="/admin">
+          <input type="hidden" name="tab" value="courses">
+          <input type="search" name="search" value="${App.escAttr(search)}" placeholder="Search course or category" aria-label="Search courses">
+          <button class="btn btn-primary btn-sm" type="submit">Search</button>
+        </form>
+        <div class="admin-table-wrap">
+          <table class="admin-table">
+            <thead><tr><th>Course</th><th>Trainer</th><th>Lessons</th><th>Enrolled</th><th>Status</th><th>Actions</th></tr></thead>
+            <tbody>
+              ${courses.length
+                ? courses
+                    .map(
+                      (course) => `<tr>
+                        <td><a class="admin-job-title" href="/learning/${course.id}">${App.esc(course.title)}</a><small>${App.esc(course.category)} · ${App.esc(course.level)}</small></td>
+                        <td>${App.esc(course.instructor.name)}</td>
+                        <td class="num">${course.lessonCount}</td>
+                        <td class="num">${course.enrollmentCount}</td>
+                        <td>${statusBadge(course.isPublished ? 'active' : 'pending')}</td>
+                        <td class="admin-actions-cell">
+                          <button class="btn btn-ghost btn-xs" data-admin-course="${course.isPublished ? 'unpublish' : 'publish'}" data-id="${course.id}">${course.isPublished ? 'Unpublish' : 'Publish'}</button>
+                          <a class="btn btn-ghost btn-xs" href="/learning/${course.id}">View</a>
+                        </td>
+                      </tr>`
+                    )
+                    .join('')
+                : '<tr><td colspan="6" class="admin-empty">No courses yet.</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </section>`
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Live classes
+  // ---------------------------------------------------------------------------
+
+  async function renderLive(query) {
+    const data = await App.api('/api/admin/live-classes');
+    const classes = data.classes || [];
+    return adminShell(
+      'live',
+      `${pageHead('Live classes', 'End or cancel scheduled sessions. Trainers manage their own classes.')}
+      <section class="admin-card">
+        <div class="admin-table-wrap">
+          <table class="admin-table">
+            <thead><tr><th>Class</th><th>Trainer</th><th>Scheduled</th><th>Joined</th><th>Status</th><th>Actions</th></tr></thead>
+            <tbody>
+              ${classes.length
+                ? classes
+                    .map(
+                      (item) => `<tr>
+                        <td><a class="admin-job-title" href="/live/${item.id}">${App.esc(item.title)}</a><small>${App.esc(item.courseTitle || 'Standalone class')} · ${item.durationMinutes} min</small></td>
+                        <td>${App.esc(item.trainer.name)}</td>
+                        <td>${App.esc(App.fullDate(item.scheduledAt))}</td>
+                        <td class="num">${item.attendeeCount}</td>
+                        <td>${statusBadge(item.status === 'live' ? 'approved' : item.status === 'scheduled' ? 'pending' : item.status)}</td>
+                        <td class="admin-actions-cell">
+                          ${item.status !== 'ended' && item.status !== 'cancelled' ? `<button class="btn btn-ghost btn-xs" data-admin-live="end" data-id="${item.id}">End</button>` : ''}
+                          ${item.status !== 'cancelled' ? `<button class="btn btn-ghost btn-xs danger-text" data-admin-live="cancel" data-id="${item.id}">Cancel</button>` : ''}
+                          <a class="btn btn-ghost btn-xs" href="/live/${item.id}">View</a>
+                        </td>
+                      </tr>`
+                    )
+                    .join('')
+                : '<tr><td colspan="6" class="admin-empty">No live classes scheduled.</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </section>`
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Payments and subscriptions
+  // ---------------------------------------------------------------------------
+
+  function formatMoney(amount, currency) {
+    try {
+      return new Intl.NumberFormat(undefined, { style: 'currency', currency: currency || 'USD' }).format(
+        Number(amount || 0) / 100
+      );
+    } catch {
+      return `${(Number(amount || 0) / 100).toFixed(2)} ${currency || ''}`.trim();
+    }
+  }
+
+  async function renderPayments() {
+    const [paymentData, subscriptionData] = await Promise.all([
+      App.api('/api/admin/payments'),
+      App.api('/api/admin/subscriptions')
+    ]);
+    const payments = paymentData.payments || [];
+    const subscriptions = subscriptionData.subscriptions || [];
+    const currency = paymentData.currency;
+    const pending = payments.filter((payment) => payment.status === 'pending');
+
+    return adminShell(
+      'payments',
+      `${pageHead('Payments and subscriptions', 'Confirm member payments, issue refunds and manage plan access.')}
+      <div class="stat-grid">
+        ${statCard('Pending payments', pending.length)}
+        ${statCard('Paid payments', payments.filter((payment) => payment.status === 'paid').length)}
+        ${statCard('Active subscriptions', subscriptions.filter((subscription) => subscription.status === 'active').length)}
+        ${statCard(
+          'Confirmed revenue',
+          formatMoney(
+            payments.filter((payment) => payment.status === 'paid').reduce((total, payment) => total + payment.amount, 0),
+            currency
+          )
+        )}
+      </div>
+      <section class="admin-card">
+        <h2>Payments</h2>
+        <div class="admin-table-wrap">
+          <table class="admin-table">
+            <thead><tr><th>Member</th><th>Plan</th><th>Amount</th><th>Reference</th><th>Status</th><th>Requested</th><th>Actions</th></tr></thead>
+            <tbody>
+              ${payments.length
+                ? payments
+                    .map(
+                      (payment) => `<tr>
+                        <td>${App.esc(payment.userName)}<small>${App.esc(payment.userEmail)}</small></td>
+                        <td>${App.esc(payment.planName)}</td>
+                        <td class="num">${formatMoney(payment.amount, payment.currency)}</td>
+                        <td>${App.esc(payment.reference || '—')}</td>
+                        <td>${statusBadge(payment.status)}</td>
+                        <td>${App.esc(App.fullDate(payment.createdAt))}</td>
+                        <td class="admin-actions-cell">
+                          ${payment.status === 'pending' ? `<button class="btn btn-ghost btn-xs" data-admin-payment="mark_paid" data-id="${payment.id}">Mark paid</button>
+                          <button class="btn btn-ghost btn-xs" data-admin-payment="fail" data-id="${payment.id}">Fail</button>` : ''}
+                          ${payment.status === 'paid' ? `<button class="btn btn-ghost btn-xs danger-text" data-admin-payment="refund" data-id="${payment.id}">Refund</button>` : ''}
+                        </td>
+                      </tr>`
+                    )
+                    .join('')
+                : '<tr><td colspan="7" class="admin-empty">No payments recorded.</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      <section class="admin-card">
+        <h2>Subscriptions</h2>
+        <div class="admin-table-wrap">
+          <table class="admin-table">
+            <thead><tr><th>Member</th><th>Plan</th><th>Status</th><th>Started</th><th>Expires</th><th>Actions</th></tr></thead>
+            <tbody>
+              ${subscriptions.length
+                ? subscriptions
+                    .map(
+                      (subscription) => `<tr>
+                        <td>${App.esc(subscription.userName)}<small>${App.esc(subscription.userEmail)}</small></td>
+                        <td>${App.esc(subscription.planName)}</td>
+                        <td>${statusBadge(subscription.status)}</td>
+                        <td>${subscription.startedAt ? App.esc(App.fullDate(subscription.startedAt)) : '—'}</td>
+                        <td>${subscription.expiresAt ? App.esc(App.fullDate(subscription.expiresAt)) : '—'}</td>
+                        <td class="admin-actions-cell">
+                          ${subscription.status !== 'active' ? `<button class="btn btn-ghost btn-xs" data-admin-subscription="activate" data-id="${subscription.id}">Activate</button>` : `<button class="btn btn-ghost btn-xs danger-text" data-admin-subscription="cancel" data-id="${subscription.id}">Cancel</button>`}
+                        </td>
+                      </tr>`
+                    )
+                    .join('')
+                : '<tr><td colspan="6" class="admin-empty">No subscriptions yet.</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </section>`
+    );
+  }
+
+  // ---------------------------------------------------------------------------
   // Reports
   // ---------------------------------------------------------------------------
 
@@ -516,13 +723,17 @@
       return;
     }
 
-    const tab = TABS.some((item) => item.id === params.tab) ? params.tab : 'overview';
+    const requestedTab = query.get('tab') || params.tab;
+    const tab = TABS.some((item) => item.id === requestedTab) ? requestedTab : 'overview';
     App.loading('Loading admin dashboard…');
     let html;
     try {
       if (tab === 'users') html = await renderUsers(query);
       else if (tab === 'access') html = await renderAccess(query);
       else if (tab === 'jobs') html = await renderJobs(query);
+      else if (tab === 'courses') html = await renderCourses(query);
+      else if (tab === 'live') html = await renderLive(query);
+      else if (tab === 'payments') html = await renderPayments();
       else if (tab === 'reports') html = await renderReports(query);
       else if (tab === 'actions') html = await renderActions();
       else html = await renderOverview();
@@ -572,6 +783,91 @@
       } catch (error) {
         App.toast(error.message, 'error');
         jobButton.disabled = false;
+      }
+      return;
+    }
+
+    const courseButton = event.target.closest('[data-admin-course]');
+    if (courseButton) {
+      courseButton.disabled = true;
+      try {
+        await App.api(`/api/admin/courses/${courseButton.dataset.id}`, {
+          method: 'PATCH',
+          body: { action: courseButton.dataset.adminCourse }
+        });
+        App.toast('Course updated.');
+        App.reloadRoute();
+      } catch (error) {
+        App.toast(error.message, 'error');
+        courseButton.disabled = false;
+      }
+      return;
+    }
+
+    const liveButton = event.target.closest('[data-admin-live]');
+    if (liveButton) {
+      const action = liveButton.dataset.adminLive;
+      const confirmed = await App.confirm(
+        action === 'cancel' ? 'Cancel this live class? The trainer will be notified.' : 'End this live class now?',
+        { title: 'Live class', confirmLabel: action === 'cancel' ? 'Cancel class' : 'End class' }
+      );
+      if (!confirmed) return;
+      liveButton.disabled = true;
+      try {
+        await App.api(`/api/admin/live-classes/${liveButton.dataset.id}`, {
+          method: 'PATCH',
+          body: { action }
+        });
+        App.toast('Live class updated.');
+        App.reloadRoute();
+      } catch (error) {
+        App.toast(error.message, 'error');
+        liveButton.disabled = false;
+      }
+      return;
+    }
+
+    const paymentButton = event.target.closest('[data-admin-payment]');
+    if (paymentButton) {
+      const action = paymentButton.dataset.adminPayment;
+      const labels = {
+        mark_paid: 'Confirm this payment? The member’s subscription will become active.',
+        refund: 'Refund this payment? The member’s subscription will be cancelled.',
+        fail: 'Mark this payment as failed?'
+      };
+      const confirmed = await App.confirm(labels[action], {
+        title: 'Payment',
+        confirmLabel: 'Confirm'
+      });
+      if (!confirmed) return;
+      paymentButton.disabled = true;
+      try {
+        await App.api(`/api/admin/payments/${paymentButton.dataset.id}`, {
+          method: 'PATCH',
+          body: { action }
+        });
+        App.toast('Payment updated.');
+        App.reloadRoute();
+      } catch (error) {
+        App.toast(error.message, 'error');
+        paymentButton.disabled = false;
+      }
+      return;
+    }
+
+    const subscriptionButton = event.target.closest('[data-admin-subscription]');
+    if (subscriptionButton) {
+      subscriptionButton.disabled = true;
+      try {
+        await App.api(`/api/admin/subscriptions/${subscriptionButton.dataset.id}`, {
+          method: 'PATCH',
+          body: { action: subscriptionButton.dataset.adminSubscription }
+        });
+        App.toast('Subscription updated.');
+        App.reloadRoute();
+      } catch (error) {
+        App.toast(error.message, 'error');
+        subscriptionButton.disabled = false;
       }
       return;
     }

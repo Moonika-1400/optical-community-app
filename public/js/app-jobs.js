@@ -267,6 +267,7 @@
         <div class="jobs-tabs" role="tablist" aria-label="Jobs views">
           <a class="network-tab${activeTab === 'browse' ? ' is-active' : ''}" href="/jobs${query.toString() ? `?${query}` : ''}" role="tab">Browse jobs</a>
           <a class="network-tab${activeTab === 'mine' ? ' is-active' : ''}" href="/jobs?tab=mine" role="tab">My job posts</a>
+          <a class="network-tab" href="/applications" role="tab">My applications</a>
         </div>
         ${activeTab === 'browse' ? jobFilters(query) : ''}
         ${content}
@@ -484,6 +485,12 @@
     const isOwner = item.isOwner;
     const canManage = item.canManage;
     const status = item.effectiveStatus || item.status;
+    const applyButton =
+      !item.isOwner && status === 'active'
+        ? item.hasApplied
+          ? '<button type="button" class="btn btn-primary" disabled>Application sent</button>'
+          : `<button type="button" class="btn btn-primary" data-apply-job="${item.id}">Apply now</button>`
+        : '';
     const apply = item.applicationLink
       ? `<a class="btn btn-primary" href="${App.escAttr(item.applicationLink)}" target="_blank" rel="noopener noreferrer">Apply on organization site</a>`
       : '';
@@ -518,7 +525,7 @@
           </header>
 
           <div class="job-detail-actions">
-            ${status === 'active' ? apply + email + phone : '<p class="form-help">This role is no longer accepting applications.</p>'}
+            ${status === 'active' ? applyButton + apply + email + phone : '<p class="form-help">This role is no longer accepting applications.</p>'}
           </div>
 
           <section class="job-section">
@@ -543,6 +550,17 @@
           ${
             item.experienceRequired
               ? `<section class="job-section"><h2>Experience</h2><p>${App.esc(item.experienceRequired)}</p></section>`
+              : ''
+          }
+
+          ${
+            canManage
+              ? `<section class="job-section" data-applicants-section>
+                  <h2>Applicants <span class="qa-meta" data-applicant-count></span></h2>
+                  <div class="lesson-list" data-applicants-list>
+                    <p class="admin-muted">Loading applicants…</p>
+                  </div>
+                </section>`
               : ''
           }
 
@@ -581,16 +599,139 @@
       </aside>
     </div>`);
     document.title = `${item.title} — Optical Community`;
+    if (canManage) await loadApplicants(item.id);
   };
+
+  // ---------------------------------------------------------------------------
+  // Applications
+  // ---------------------------------------------------------------------------
+
+  const APPLICATION_LABELS = {
+    submitted: ['status-pending', 'Received'],
+    shortlisted: ['status-verified', 'Shortlisted'],
+    accepted: ['status-verified', 'Accepted'],
+    rejected: ['status-muted', 'Not selected']
+  };
+
+  function applicantRow(application) {
+    const [badgeClass, badgeLabel] = APPLICATION_LABELS[application.status] || [
+      'status-muted',
+      application.status
+    ];
+    const applicant = application.applicant;
+    return `<div class="lesson-row" data-applicant-id="${application.id}">
+      ${App.avatar(applicant, 'app-avatar-sm')}
+      <div class="lesson-copy">
+        <strong><a href="/profile/${applicant.id}">${App.esc(applicant.name)}</a></strong>
+        <span>${App.esc(applicant.roleLabel)}${applicant.location ? ` · ${App.esc(applicant.location)}` : ''}</span>
+        ${applicant.headline ? `<span>${App.esc(applicant.headline)}</span>` : ''}
+        ${application.note ? `<span>“${App.esc(application.note)}”</span>` : ''}
+        ${applicant.email ? `<span>${App.esc(applicant.email)}</span>` : ''}
+        ${applicant.phone ? `<span>${App.esc(applicant.phone)}</span>` : ''}
+      </div>
+      <div class="admin-actions-cell">
+        <span class="status-badge ${badgeClass}">${App.esc(badgeLabel)}</span>
+        <button type="button" class="btn btn-ghost btn-xs" data-applicant-action="shortlisted" data-application-id="${application.id}">Shortlist</button>
+        <button type="button" class="btn btn-ghost btn-xs" data-applicant-action="accepted" data-application-id="${application.id}">Accept</button>
+        <button type="button" class="btn btn-ghost btn-xs danger-text" data-applicant-action="rejected" data-application-id="${application.id}">Reject</button>
+      </div>
+    </div>`;
+  }
+
+  async function loadApplicants(jobId) {
+    const list = document.querySelector('[data-applicants-list]');
+    if (!list) return;
+    try {
+      const data = await App.api(`/api/jobs/${jobId}/applications`);
+      const applications = data.applications || [];
+      const count = document.querySelector('[data-applicant-count]');
+      if (count) count.textContent = `(${applications.length})`;
+      list.innerHTML = applications.length
+        ? applications.map(applicantRow).join('')
+        : '<p class="admin-muted">No applications yet. Share the role to reach more candidates.</p>';
+    } catch (error) {
+      list.innerHTML = `<p class="admin-muted">${App.esc(error.message)}</p>`;
+    }
+  }
+
+  function openApplyModal(job) {
+    const dialog = App.modal(`
+      <div class="oc-modal-head">
+        <h2>Apply for ${App.esc(job.title)}</h2>
+        <button type="button" class="icon-btn" data-modal-close aria-label="Close">×</button>
+      </div>
+      <p class="oc-modal-text">Your profile, headline, skills and contact details will be shared with ${App.esc(
+        job.companyName
+      )}.</p>
+      <form data-apply-form>
+        <label class="field">
+          <span class="field-label">Message to the employer <span class="field-optional">optional</span></span>
+          <textarea name="note" rows="4" maxlength="1500" placeholder="Why you are a good fit for this role"></textarea>
+        </label>
+        <p class="form-help">Keep your profile up to date so employers can review your qualifications.</p>
+        <div class="oc-modal-actions">
+          <button type="button" class="btn btn-secondary" data-modal-close>Cancel</button>
+          <button type="submit" class="btn btn-primary">Send application</button>
+        </div>
+      </form>`);
+    if (!dialog) return;
+    const form = dialog.querySelector('[data-apply-form]');
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const button = form.querySelector('[type="submit"]');
+      button.disabled = true;
+      try {
+        const data = await App.api(`/api/jobs/${job.id}/apply`, {
+          method: 'POST',
+          body: { note: form.note.value.trim() }
+        });
+        App.closeModal();
+        App.toast(data.message || 'Application sent.');
+        App.reloadRoute();
+      } catch (error) {
+        App.toast(error.message, 'error');
+        button.disabled = false;
+      }
+    });
+  }
 
   // Job actions are delegated once from the document. The listener stays active
   // for detail pages and "My jobs" regardless of which render path ran.
-  document.addEventListener('click', (event) => {
+  document.addEventListener('click', async (event) => {
     if (event.target.closest('[data-job-report]')) {
       const button = event.target.closest('[data-job-report]');
       App.openReportModal('job', button.dataset.jobReport);
       return;
     }
+
+    const applyButton = event.target.closest('[data-apply-job]');
+    if (applyButton) {
+      try {
+        const data = await App.api(`/api/jobs/${applyButton.dataset.applyJob}`);
+        openApplyModal(data.job);
+      } catch (error) {
+        App.toast(error.message, 'error');
+      }
+      return;
+    }
+
+    const applicantAction = event.target.closest('[data-applicant-action]');
+    if (applicantAction) {
+      applicantAction.disabled = true;
+      try {
+        await App.api(`/api/applications/${applicantAction.dataset.applicationId}`, {
+          method: 'PATCH',
+          body: { status: applicantAction.dataset.applicantAction }
+        });
+        App.toast('Applicant updated. The candidate has been notified.');
+        App.reloadRoute();
+      } catch (error) {
+        App.toast(error.message, 'error');
+        applicantAction.disabled = false;
+      }
+      return;
+    }
+
     handleJobAction(event);
   });
 })();

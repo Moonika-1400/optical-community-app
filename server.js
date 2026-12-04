@@ -78,6 +78,52 @@ const JOB_CATEGORIES = [
   'Management',
   'Recruitment'
 ];
+
+const COURSE_CATEGORIES = [
+  'Optometry',
+  'Opticianry',
+  'Contact Lenses',
+  'Optical Lab',
+  'Clinical Skills',
+  'Practice Management',
+  'Sales & Service',
+  'Continuing Education'
+];
+const COURSE_LEVELS = ['Beginner', 'Intermediate', 'Advanced'];
+const LESSON_KINDS = ['video', 'material', 'text'];
+const LIVE_STATUSES = ['scheduled', 'live', 'ended', 'cancelled'];
+const APPLICATION_STATUSES = ['submitted', 'shortlisted', 'accepted', 'rejected'];
+
+// Course authoring and live teaching are limited to trainers and administrators.
+const TRAINER_ROLES = new Set(['trainer']);
+
+// Subscription plans are priced in minor units (cents). Payment confirmation is
+// performed by an administrator, so no card processor is required.
+const SUBSCRIPTION_PLANS = {
+  free: {
+    id: 'free',
+    name: 'Community',
+    amount: 0,
+    period: 'forever',
+    description: 'Profiles, posts, connections, jobs, messaging and open courses.'
+  },
+  learner: {
+    id: 'learner',
+    name: 'Learner Plus',
+    amount: 1500,
+    period: 'month',
+    description: 'Everything in Community plus the full course library and certificates.'
+  },
+  organization: {
+    id: 'organization',
+    name: 'Organization',
+    amount: 4500,
+    period: 'month',
+    description: 'For optical shops, companies and trainers recruiting and teaching at scale.'
+  }
+};
+const PLAN_CURRENCY = String(process.env.PLAN_CURRENCY || 'USD').trim().slice(0, 8) || 'USD';
+
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const UPLOAD_DIR = process.env.UPLOAD_DIR
   ? path.resolve(process.env.UPLOAD_DIR)
@@ -120,7 +166,7 @@ app.use(
   })
 );
 app.use(cookieParser());
-app.use(express.json({ limit: '6mb' }));
+app.use(express.json({ limit: '12mb' }));
 
 // State-changing requests must be JSON and same-origin. Combined with the
 // SameSite=Lax session cookie this blocks common CSRF and form-based attacks.
@@ -340,6 +386,85 @@ function saveImageDataUrl(value, folder) {
   const filename = `${Date.now()}-${crypto.randomBytes(8).toString('hex')}.${signature.ext}`;
   fs.writeFileSync(path.join(directory, filename), buffer);
   return `/uploads/${safeFolder}/${filename}`;
+}
+
+// Chat and lesson attachments: images, documents and short videos. Each kind
+// has its own size ceiling and a MIME allow-list, and uploads stay on the
+// server's persistent upload directory rather than in the database.
+const ATTACHMENT_KINDS = {
+  image: {
+    max: 3 * 1024 * 1024,
+    extensions: { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }
+  },
+  document: {
+    max: 5 * 1024 * 1024,
+    extensions: {
+      'application/pdf': 'pdf',
+      'application/msword': 'doc',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+      'text/plain': 'txt',
+      'application/zip': 'zip'
+    }
+  },
+  video: {
+    max: 8 * 1024 * 1024,
+    extensions: { 'video/mp4': 'mp4', 'video/webm': 'webm' }
+  }
+};
+
+function saveAttachmentDataUrl(value, { name = '' } = {}) {
+  const invalid = (message, status = 400) => {
+    const error = new Error(message);
+    error.status = status;
+    return error;
+  };
+  if (typeof value !== 'string' || !value.startsWith('data:')) {
+    throw invalid('Choose a valid image, document or video.');
+  }
+  const match = /^data:([\w.+-]+\/[\w.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i.exec(value);
+  if (!match) throw invalid('Choose a valid image, document or video.');
+
+  const mime = match[1].toLowerCase();
+  const kind = Object.keys(ATTACHMENT_KINDS).find((key) =>
+    Object.prototype.hasOwnProperty.call(ATTACHMENT_KINDS[key].extensions, mime)
+  );
+  if (!kind) {
+    throw invalid('Supported files: JPEG, PNG, WebP, PDF, Word, text, ZIP, MP4 and WebM.');
+  }
+
+  const spec = ATTACHMENT_KINDS[kind];
+  const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+  if (!buffer.length) throw invalid('The selected file is empty.');
+  if (buffer.length > spec.max) {
+    throw invalid(`This file is too large. The limit is ${Math.round(spec.max / (1024 * 1024))} MB.`, 413);
+  }
+
+  const isJpeg = buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  const isPng = buffer[0] === 0x89 && buffer.toString('ascii', 1, 4) === 'PNG';
+  const isWebp =
+    buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP';
+  const isPdf = buffer.toString('ascii', 0, 4) === '%PDF';
+  const isZip = buffer[0] === 0x50 && buffer[1] === 0x4b && buffer[2] === 0x03 && buffer[3] === 0x04;
+  const isMp4 = buffer.toString('ascii', 4, 8) === 'ftyp';
+  const isWebm = buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3;
+
+  const matchesKind =
+    (kind === 'image' && (isJpeg || isPng || isWebp)) ||
+    (kind === 'document' && (isPdf || isZip || mime === 'text/plain')) ||
+    (kind === 'video' && (isMp4 || isWebm));
+  if (!matchesKind) {
+    throw invalid('The file content does not match its type.');
+  }
+
+  const directory = path.join(UPLOAD_DIR, 'chat');
+  fs.mkdirSync(directory, { recursive: true });
+  const filename = `${Date.now()}-${crypto.randomBytes(8).toString('hex')}.${spec.extensions[mime]}`;
+  fs.writeFileSync(path.join(directory, filename), buffer);
+  return {
+    path: `/uploads/chat/${filename}`,
+    type: kind,
+    name: safeText(name, 160) || `attachment.${spec.extensions[mime]}`
+  };
 }
 
 function removeUpload(relativePath) {
@@ -1589,7 +1714,16 @@ app.get('/api/jobs/:id', requireAuth, (req, res) => {
   if (row.status === 'removed' && !isOwner && !req.user.isAdmin) {
     return res.status(404).json({ error: 'Job not found.' });
   }
-  return res.json({ job: publicJob(row, req.user) });
+  const job = publicJob(row, req.user);
+  job.hasApplied = Boolean(
+    db.prepare('SELECT 1 FROM job_applications WHERE job_id = ? AND user_id = ?').get(id, req.user.id)
+  );
+  if (isOwner || req.user.isAdmin) {
+    job.applicationCount = db
+      .prepare('SELECT COUNT(*) AS count FROM job_applications WHERE job_id = ?')
+      .get(id).count;
+  }
+  return res.json({ job });
 });
 
 function validateJobFields(body, existing = null) {
@@ -1908,6 +2042,1245 @@ app.post('/api/reports', requireAuth, (req, res) => {
 });
 
 // ---------------------------------------------------------------------------
+// Job applications
+// ---------------------------------------------------------------------------
+
+function applicationSelect() {
+  return `SELECT ja.*, u.name AS applicant_name, u.role AS applicant_role,
+      u.headline AS applicant_headline, u.skills AS applicant_skills,
+      u.location AS applicant_location, u.profile_picture AS applicant_picture,
+      u.email AS applicant_email, u.phone AS applicant_phone,
+      j.title AS job_title, j.company_name, j.user_id AS job_owner_id
+    FROM job_applications ja
+    JOIN users u ON u.id = ja.user_id
+    JOIN jobs j ON j.id = ja.job_id`;
+}
+
+function publicApplication(row, viewer) {
+  const canViewContact = Boolean(viewer && (viewer.isAdmin || viewer.id === row.job_owner_id));
+  return {
+    id: row.id,
+    jobId: row.job_id,
+    jobTitle: row.job_title || '',
+    companyName: row.company_name || '',
+    userId: row.user_id,
+    note: row.note || '',
+    status: row.status,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at || null,
+    applicant: {
+      id: row.user_id,
+      name: row.applicant_name,
+      role: row.applicant_role,
+      roleLabel: roleLabel(row.applicant_role),
+      headline: row.applicant_headline || '',
+      skills: row.applicant_skills || '',
+      location: row.applicant_location || '',
+      profilePicture: row.applicant_picture || '',
+      email: canViewContact ? row.applicant_email || '' : '',
+      phone: canViewContact ? row.applicant_phone || '' : ''
+    }
+  };
+}
+
+app.post('/api/jobs/:id/apply', requireAuth, (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const job = db.prepare('SELECT * FROM jobs WHERE id = ?').get(id);
+  if (!job) return res.status(404).json({ error: 'Job not found.' });
+  if (job.user_id === req.user.id) {
+    return res.status(400).json({ error: 'You cannot apply to your own job post.' });
+  }
+  if (effectiveJobStatus(job) !== 'active') {
+    return res.status(400).json({ error: 'This role is no longer accepting applications.' });
+  }
+
+  const note = optionalText(req.body?.note, 1500);
+  const existing = db
+    .prepare('SELECT * FROM job_applications WHERE job_id = ? AND user_id = ?')
+    .get(id, req.user.id);
+  if (existing) {
+    return res.status(409).json({ error: 'You have already applied for this role.' });
+  }
+
+  db.prepare('INSERT INTO job_applications (job_id, user_id, note) VALUES (?, ?, ?)').run(
+    id,
+    req.user.id,
+    note || null
+  );
+  createNotification(job.user_id, {
+    actorId: req.user.id,
+    type: 'job_application',
+    title: 'New job application',
+    body: `${req.user.name} applied for “${job.title}”.`,
+    link: `/jobs/${id}`
+  });
+  return res.status(201).json({
+    ok: true,
+    message: 'Application sent. The employer can now view your profile.',
+    hasApplied: true
+  });
+});
+
+app.get('/api/jobs/:id/applications', requireAuth, (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const job = db.prepare('SELECT * FROM jobs WHERE id = ?').get(id);
+  if (!job) return res.status(404).json({ error: 'Job not found.' });
+  if (job.user_id !== req.user.id && !req.user.isAdmin) {
+    return res.status(403).json({ error: 'Only the job owner can view applicants.' });
+  }
+  const rows = db
+    .prepare(`${applicationSelect()} WHERE ja.job_id = ? ORDER BY ja.id DESC LIMIT 300`)
+    .all(id);
+  return res.json({ applications: rows.map((row) => publicApplication(row, req.user)) });
+});
+
+app.get('/api/applications/mine', requireAuth, (req, res) => {
+  const rows = db
+    .prepare(`${applicationSelect()} WHERE ja.user_id = ? ORDER BY ja.id DESC LIMIT 200`)
+    .all(req.user.id);
+  return res.json({ applications: rows.map((row) => publicApplication(row, req.user)) });
+});
+
+app.patch('/api/applications/:id', requireAuth, (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const application = db
+    .prepare(
+      `SELECT ja.*, j.user_id AS job_owner_id, j.title AS job_title
+       FROM job_applications ja JOIN jobs j ON j.id = ja.job_id WHERE ja.id = ?`
+    )
+    .get(id);
+  if (!application) return res.status(404).json({ error: 'Application not found.' });
+  if (application.job_owner_id !== req.user.id && !req.user.isAdmin) {
+    return res.status(403).json({ error: 'Only the employer can update this application.' });
+  }
+  const status = optionalText(req.body?.status, 20);
+  if (!APPLICATION_STATUSES.includes(status)) {
+    return res.status(400).json({ error: 'Choose a valid application status.' });
+  }
+  db.prepare('UPDATE job_applications SET status = ?, updated_at = ? WHERE id = ?').run(
+    status,
+    new Date().toISOString(),
+    id
+  );
+  const labels = {
+    submitted: 'received',
+    shortlisted: 'shortlisted',
+    accepted: 'accepted',
+    rejected: 'not selected'
+  };
+  createNotification(application.user_id, {
+    actorId: req.user.id,
+    type: 'application_update',
+    title: `Your application was ${labels[status]}`,
+    body: `“${application.job_title}”.`,
+    link: `/applications`
+  });
+  return res.json({ ok: true, status });
+});
+
+// ---------------------------------------------------------------------------
+// Personal and group chat
+// ---------------------------------------------------------------------------
+
+function chatMember(conversationId, userId) {
+  return (
+    db
+      .prepare('SELECT * FROM conversation_members WHERE conversation_id = ? AND user_id = ?')
+      .get(conversationId, userId) || null
+  );
+}
+
+function chatMembers(conversationId) {
+  return db
+    .prepare(
+      `SELECT cm.role AS member_role, u.id, u.name, u.role, u.profile_picture
+       FROM conversation_members cm JOIN users u ON u.id = cm.user_id
+       WHERE cm.conversation_id = ? ORDER BY u.name`
+    )
+    .all(conversationId)
+    .map((row) => ({
+      id: row.id,
+      name: row.name,
+      role: row.role,
+      roleLabel: roleLabel(row.role),
+      profilePicture: row.profile_picture || '',
+      memberRole: row.member_role
+    }));
+}
+
+function publicChatMessage(row, viewerId) {
+  return {
+    id: row.id,
+    conversationId: row.conversation_id,
+    body: row.body || '',
+    attachment: row.attachment_path
+      ? {
+          path: row.attachment_path,
+          type: row.attachment_type || 'document',
+          name: row.attachment_name || 'Attachment'
+        }
+      : null,
+    createdAt: row.created_at,
+    mine: row.user_id === viewerId,
+    author: {
+      id: row.user_id,
+      name: row.author_name || 'Member',
+      role: row.author_role || '',
+      roleLabel: row.author_role ? roleLabel(row.author_role) : '',
+      profilePicture: row.author_picture || ''
+    }
+  };
+}
+
+function conversationPayload(row, viewerId) {
+  const members = chatMembers(row.id);
+  const others = members.filter((member) => member.id !== viewerId);
+  return {
+    id: row.id,
+    type: row.type,
+    title: row.type === 'group' ? row.title || 'Group chat' : others[0] ? others[0].name : 'Chat',
+    members,
+    otherMember: row.type === 'direct' ? others[0] || null : null,
+    lastMessage: row.last_body || '',
+    lastAttachmentType: row.last_attachment || '',
+    lastAt: row.last_at || row.updated_at,
+    unreadCount: Number(row.unread || 0),
+    createdAt: row.created_at
+  };
+}
+
+app.get('/api/chat/conversations', requireAuth, (req, res) => {
+  const rows = db
+    .prepare(
+      `SELECT c.*, cm.last_read_at,
+         (SELECT COUNT(*) FROM messages m
+           WHERE m.conversation_id = c.id AND m.user_id <> @me
+             AND (cm.last_read_at IS NULL OR m.created_at > cm.last_read_at)) AS unread,
+         (SELECT m.body FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_body,
+         (SELECT m.attachment_type FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_attachment,
+         (SELECT m.created_at FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_at
+       FROM conversations c
+       JOIN conversation_members cm ON cm.conversation_id = c.id AND cm.user_id = @me
+       ORDER BY c.updated_at DESC LIMIT 60`
+    )
+    .all({ me: req.user.id });
+  return res.json({
+    conversations: rows.map((row) => conversationPayload(row, req.user.id)),
+    unreadTotal: rows.reduce((total, row) => total + Number(row.unread || 0), 0)
+  });
+});
+
+app.get('/api/chat/unread-count', requireAuth, (req, res) => {
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS count FROM conversation_members cm
+       JOIN messages m ON m.conversation_id = cm.conversation_id
+       WHERE cm.user_id = ? AND m.user_id <> ?
+         AND (cm.last_read_at IS NULL OR m.created_at > cm.last_read_at)`
+    )
+    .get(req.user.id, req.user.id);
+  return res.json({ count: row.count });
+});
+
+app.post('/api/chat/conversations', requireAuth, (req, res) => {
+  const type = req.body?.type === 'group' ? 'group' : 'direct';
+  let memberIds = Array.isArray(req.body?.memberIds)
+    ? req.body.memberIds.map((value) => Number.parseInt(value, 10)).filter(Number.isFinite)
+    : [];
+  memberIds = [...new Set(memberIds)].filter((id) => id !== req.user.id).slice(0, 25);
+  if (!memberIds.length) {
+    return res.status(400).json({ error: 'Choose at least one member to chat with.' });
+  }
+  if (type === 'direct' && memberIds.length !== 1) {
+    return res.status(400).json({ error: 'Choose one member for a personal chat.' });
+  }
+  const placeholders = memberIds.map(() => '?').join(',');
+  const validMembers = db
+    .prepare(`SELECT id FROM users WHERE id IN (${placeholders}) AND is_blocked = 0`)
+    .all(...memberIds);
+  if (validMembers.length !== memberIds.length) {
+    return res.status(400).json({ error: 'One of the selected members is unavailable.' });
+  }
+
+  if (type === 'direct') {
+    const existing = db
+      .prepare(
+        `SELECT c.id FROM conversations c
+         JOIN conversation_members a ON a.conversation_id = c.id AND a.user_id = ?
+         JOIN conversation_members b ON b.conversation_id = c.id AND b.user_id = ?
+         WHERE c.type = 'direct' LIMIT 1`
+      )
+      .get(req.user.id, memberIds[0]);
+    if (existing) {
+      const row = db
+        .prepare(
+          `SELECT c.*, cm.last_read_at, 0 AS unread
+           FROM conversations c JOIN conversation_members cm
+             ON cm.conversation_id = c.id AND cm.user_id = ?
+           WHERE c.id = ?`
+        )
+        .get(req.user.id, existing.id);
+      return res.json({ ok: true, conversation: conversationPayload(row, req.user.id) });
+    }
+  }
+
+  const title = type === 'group' ? optionalText(req.body?.title, 100) : '';
+  if (type === 'group' && title.length < 2) {
+    return res.status(400).json({ error: 'Give the group a name (2 to 100 characters).' });
+  }
+
+  const createConversation = db.transaction(() => {
+    const result = db
+      .prepare('INSERT INTO conversations (type, title, created_by) VALUES (?, ?, ?)')
+      .run(type, title || null, req.user.id);
+    const conversationId = result.lastInsertRowid;
+    const insertMember = db.prepare(
+      'INSERT INTO conversation_members (conversation_id, user_id, role) VALUES (?, ?, ?)'
+    );
+    insertMember.run(conversationId, req.user.id, 'admin');
+    for (const memberId of memberIds) insertMember.run(conversationId, memberId, 'member');
+    return conversationId;
+  });
+
+  const conversationId = createConversation();
+  const row = db
+    .prepare(
+      `SELECT c.*, cm.last_read_at, 0 AS unread FROM conversations c
+       JOIN conversation_members cm ON cm.conversation_id = c.id AND cm.user_id = ?
+       WHERE c.id = ?`
+    )
+    .get(req.user.id, conversationId);
+  if (type === 'group') {
+    for (const memberId of memberIds) {
+      createNotification(memberId, {
+        actorId: req.user.id,
+        type: 'group_added',
+        title: 'You were added to a group chat',
+        body: title,
+        link: `/messages?c=${conversationId}`
+      });
+    }
+  }
+  return res.status(201).json({ ok: true, conversation: conversationPayload(row, req.user.id) });
+});
+
+app.get('/api/chat/conversations/:id/messages', requireAuth, (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const conversation = db.prepare('SELECT * FROM conversations WHERE id = ?').get(id);
+  if (!conversation) return res.status(404).json({ error: 'Conversation not found.' });
+  if (!chatMember(id, req.user.id)) {
+    return res.status(403).json({ error: 'You are not a member of this conversation.' });
+  }
+  const after = Number.parseInt(req.query.after, 10);
+  const rows = db
+    .prepare(
+      `SELECT m.*, u.name AS author_name, u.role AS author_role, u.profile_picture AS author_picture
+       FROM messages m JOIN users u ON u.id = m.user_id
+       WHERE m.conversation_id = ? ${Number.isFinite(after) ? 'AND m.id > ?' : ''}
+       ORDER BY m.id ${Number.isFinite(after) ? 'ASC' : 'DESC'} LIMIT 100`
+    )
+    .all(...(Number.isFinite(after) ? [id, after] : [id]));
+  if (!Number.isFinite(after)) rows.reverse();
+  return res.json({
+    messages: rows.map((row) => publicChatMessage(row, req.user.id)),
+    conversation: conversationPayload(
+      { ...conversation, last_read_at: null, unread: 0 },
+      req.user.id
+    )
+  });
+});
+
+app.post('/api/chat/conversations/:id/messages', requireAuth, (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const conversation = db.prepare('SELECT * FROM conversations WHERE id = ?').get(id);
+  if (!conversation) return res.status(404).json({ error: 'Conversation not found.' });
+  if (!chatMember(id, req.user.id)) {
+    return res.status(403).json({ error: 'You are not a member of this conversation.' });
+  }
+  const body = optionalText(req.body?.body, 4000);
+  let attachment = null;
+  if (req.body?.attachment?.dataUrl) {
+    try {
+      attachment = saveAttachmentDataUrl(req.body.attachment.dataUrl, {
+        name: req.body.attachment.name
+      });
+    } catch (error) {
+      return res.status(error.status || 400).json({ error: error.message });
+    }
+  }
+  if (!body && !attachment) {
+    return res.status(400).json({ error: 'Write a message or attach a file.' });
+  }
+  const now = new Date().toISOString();
+  const result = db
+    .prepare(
+      `INSERT INTO messages (conversation_id, user_id, body, attachment_path, attachment_type, attachment_name)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      id,
+      req.user.id,
+      body,
+      attachment ? attachment.path : null,
+      attachment ? attachment.type : null,
+      attachment ? attachment.name : null
+    );
+  db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(now, id);
+  db.prepare(
+    'UPDATE conversation_members SET last_read_at = ? WHERE conversation_id = ? AND user_id = ?'
+  ).run(now, id, req.user.id);
+
+  if (conversation.type === 'direct') {
+    for (const member of chatMembers(id)) {
+      if (member.id === req.user.id) continue;
+      createNotification(member.id, {
+        actorId: req.user.id,
+        type: 'message',
+        title: `New message from ${req.user.name}`,
+        body: body.slice(0, 120) || 'Sent an attachment',
+        link: `/messages?c=${id}`
+      });
+    }
+  }
+
+  const row = db
+    .prepare(
+      `SELECT m.*, u.name AS author_name, u.role AS author_role, u.profile_picture AS author_picture
+       FROM messages m JOIN users u ON u.id = m.user_id WHERE m.id = ?`
+    )
+    .get(result.lastInsertRowid);
+  return res.status(201).json({ ok: true, message: publicChatMessage(row, req.user.id) });
+});
+
+app.post('/api/chat/conversations/:id/read', requireAuth, (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  if (!chatMember(id, req.user.id)) {
+    return res.status(403).json({ error: 'You are not a member of this conversation.' });
+  }
+  db.prepare(
+    'UPDATE conversation_members SET last_read_at = ? WHERE conversation_id = ? AND user_id = ?'
+  ).run(new Date().toISOString(), id, req.user.id);
+  return res.json({ ok: true });
+});
+
+app.post('/api/chat/conversations/:id/members', requireAuth, (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const conversation = db.prepare('SELECT * FROM conversations WHERE id = ?').get(id);
+  if (!conversation) return res.status(404).json({ error: 'Conversation not found.' });
+  const membership = chatMember(id, req.user.id);
+  if (!membership) return res.status(403).json({ error: 'You are not a member of this conversation.' });
+  if (conversation.type !== 'group') {
+    return res.status(400).json({ error: 'Only group chats can have members added.' });
+  }
+  if (membership.role !== 'admin') {
+    return res.status(403).json({ error: 'Only the group creator can add members.' });
+  }
+  const userId = Number.parseInt(req.body?.userId, 10);
+  const user = db.prepare('SELECT id, name FROM users WHERE id = ? AND is_blocked = 0').get(userId);
+  if (!user) return res.status(404).json({ error: 'Member not found.' });
+  if (chatMember(id, userId)) {
+    return res.json({ ok: true, message: 'This member is already in the group.' });
+  }
+  db.prepare('INSERT INTO conversation_members (conversation_id, user_id) VALUES (?, ?)').run(id, userId);
+  createNotification(userId, {
+    actorId: req.user.id,
+    type: 'group_added',
+    title: 'You were added to a group chat',
+    body: conversation.title || 'Group chat',
+    link: `/messages?c=${id}`
+  });
+  return res.status(201).json({ ok: true, members: chatMembers(id) });
+});
+
+app.delete('/api/chat/conversations/:id/members/:userId', requireAuth, (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const userId = Number.parseInt(req.params.userId, 10);
+  const membership = chatMember(id, req.user.id);
+  if (!membership || (userId !== req.user.id && membership.role !== 'admin')) {
+    return res.status(403).json({ error: 'You cannot remove this member.' });
+  }
+  db.prepare('DELETE FROM conversation_members WHERE conversation_id = ? AND user_id = ?').run(id, userId);
+  return res.json({ ok: true });
+});
+
+// ---------------------------------------------------------------------------
+// Learning: courses, lessons, enrolments and certificates
+// ---------------------------------------------------------------------------
+
+function canTeach(user) {
+  return Boolean(user && (user.isAdmin || TRAINER_ROLES.has(user.role)));
+}
+
+function courseSelect() {
+  return `SELECT c.*, u.name AS instructor_name, u.role AS instructor_role,
+      u.profile_picture AS instructor_picture,
+      (SELECT COUNT(*) FROM lessons l WHERE l.course_id = c.id) AS lesson_count,
+      (SELECT COUNT(*) FROM enrollments e WHERE e.course_id = c.id) AS enrollment_count
+    FROM courses c JOIN users u ON u.id = c.user_id`;
+}
+
+function courseLessonCount(courseId) {
+  return db.prepare('SELECT COUNT(*) AS count FROM lessons WHERE course_id = ?').get(courseId).count;
+}
+
+function publicCourse(row, viewer) {
+  const enrolled = viewer
+    ? Boolean(db.prepare('SELECT 1 FROM enrollments WHERE course_id = ? AND user_id = ?').get(row.id, viewer.id))
+    : false;
+  const completedLessons = viewer
+    ? db
+        .prepare(
+          `SELECT COUNT(*) AS count FROM lesson_completions lc
+           JOIN lessons l ON l.id = lc.lesson_id
+           WHERE l.course_id = ? AND lc.user_id = ?`
+        )
+        .get(row.id, viewer.id).count
+    : 0;
+  const lessonCount = Number(row.lesson_count || 0);
+  const isOwner = Boolean(viewer && viewer.id === row.user_id);
+  return {
+    id: row.id,
+    title: row.title,
+    summary: row.summary || '',
+    description: row.description || '',
+    category: row.category,
+    level: row.level,
+    price: Number(row.price || 0),
+    isPublished: Boolean(row.is_published),
+    lessonCount,
+    enrollmentCount: Number(row.enrollment_count || 0),
+    enrolled,
+    completedLessons,
+    progress: lessonCount ? Math.round((completedLessons / lessonCount) * 100) : 0,
+    isOwner,
+    canManage: Boolean(viewer && (isOwner || viewer.isAdmin)),
+    createdAt: row.created_at,
+    instructor: {
+      id: row.user_id,
+      name: row.instructor_name,
+      role: row.instructor_role,
+      roleLabel: roleLabel(row.instructor_role),
+      profilePicture: row.instructor_picture || ''
+    }
+  };
+}
+
+function publicLesson(row, viewer) {
+  const completed = viewer
+    ? Boolean(
+        db
+          .prepare('SELECT 1 FROM lesson_completions WHERE lesson_id = ? AND user_id = ?')
+          .get(row.id, viewer.id)
+      )
+    : false;
+  return {
+    id: row.id,
+    courseId: row.course_id,
+    title: row.title,
+    kind: row.kind,
+    content: row.content || '',
+    videoUrl: row.video_url || '',
+    materialPath: row.material_path || '',
+    materialName: row.material_name || '',
+    position: row.position,
+    completed,
+    createdAt: row.created_at
+  };
+}
+
+function issueCertificateIfComplete(userId, courseId) {
+  const lessonCount = courseLessonCount(courseId);
+  if (!lessonCount) return null;
+  const completed = db
+    .prepare(
+      `SELECT COUNT(*) AS count FROM lesson_completions lc
+       JOIN lessons l ON l.id = lc.lesson_id
+       WHERE l.course_id = ? AND lc.user_id = ?`
+    )
+    .get(courseId, userId).count;
+  if (completed < lessonCount) return null;
+
+  const now = new Date().toISOString();
+  db.prepare(
+    `UPDATE enrollments SET completed_at = COALESCE(completed_at, ?)
+     WHERE course_id = ? AND user_id = ?`
+  ).run(now, courseId, userId);
+
+  const existing = db
+    .prepare('SELECT * FROM certificates WHERE user_id = ? AND course_id = ?')
+    .get(userId, courseId);
+  if (existing) return existing;
+  const code = `OC-${crypto.randomBytes(4).toString('hex').toUpperCase()}-${String(courseId).padStart(3, '0')}`;
+  db.prepare('INSERT INTO certificates (user_id, course_id, code) VALUES (?, ?, ?)').run(
+    userId,
+    courseId,
+    code
+  );
+  return db.prepare('SELECT * FROM certificates WHERE user_id = ? AND course_id = ?').get(userId, courseId);
+}
+
+function certificatePayload(row) {
+  const course = db.prepare('SELECT title, category FROM courses WHERE id = ?').get(row.course_id);
+  const user = db.prepare('SELECT name, role FROM users WHERE id = ?').get(row.user_id);
+  return {
+    code: row.code,
+    issuedAt: row.issued_at,
+    courseId: row.course_id,
+    courseTitle: course ? course.title : 'Optical course',
+    category: course ? course.category : '',
+    recipientName: user ? user.name : 'Member',
+    recipientRole: user ? roleLabel(user.role) : ''
+  };
+}
+
+app.get('/api/courses', requireAuth, (req, res) => {
+  const search = optionalText(req.query.search, 120);
+  const category = optionalText(req.query.category, 60);
+  const tab = optionalText(req.query.tab, 20);
+  const params = { me: req.user.id };
+  let sql = courseSelect();
+  const conditions = [];
+
+  if (tab === 'mine') {
+    conditions.push('c.user_id = @me');
+  } else if (tab === 'enrolled') {
+    conditions.push(
+      'c.id IN (SELECT course_id FROM enrollments WHERE user_id = @me)'
+    );
+  } else {
+    conditions.push('(c.is_published = 1 OR c.user_id = @me OR @isAdmin = 1)');
+    params.isAdmin = req.user.isAdmin ? 1 : 0;
+  }
+  if (search) {
+    conditions.push('(c.title LIKE @query OR c.summary LIKE @query OR c.description LIKE @query)');
+    params.query = `%${search}%`;
+  }
+  if (category && COURSE_CATEGORIES.includes(category)) {
+    conditions.push('c.category = @category');
+    params.category = category;
+  }
+  sql += ` WHERE ${conditions.join(' AND ')} ORDER BY c.created_at DESC, c.id DESC LIMIT 100`;
+  const rows = db.prepare(sql).all(params);
+  const certificates = db
+    .prepare('SELECT * FROM certificates WHERE user_id = ? ORDER BY id DESC LIMIT 20')
+    .all(req.user.id)
+    .map(certificatePayload);
+  return res.json({
+    courses: rows.map((row) => publicCourse(row, req.user)),
+    categories: COURSE_CATEGORIES,
+    levels: COURSE_LEVELS,
+    canTeach: canTeach(req.user),
+    certificates
+  });
+});
+
+app.get('/api/courses/:id', requireAuth, (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const row = db.prepare(`${courseSelect()} WHERE c.id = ?`).get(id);
+  if (!row) return res.status(404).json({ error: 'Course not found.' });
+  const course = publicCourse(row, req.user);
+  if (!course.isPublished && !course.canManage) {
+    return res.status(404).json({ error: 'Course not found.' });
+  }
+  const lessons = db
+    .prepare('SELECT * FROM lessons WHERE course_id = ? ORDER BY position, id')
+    .all(id)
+    .map((lesson) => publicLesson(lesson, req.user));
+  const certificate = db
+    .prepare('SELECT * FROM certificates WHERE user_id = ? AND course_id = ?')
+    .get(req.user.id, id);
+  return res.json({
+    course,
+    lessons,
+    certificate: certificate ? certificatePayload(certificate) : null,
+    canTeach: canTeach(req.user)
+  });
+});
+
+app.post('/api/courses', requireAuth, (req, res) => {
+  if (!canTeach(req.user)) {
+    return res.status(403).json({ error: 'Only trainers and administrators can create courses.' });
+  }
+  const title = optionalText(req.body?.title, 140);
+  const summary = optionalText(req.body?.summary, 300);
+  const description = optionalText(req.body?.description, 5000);
+  const category = optionalText(req.body?.category, 60);
+  const level = optionalText(req.body?.level, 20) || 'Beginner';
+  const price = Number.parseInt(req.body?.price, 10) || 0;
+  if (title.length < 3) return res.status(400).json({ error: 'Enter a course title.' });
+  if (!COURSE_CATEGORIES.includes(category)) {
+    return res.status(400).json({ error: 'Choose a course category.' });
+  }
+  if (!COURSE_LEVELS.includes(level)) return res.status(400).json({ error: 'Choose a course level.' });
+  if (price < 0) return res.status(400).json({ error: 'Enter a valid price.' });
+
+  const result = db
+    .prepare(
+      `INSERT INTO courses (user_id, title, summary, description, category, level, price)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(req.user.id, title, summary || null, description || null, category, level, price);
+  const row = db.prepare(`${courseSelect()} WHERE c.id = ?`).get(result.lastInsertRowid);
+  return res.status(201).json({ ok: true, course: publicCourse(row, req.user) });
+});
+
+app.patch('/api/courses/:id', requireAuth, (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const existing = db.prepare('SELECT * FROM courses WHERE id = ?').get(id);
+  if (!existing) return res.status(404).json({ error: 'Course not found.' });
+  if (existing.user_id !== req.user.id && !req.user.isAdmin) {
+    return res.status(403).json({ error: 'Only the course trainer can edit this course.' });
+  }
+  const value = (key, current, max) =>
+    req.body[key] !== undefined ? optionalText(req.body[key], max) : current;
+  const title = value('title', existing.title, 140);
+  const summary = value('summary', existing.summary, 300);
+  const description = value('description', existing.description, 5000);
+  const category = value('category', existing.category, 60);
+  const level = value('level', existing.level, 20);
+  const price = req.body.price === undefined ? existing.price : Number.parseInt(req.body.price, 10) || 0;
+  const isPublished = req.body.isPublished === undefined ? existing.is_published : req.body.isPublished ? 1 : 0;
+  if (title.length < 3) return res.status(400).json({ error: 'Enter a course title.' });
+  if (!COURSE_CATEGORIES.includes(category)) {
+    return res.status(400).json({ error: 'Choose a course category.' });
+  }
+  if (!COURSE_LEVELS.includes(level)) return res.status(400).json({ error: 'Choose a course level.' });
+  if (price < 0) return res.status(400).json({ error: 'Enter a valid price.' });
+
+  db.prepare(
+    `UPDATE courses SET title = ?, summary = ?, description = ?, category = ?, level = ?,
+       price = ?, is_published = ?, updated_at = ? WHERE id = ?`
+  ).run(
+    title,
+    summary || null,
+    description || null,
+    category,
+    level,
+    price,
+    isPublished,
+    new Date().toISOString(),
+    id
+  );
+  const row = db.prepare(`${courseSelect()} WHERE c.id = ?`).get(id);
+  return res.json({ ok: true, course: publicCourse(row, req.user) });
+});
+
+app.post('/api/courses/:id/lessons', requireAuth, (req, res) => {
+  const courseId = Number.parseInt(req.params.id, 10);
+  const course = db.prepare('SELECT * FROM courses WHERE id = ?').get(courseId);
+  if (!course) return res.status(404).json({ error: 'Course not found.' });
+  if (course.user_id !== req.user.id && !req.user.isAdmin) {
+    return res.status(403).json({ error: 'Only the course trainer can add lessons.' });
+  }
+  const title = optionalText(req.body?.title, 160);
+  const kind = optionalText(req.body?.kind, 20) || 'text';
+  const content = optionalText(req.body?.content, 5000);
+  const videoUrl = normalizeHttpUrl(req.body?.videoUrl);
+  if (title.length < 2) return res.status(400).json({ error: 'Enter a lesson title.' });
+  if (!LESSON_KINDS.includes(kind)) return res.status(400).json({ error: 'Choose a valid lesson type.' });
+  if (kind === 'video' && !videoUrl && !req.body?.attachment?.dataUrl) {
+    return res.status(400).json({ error: 'Add a video link or upload a video file.' });
+  }
+
+  let material = null;
+  if (req.body?.attachment?.dataUrl) {
+    try {
+      material = saveAttachmentDataUrl(req.body.attachment.dataUrl, {
+        name: req.body.attachment.name
+      });
+    } catch (error) {
+      return res.status(error.status || 400).json({ error: error.message });
+    }
+  }
+
+  const position =
+    db.prepare('SELECT COALESCE(MAX(position), 0) AS value FROM lessons WHERE course_id = ?').get(courseId).value + 1;
+  const result = db
+    .prepare(
+      `INSERT INTO lessons (course_id, title, kind, content, video_url, material_path, material_name, position)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      courseId,
+      title,
+      kind,
+      content || null,
+      videoUrl || null,
+      material ? material.path : null,
+      material ? material.name : null,
+      position
+    );
+  const lesson = db.prepare('SELECT * FROM lessons WHERE id = ?').get(result.lastInsertRowid);
+  return res.status(201).json({ ok: true, lesson: publicLesson(lesson, req.user) });
+});
+
+app.delete('/api/lessons/:id', requireAuth, (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const lesson = db
+    .prepare(
+      `SELECT l.*, c.user_id AS course_owner FROM lessons l
+       JOIN courses c ON c.id = l.course_id WHERE l.id = ?`
+    )
+    .get(id);
+  if (!lesson) return res.status(404).json({ error: 'Lesson not found.' });
+  if (lesson.course_owner !== req.user.id && !req.user.isAdmin) {
+    return res.status(403).json({ error: 'Only the course trainer can remove lessons.' });
+  }
+  db.prepare('DELETE FROM lessons WHERE id = ?').run(id);
+  return res.json({ ok: true });
+});
+
+app.post('/api/courses/:id/enroll', requireAuth, (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const course = db
+    .prepare(`${courseSelect()} WHERE c.id = ?`)
+    .get(id);
+  if (!course) return res.status(404).json({ error: 'Course not found.' });
+  if (!course.is_published && course.user_id !== req.user.id && !req.user.isAdmin) {
+    return res.status(404).json({ error: 'Course not found.' });
+  }
+  db.prepare('INSERT OR IGNORE INTO enrollments (course_id, user_id) VALUES (?, ?)').run(
+    id,
+    req.user.id
+  );
+  return res.json({ ok: true, enrolled: true });
+});
+
+app.post('/api/lessons/:id/complete', requireAuth, (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const lesson = db.prepare('SELECT * FROM lessons WHERE id = ?').get(id);
+  if (!lesson) return res.status(404).json({ error: 'Lesson not found.' });
+  const enrolled = db
+    .prepare('SELECT 1 FROM enrollments WHERE course_id = ? AND user_id = ?')
+    .get(lesson.course_id, req.user.id);
+  if (!enrolled) {
+    return res.status(400).json({ error: 'Enrol in the course before marking lessons complete.' });
+  }
+  db.prepare(
+    'INSERT OR IGNORE INTO lesson_completions (lesson_id, user_id) VALUES (?, ?)'
+  ).run(id, req.user.id);
+  const certificate = issueCertificateIfComplete(req.user.id, lesson.course_id);
+  if (certificate) {
+    createNotification(req.user.id, {
+      type: 'certificate',
+      title: 'Course completed — certificate issued',
+      body: `Your certificate code is ${certificate.code}.`,
+      link: `/certificate/${certificate.code}`
+    });
+  }
+  return res.json({
+    ok: true,
+    completed: true,
+    certificate: certificate ? certificatePayload(certificate) : null
+  });
+});
+
+app.get('/api/certificates/mine', requireAuth, (req, res) => {
+  const rows = db
+    .prepare('SELECT * FROM certificates WHERE user_id = ? ORDER BY id DESC LIMIT 50')
+    .all(req.user.id);
+  return res.json({ certificates: rows.map(certificatePayload) });
+});
+
+app.get('/api/certificates/:code', requireAuth, (req, res) => {
+  const row = db
+    .prepare('SELECT * FROM certificates WHERE code = ?')
+    .get(optionalText(req.params.code, 40).toUpperCase());
+  if (!row) return res.status(404).json({ error: 'Certificate not found.' });
+  return res.json({ certificate: certificatePayload(row) });
+});
+
+// ---------------------------------------------------------------------------
+// Live classes
+// ---------------------------------------------------------------------------
+
+function liveClassSelect() {
+  return `SELECT lc.*, u.name AS trainer_name, u.role AS trainer_role,
+      u.profile_picture AS trainer_picture, c.title AS course_title,
+      (SELECT COUNT(*) FROM live_class_attendance a WHERE a.class_id = lc.id) AS attendee_count,
+      (SELECT COUNT(*) FROM live_class_questions q WHERE q.class_id = lc.id AND q.answer IS NULL) AS open_question_count
+    FROM live_classes lc
+    JOIN users u ON u.id = lc.trainer_id
+    LEFT JOIN courses c ON c.id = lc.course_id`;
+}
+
+function publicLiveClass(row, viewer) {
+  const startsAt = Date.parse(row.scheduled_at);
+  const endsAt = startsAt + Number(row.duration_minutes || 60) * 60000;
+  const now = Date.now();
+  const isOwner = Boolean(viewer && viewer.id === row.trainer_id);
+  return {
+    id: row.id,
+    title: row.title,
+    description: row.description || '',
+    scheduledAt: row.scheduled_at,
+    durationMinutes: Number(row.duration_minutes || 60),
+    meetingUrl: row.meeting_url || '',
+    recordingUrl: row.recording_url || '',
+    status: row.status,
+    courseId: row.course_id || null,
+    courseTitle: row.course_title || '',
+    isLive: row.status === 'live' || (row.status === 'scheduled' && now >= startsAt && now <= endsAt),
+    isUpcoming: row.status === 'scheduled' && now < endsAt,
+    attendeeCount: Number(row.attendee_count || 0),
+    openQuestions: Number(row.open_question_count || 0),
+    isOwner,
+    canManage: Boolean(viewer && (isOwner || viewer.isAdmin)),
+    createdAt: row.created_at,
+    trainer: {
+      id: row.trainer_id,
+      name: row.trainer_name,
+      role: row.trainer_role,
+      roleLabel: roleLabel(row.trainer_role),
+      profilePicture: row.trainer_picture || ''
+    }
+  };
+}
+
+app.get('/api/live-classes', requireAuth, (req, res) => {
+  const tab = optionalText(req.query.tab, 20);
+  const params = {};
+  let sql = liveClassSelect();
+  const conditions = [];
+  if (tab === 'mine') {
+    conditions.push('lc.trainer_id = @me');
+    params.me = req.user.id;
+  } else if (tab === 'past') {
+    conditions.push("(lc.status IN ('ended','cancelled') OR lc.scheduled_at < datetime('now', '-1 day'))");
+  } else {
+    conditions.push("lc.status IN ('scheduled','live')");
+  }
+  sql += ` WHERE ${conditions.join(' AND ')} ORDER BY lc.scheduled_at ${tab === 'past' ? 'DESC' : 'ASC'} LIMIT 100`;
+  const rows = db.prepare(sql).all(params);
+  return res.json({ classes: rows.map((row) => publicLiveClass(row, req.user)), canTeach: canTeach(req.user) });
+});
+
+app.post('/api/live-classes', requireAuth, (req, res) => {
+  if (!canTeach(req.user)) {
+    return res.status(403).json({ error: 'Only trainers and administrators can schedule live classes.' });
+  }
+  const title = optionalText(req.body?.title, 140);
+  const description = optionalText(req.body?.description, 3000);
+  const scheduledAtRaw = optionalText(req.body?.scheduledAt, 40);
+  const scheduledAt = Date.parse(scheduledAtRaw);
+  const duration = Number.parseInt(req.body?.durationMinutes, 10) || 60;
+  const courseId = Number.parseInt(req.body?.courseId, 10);
+  let meetingUrl = normalizeHttpUrl(req.body?.meetingUrl);
+  if (title.length < 3) return res.status(400).json({ error: 'Enter a class title.' });
+  if (!Number.isFinite(scheduledAt)) {
+    return res.status(400).json({ error: 'Choose a valid date and time for the class.' });
+  }
+  if (duration < 15 || duration > 480) {
+    return res.status(400).json({ error: 'Choose a duration between 15 and 480 minutes.' });
+  }
+  let course = null;
+  if (Number.isFinite(courseId)) {
+    course = db.prepare('SELECT * FROM courses WHERE id = ?').get(courseId);
+    if (!course) return res.status(400).json({ error: 'Choose a valid course.' });
+  }
+  if (req.body?.meetingUrl && !meetingUrl) {
+    return res.status(400).json({ error: 'Enter a valid http:// or https:// meeting link.' });
+  }
+  if (!meetingUrl) {
+    meetingUrl = `https://meet.jit.si/OpticalCommunity${crypto.randomBytes(4).toString('hex')}`;
+  }
+
+  const result = db
+    .prepare(
+      `INSERT INTO live_classes (trainer_id, course_id, title, description, scheduled_at, duration_minutes, meeting_url)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      req.user.id,
+      course ? course.id : null,
+      title,
+      description || null,
+      new Date(scheduledAt).toISOString(),
+      duration,
+      meetingUrl
+    );
+  const row = db.prepare(`${liveClassSelect()} WHERE lc.id = ?`).get(result.lastInsertRowid);
+  return res.status(201).json({ ok: true, liveClass: publicLiveClass(row, req.user) });
+});
+
+app.get('/api/live-classes/:id', requireAuth, (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const row = db.prepare(`${liveClassSelect()} WHERE lc.id = ?`).get(id);
+  if (!row) return res.status(404).json({ error: 'Live class not found.' });
+  const liveClass = publicLiveClass(row, req.user);
+  const questions = db
+    .prepare(
+      `SELECT q.*, u.name AS asker_name, u.role AS asker_role, u.profile_picture AS asker_picture
+       FROM live_class_questions q JOIN users u ON u.id = q.user_id
+       WHERE q.class_id = ? ORDER BY q.id DESC LIMIT 100`
+    )
+    .all(id)
+    .map((question) => ({
+      id: question.id,
+      question: question.question,
+      answer: question.answer || '',
+      createdAt: question.created_at,
+      answeredAt: question.answered_at,
+      canAnswer: liveClass.canManage,
+      asker: {
+        id: question.user_id,
+        name: question.asker_name,
+        role: question.asker_role,
+        roleLabel: roleLabel(question.asker_role),
+        profilePicture: question.asker_picture || ''
+      }
+    }));
+  const chat = db
+    .prepare(
+      `SELECT msg.*, u.name AS author_name, u.role AS author_role, u.profile_picture AS author_picture
+       FROM live_class_messages msg JOIN users u ON u.id = msg.user_id
+       WHERE msg.class_id = ? ORDER BY msg.id ASC LIMIT 200`
+    )
+    .all(id)
+    .map((message) => ({
+      id: message.id,
+      body: message.body,
+      createdAt: message.created_at,
+      mine: message.user_id === req.user.id,
+      author: {
+        id: message.user_id,
+        name: message.author_name,
+        roleLabel: roleLabel(message.author_role),
+        profilePicture: message.author_picture || ''
+      }
+    }));
+  const attending = Boolean(
+    db.prepare('SELECT 1 FROM live_class_attendance WHERE class_id = ? AND user_id = ?').get(id, req.user.id)
+  );
+  return res.json({
+    liveClass,
+    questions,
+    chat,
+    attending,
+    canTeach: canTeach(req.user)
+  });
+});
+
+app.patch('/api/live-classes/:id', requireAuth, (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const existing = db.prepare('SELECT * FROM live_classes WHERE id = ?').get(id);
+  if (!existing) return res.status(404).json({ error: 'Live class not found.' });
+  if (existing.trainer_id !== req.user.id && !req.user.isAdmin) {
+    return res.status(403).json({ error: 'Only the trainer can manage this class.' });
+  }
+  const status = req.body?.status === undefined ? existing.status : optionalText(req.body.status, 20);
+  if (!LIVE_STATUSES.includes(status)) return res.status(400).json({ error: 'Choose a valid class status.' });
+  const recordingUrl =
+    req.body?.recordingUrl === undefined ? existing.recording_url : normalizeHttpUrl(req.body.recordingUrl);
+  if (req.body?.recordingUrl && !recordingUrl) {
+    return res.status(400).json({ error: 'Enter a valid http:// or https:// recording link.' });
+  }
+  db.prepare(
+    'UPDATE live_classes SET status = ?, recording_url = ?, updated_at = ? WHERE id = ?'
+  ).run(status, recordingUrl || null, new Date().toISOString(), id);
+  const row = db.prepare(`${liveClassSelect()} WHERE lc.id = ?`).get(id);
+  return res.json({ ok: true, liveClass: publicLiveClass(row, req.user) });
+});
+
+app.post('/api/live-classes/:id/join', requireAuth, (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const liveClass = db.prepare('SELECT * FROM live_classes WHERE id = ?').get(id);
+  if (!liveClass) return res.status(404).json({ error: 'Live class not found.' });
+  if (liveClass.status === 'cancelled') {
+    return res.status(400).json({ error: 'This class was cancelled.' });
+  }
+  db.prepare('INSERT OR IGNORE INTO live_class_attendance (class_id, user_id) VALUES (?, ?)').run(
+    id,
+    req.user.id
+  );
+  return res.json({ ok: true, meetingUrl: liveClass.meeting_url || '' });
+});
+
+app.post('/api/live-classes/:id/chat', requireAuth, (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const liveClass = db.prepare('SELECT * FROM live_classes WHERE id = ?').get(id);
+  if (!liveClass) return res.status(404).json({ error: 'Live class not found.' });
+  if (liveClass.status === 'ended' || liveClass.status === 'cancelled') {
+    return res.status(400).json({ error: 'This class has ended. The chat is closed.' });
+  }
+  const body = optionalText(req.body?.body, 1000);
+  if (!body) return res.status(400).json({ error: 'Write a message first.' });
+  db.prepare('INSERT INTO live_class_messages (class_id, user_id, body) VALUES (?, ?, ?)').run(
+    id,
+    req.user.id,
+    body
+  );
+  db.prepare('INSERT OR IGNORE INTO live_class_attendance (class_id, user_id) VALUES (?, ?)').run(
+    id,
+    req.user.id
+  );
+  return res.status(201).json({ ok: true });
+});
+
+app.post('/api/live-classes/:id/questions', requireAuth, (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const liveClass = db.prepare('SELECT * FROM live_classes WHERE id = ?').get(id);
+  if (!liveClass) return res.status(404).json({ error: 'Live class not found.' });
+  if (liveClass.status === 'ended' || liveClass.status === 'cancelled') {
+    return res.status(400).json({ error: 'This class has ended. Questions are closed.' });
+  }
+  const question = optionalText(req.body?.question, 1000);
+  if (question.length < 5) return res.status(400).json({ error: 'Write your question in at least 5 characters.' });
+  db.prepare('INSERT INTO live_class_questions (class_id, user_id, question) VALUES (?, ?, ?)').run(
+    id,
+    req.user.id,
+    question
+  );
+  createNotification(liveClass.trainer_id, {
+    actorId: req.user.id,
+    type: 'live_question',
+    title: 'New question in your live class',
+    body: question.slice(0, 160),
+    link: `/live/${id}`
+  });
+  return res.status(201).json({ ok: true });
+});
+
+app.patch('/api/live-classes/:id/questions/:questionId', requireAuth, (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const questionId = Number.parseInt(req.params.questionId, 10);
+  const liveClass = db.prepare('SELECT * FROM live_classes WHERE id = ?').get(id);
+  if (!liveClass) return res.status(404).json({ error: 'Live class not found.' });
+  if (liveClass.trainer_id !== req.user.id && !req.user.isAdmin) {
+    return res.status(403).json({ error: 'Only the trainer can answer questions.' });
+  }
+  const question = db
+    .prepare('SELECT * FROM live_class_questions WHERE id = ? AND class_id = ?')
+    .get(questionId, id);
+  if (!question) return res.status(404).json({ error: 'Question not found.' });
+  const answer = optionalText(req.body?.answer, 2000);
+  if (!answer) return res.status(400).json({ error: 'Write an answer first.' });
+  db.prepare(
+    'UPDATE live_class_questions SET answer = ?, answered_by = ?, answered_at = ? WHERE id = ?'
+  ).run(answer, req.user.id, new Date().toISOString(), questionId);
+  createNotification(question.user_id, {
+    actorId: req.user.id,
+    type: 'live_answer',
+    title: 'Your question was answered',
+    body: answer.slice(0, 160),
+    link: `/live/${id}`
+  });
+  return res.json({ ok: true });
+});
+
+// ---------------------------------------------------------------------------
+// Subscriptions and payments
+// ---------------------------------------------------------------------------
+
+function subscriptionFor(userId) {
+  const row = db.prepare('SELECT * FROM subscriptions WHERE user_id = ?').get(userId);
+  if (!row) {
+    return {
+      plan: 'free',
+      planName: SUBSCRIPTION_PLANS.free.name,
+      status: 'active',
+      startedAt: null,
+      expiresAt: null
+    };
+  }
+  const plan = SUBSCRIPTION_PLANS[row.plan] || SUBSCRIPTION_PLANS.free;
+  return {
+    plan: row.plan,
+    planName: plan.name,
+    status: row.status,
+    startedAt: row.started_at,
+    expiresAt: row.expires_at
+  };
+}
+
+function publicPayment(row) {
+  return {
+    id: row.id,
+    plan: row.plan,
+    planName: (SUBSCRIPTION_PLANS[row.plan] || {}).name || row.plan,
+    amount: Number(row.amount || 0),
+    currency: row.currency,
+    status: row.status,
+    reference: row.reference || '',
+    note: row.note || '',
+    createdAt: row.created_at,
+    reviewedAt: row.reviewed_at || null,
+    userName: row.user_name || '',
+    userEmail: row.user_email || ''
+  };
+}
+
+app.get('/api/plans', requireAuth, (req, res) => {
+  return res.json({
+    plans: Object.values(SUBSCRIPTION_PLANS),
+    currency: PLAN_CURRENCY,
+    subscription: subscriptionFor(req.user.id)
+  });
+});
+
+app.get('/api/subscription', requireAuth, (req, res) => {
+  const payments = db
+    .prepare('SELECT * FROM payments WHERE user_id = ? ORDER BY id DESC LIMIT 20')
+    .all(req.user.id)
+    .map(publicPayment);
+  return res.json({
+    subscription: subscriptionFor(req.user.id),
+    payments,
+    plans: Object.values(SUBSCRIPTION_PLANS),
+    currency: PLAN_CURRENCY
+  });
+});
+
+app.post('/api/subscription/subscribe', requireAuth, (req, res) => {
+  const planId = optionalText(req.body?.plan, 20);
+  const plan = SUBSCRIPTION_PLANS[planId];
+  if (!plan) return res.status(400).json({ error: 'Choose a valid plan.' });
+  const reference = optionalText(req.body?.reference, 120);
+  const now = new Date().toISOString();
+
+  if (plan.id === 'free') {
+    db.prepare(
+      `INSERT INTO subscriptions (user_id, plan, status, started_at, updated_at)
+       VALUES (?, 'free', 'active', ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET plan = 'free', status = 'active', updated_at = excluded.updated_at`
+    ).run(req.user.id, now, now);
+    return res.json({ ok: true, subscription: subscriptionFor(req.user.id) });
+  }
+
+  const result = db
+    .prepare(
+      `INSERT INTO payments (user_id, plan, amount, currency, status, reference, note)
+       VALUES (?, ?, ?, ?, 'pending', ?, ?)`
+    )
+    .run(
+      req.user.id,
+      plan.id,
+      plan.amount,
+      PLAN_CURRENCY,
+      reference || null,
+      'Awaiting administrator confirmation.'
+    );
+  db.prepare(
+    `INSERT INTO subscriptions (user_id, plan, status, updated_at)
+     VALUES (?, ?, 'pending', ?)
+     ON CONFLICT(user_id) DO UPDATE SET plan = excluded.plan, status = 'pending', updated_at = excluded.updated_at`
+  ).run(req.user.id, plan.id, now);
+  notifyAdmins({
+    actorId: req.user.id,
+    type: 'payment',
+    title: 'New subscription payment pending',
+    body: `${req.user.name} requested the ${plan.name} plan.`,
+    link: '/admin?tab=payments'
+  });
+  return res.status(201).json({
+    ok: true,
+    message: 'Your payment request was recorded. An administrator will confirm it.',
+    paymentId: result.lastInsertRowid,
+    subscription: subscriptionFor(req.user.id)
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Admin API - every route is protected on the server, not just in the UI.
 // ---------------------------------------------------------------------------
 
@@ -1938,7 +3311,23 @@ app.get('/api/admin/stats', requireAdmin, (req, res) => {
     ),
     posts7d: count(
       "SELECT COUNT(*) AS count FROM posts WHERE created_at >= datetime('now', '-7 days')"
-    )
+    ),
+    applications: count('SELECT COUNT(*) AS count FROM job_applications'),
+    conversations: count('SELECT COUNT(*) AS count FROM conversations'),
+    messages: count('SELECT COUNT(*) AS count FROM messages'),
+    courses: count('SELECT COUNT(*) AS count FROM courses'),
+    publishedCourses: count('SELECT COUNT(*) AS count FROM courses WHERE is_published = 1'),
+    enrollments: count('SELECT COUNT(*) AS count FROM enrollments'),
+    certificates: count('SELECT COUNT(*) AS count FROM certificates'),
+    liveClasses: count('SELECT COUNT(*) AS count FROM live_classes'),
+    upcomingClasses: count(
+      "SELECT COUNT(*) AS count FROM live_classes WHERE status IN ('scheduled','live')"
+    ),
+    activeSubscriptions: count(
+      "SELECT COUNT(*) AS count FROM subscriptions WHERE status = 'active' AND plan <> 'free'"
+    ),
+    pendingPayments: count("SELECT COUNT(*) AS count FROM payments WHERE status = 'pending'"),
+    revenue: db.prepare("SELECT COALESCE(SUM(amount), 0) AS total FROM payments WHERE status = 'paid'").get().total
   };
   const roles = db
     .prepare('SELECT role, COUNT(*) AS count FROM users GROUP BY role ORDER BY count DESC')
@@ -2300,6 +3689,202 @@ app.get('/api/admin/actions', requireAdmin, (req, res) => {
   return res.json({ actions });
 });
 
+// ---------------------------------------------------------------------------
+// Admin learning, live class and billing management
+// ---------------------------------------------------------------------------
+
+app.get('/api/admin/courses', requireAdmin, (req, res) => {
+  const search = optionalText(req.query.search, 120);
+  const params = {};
+  let sql = courseSelect();
+  if (search) {
+    sql += ' WHERE c.title LIKE @query OR c.category LIKE @query';
+    params.query = `%${search}%`;
+  }
+  sql += ' ORDER BY c.id DESC LIMIT 200';
+  const rows = db.prepare(sql).all(params);
+  return res.json({ courses: rows.map((row) => publicCourse(row, req.user)) });
+});
+
+app.patch('/api/admin/courses/:id', requireAdmin, (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const course = db.prepare('SELECT * FROM courses WHERE id = ?').get(id);
+  if (!course) return res.status(404).json({ error: 'Course not found.' });
+  const action = optionalText(req.body?.action, 20);
+  if (!['publish', 'unpublish'].includes(action)) {
+    return res.status(400).json({ error: 'Choose a valid course action.' });
+  }
+  const published = action === 'publish' ? 1 : 0;
+  db.prepare('UPDATE courses SET is_published = ?, updated_at = ? WHERE id = ?').run(
+    published,
+    new Date().toISOString(),
+    id
+  );
+  logAdminAction(req, `course.${action}`, 'course', id, course.title);
+  if (course.user_id !== req.user.id) {
+    createNotification(course.user_id, {
+      actorId: req.user.id,
+      type: 'course_decision',
+      title: action === 'publish' ? 'Your course was published' : 'Your course was unpublished',
+      body: course.title,
+      link: `/learning/${id}`
+    });
+  }
+  const row = db.prepare(`${courseSelect()} WHERE c.id = ?`).get(id);
+  return res.json({ ok: true, course: publicCourse(row, req.user) });
+});
+
+app.get('/api/admin/live-classes', requireAdmin, (req, res) => {
+  const rows = db
+    .prepare(`${liveClassSelect()} ORDER BY lc.scheduled_at DESC LIMIT 200`)
+    .all();
+  return res.json({ classes: rows.map((row) => publicLiveClass(row, req.user)) });
+});
+
+app.patch('/api/admin/live-classes/:id', requireAdmin, (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const liveClass = db.prepare('SELECT * FROM live_classes WHERE id = ?').get(id);
+  if (!liveClass) return res.status(404).json({ error: 'Live class not found.' });
+  const action = optionalText(req.body?.action, 20);
+  const statusMap = { end: 'ended', cancel: 'cancelled' };
+  const status = statusMap[action];
+  if (!status) return res.status(400).json({ error: 'Choose a valid class action.' });
+  db.prepare('UPDATE live_classes SET status = ?, updated_at = ? WHERE id = ?').run(
+    status,
+    new Date().toISOString(),
+    id
+  );
+  logAdminAction(req, `live_class.${action}`, 'live_class', id, liveClass.title);
+  createNotification(liveClass.trainer_id, {
+    actorId: req.user.id,
+    type: 'live_decision',
+    title: action === 'cancel' ? 'Your live class was cancelled' : 'Your live class was ended',
+    body: liveClass.title,
+    link: `/live/${id}`
+  });
+  const row = db.prepare(`${liveClassSelect()} WHERE lc.id = ?`).get(id);
+  return res.json({ ok: true, liveClass: publicLiveClass(row, req.user) });
+});
+
+app.get('/api/admin/payments', requireAdmin, (req, res) => {
+  const status = optionalText(req.query.status, 20);
+  const params = {};
+  let sql = `SELECT p.*, u.name AS user_name, u.email AS user_email
+    FROM payments p JOIN users u ON u.id = p.user_id WHERE 1 = 1`;
+  if (['pending', 'paid', 'refunded', 'failed'].includes(status)) {
+    sql += ' AND p.status = @status';
+    params.status = status;
+  }
+  sql += ' ORDER BY p.id DESC LIMIT 300';
+  const payments = db.prepare(sql).all(params).map(publicPayment);
+  return res.json({ payments, currency: PLAN_CURRENCY });
+});
+
+app.patch('/api/admin/payments/:id', requireAdmin, (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const payment = db.prepare('SELECT * FROM payments WHERE id = ?').get(id);
+  if (!payment) return res.status(404).json({ error: 'Payment not found.' });
+  const action = optionalText(req.body?.action, 20);
+  const statusMap = { mark_paid: 'paid', refund: 'refunded', fail: 'failed' };
+  const status = statusMap[action];
+  if (!status) return res.status(400).json({ error: 'Choose a valid payment action.' });
+
+  const now = new Date();
+  db.prepare('UPDATE payments SET status = ?, reviewed_by = ?, reviewed_at = ? WHERE id = ?').run(
+    status,
+    req.user.id,
+    now.toISOString(),
+    id
+  );
+
+  if (status === 'paid') {
+    const expires = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString();
+    db.prepare(
+      `INSERT INTO subscriptions (user_id, plan, status, started_at, expires_at, updated_at)
+       VALUES (?, ?, 'active', ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET plan = excluded.plan, status = 'active',
+         started_at = excluded.started_at, expires_at = excluded.expires_at, updated_at = excluded.updated_at`
+    ).run(payment.user_id, payment.plan, now.toISOString(), expires, now.toISOString());
+    createNotification(payment.user_id, {
+      actorId: req.user.id,
+      type: 'subscription',
+      title: 'Your subscription is active',
+      body: `${(SUBSCRIPTION_PLANS[payment.plan] || {}).name || payment.plan} is active until ${expires.slice(0, 10)}.`,
+      link: '/learning?tab=membership'
+    });
+  } else if (status === 'refunded') {
+    db.prepare(
+      "UPDATE subscriptions SET status = 'cancelled', updated_at = ? WHERE user_id = ? AND plan = ?"
+    ).run(now.toISOString(), payment.user_id, payment.plan);
+    createNotification(payment.user_id, {
+      actorId: req.user.id,
+      type: 'subscription',
+      title: 'Your subscription payment was refunded',
+      body: 'Contact the administrator if you have questions.',
+      link: '/learning?tab=membership'
+    });
+  }
+  logAdminAction(req, `payment.${action}`, 'payment', id, `${payment.plan}: ${status}`);
+  return res.json({ ok: true, status });
+});
+
+app.get('/api/admin/subscriptions', requireAdmin, (req, res) => {
+  const rows = db
+    .prepare(
+      `SELECT s.*, u.name AS user_name, u.email AS user_email,
+        (SELECT COUNT(*) FROM payments p WHERE p.user_id = s.user_id AND p.status = 'paid') AS paid_count
+       FROM subscriptions s JOIN users u ON u.id = s.user_id
+       ORDER BY s.id DESC LIMIT 300`
+    )
+    .all();
+  return res.json({
+    subscriptions: rows.map((row) => ({
+      id: row.id,
+      userId: row.user_id,
+      userName: row.user_name,
+      userEmail: row.user_email,
+      plan: row.plan,
+      planName: (SUBSCRIPTION_PLANS[row.plan] || {}).name || row.plan,
+      status: row.status,
+      startedAt: row.started_at,
+      expiresAt: row.expires_at,
+      paidCount: Number(row.paid_count || 0)
+    })),
+    currency: PLAN_CURRENCY
+  });
+});
+
+app.patch('/api/admin/subscriptions/:id', requireAdmin, (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const subscription = db.prepare('SELECT * FROM subscriptions WHERE id = ?').get(id);
+  if (!subscription) return res.status(404).json({ error: 'Subscription not found.' });
+  const action = optionalText(req.body?.action, 20);
+  if (!['cancel', 'activate'].includes(action)) {
+    return res.status(400).json({ error: 'Choose a valid subscription action.' });
+  }
+  const now = new Date();
+  if (action === 'activate') {
+    const expires = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString();
+    db.prepare(
+      `UPDATE subscriptions SET status = 'active', started_at = ?, expires_at = ?, updated_at = ? WHERE id = ?`
+    ).run(now.toISOString(), expires, now.toISOString(), id);
+  } else {
+    db.prepare("UPDATE subscriptions SET status = 'cancelled', updated_at = ? WHERE id = ?").run(
+      now.toISOString(),
+      id
+    );
+  }
+  logAdminAction(req, `subscription.${action}`, 'subscription', id, subscription.plan);
+  createNotification(subscription.user_id, {
+    actorId: req.user.id,
+    type: 'subscription',
+    title: action === 'activate' ? 'Your subscription was activated' : 'Your subscription was cancelled',
+    body: 'An administrator updated your membership.',
+    link: '/learning?tab=membership'
+  });
+  return res.json({ ok: true });
+});
+
 app.use('/api', (req, res) => {
   res.status(404).json({ error: 'API endpoint not found.' });
 });
@@ -2342,7 +3927,14 @@ app.get(
     '/profile/:id',
     '/organization',
     '/organization/:id',
-    '/settings'
+    '/settings',
+    '/messages',
+    '/learning',
+    '/learning/:id',
+    '/live',
+    '/live/:id',
+    '/certificate/:code',
+    '/applications'
   ],
   requireAuthPage,
   sendAppShell

@@ -551,6 +551,69 @@ button {
   color: var(--blue-500);
 }
 
+/* Every page lists the full set of community roles. */
+.role-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px 16px;
+  margin-top: 24px;
+  padding: 16px 20px;
+  background: var(--white);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+}
+
+.role-strip-page {
+  margin-top: 0;
+  padding: 14px 20px;
+  background: #f8fbff;
+  border-width: 1px 0 0;
+  border-radius: 0;
+}
+
+.role-strip-label {
+  color: var(--navy-800);
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.role-strip-list {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 7px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.role-strip-list li {
+  padding: 5px 10px;
+  color: #435a73;
+  background: var(--white);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+@media (max-width: 620px) {
+  .role-strip {
+    gap: 8px 10px;
+    padding: 14px 14px;
+  }
+
+  .role-strip-list li {
+    padding: 4px 8px;
+    font-size: 0.68rem;
+  }
+}
+
 .hero-visual {
   position: relative;
   display: grid;

@@ -37,6 +37,17 @@ window.OCApp = window.OCApp || { pages: {}, state: {} };
     'recruiter'
   ];
   App.JOB_TYPES = ['Full-time', 'Part-time', 'Internship', 'Training'];
+  App.COURSE_CATEGORIES = [
+    'Optometry',
+    'Opticianry',
+    'Contact Lenses',
+    'Optical Lab',
+    'Clinical Skills',
+    'Practice Management',
+    'Sales & Service',
+    'Continuing Education'
+  ];
+  App.COURSE_LEVELS = ['Beginner', 'Intermediate', 'Advanced'];
   App.JOB_CATEGORIES = [
     'Optometry',
     'Opticianry',
@@ -267,7 +278,8 @@ window.OCApp = window.OCApp || { pages: {}, state: {} };
           ${avatar(author, 'app-avatar-md')}
           <span class="post-author-copy">
             <strong>${esc(author.name || 'Community member')}</strong>
-            <span>${esc(author.headline || roleLabel(author.role))}</span>
+            <span class="post-author-role">${esc(roleLabel(author.role))}</span>
+            ${author.headline ? `<span class="post-author-headline">${esc(author.headline)}</span>` : ''}
             <span class="post-time"><time datetime="${escAttr(post.createdAt)}">${esc(timeAgo(post.createdAt))}</time>${post.updatedAt ? ' · edited' : ''}</span>
           </span>
         </a>
@@ -545,6 +557,7 @@ window.OCApp = window.OCApp || { pages: {}, state: {} };
       const id = card.dataset.postId;
       const content = card.querySelector('.post-content');
       const image = card.querySelector('.post-image img');
+      let editImageData = '';
       openModal(`
         <div class="oc-modal-head">
           <h2>Edit your post</h2>
@@ -555,7 +568,19 @@ window.OCApp = window.OCApp || { pages: {}, state: {} };
             <span class="field-label">Post</span>
             <textarea name="content" rows="5" maxlength="3000">${esc(content ? content.textContent : '')}</textarea>
           </label>
-          ${image ? `<label class="check-row"><input type="checkbox" name="removeImage"> Remove the current image</label>` : ''}
+          ${
+            image
+              ? `<div class="edit-current-image"><img src="${escAttr(image.getAttribute('src'))}" alt="Current post image"><label class="check-row"><input type="checkbox" name="removeImage"> Remove the current image</label></div>`
+              : ''
+          }
+          <label class="composer-attach edit-attach" title="Add or replace a photo">
+            <span>${image ? 'Replace photo' : 'Add photo'}</span>
+            <input type="file" accept="image/jpeg,image/png,image/webp" data-edit-image-input hidden>
+          </label>
+          <div class="composer-preview" data-edit-image-preview hidden>
+            <img alt="Selected replacement image preview">
+            <button type="button" class="image-remove" data-edit-remove-image aria-label="Remove selected image">×</button>
+          </div>
           <div class="oc-modal-actions">
             <button type="button" class="btn btn-secondary" data-modal-close>Cancel</button>
             <button type="submit" class="btn btn-primary">Save changes</button>
@@ -563,11 +588,33 @@ window.OCApp = window.OCApp || { pages: {}, state: {} };
         </form>
       `);
       const form = modalRoot.querySelector('[data-edit-post-form]');
+      const editInput = form.querySelector('[data-edit-image-input]');
+      const editPreview = form.querySelector('[data-edit-image-preview]');
+      const editPreviewImage = editPreview.querySelector('img');
+      editInput.addEventListener('change', async () => {
+        const file = editInput.files && editInput.files[0];
+        if (!file) return;
+        try {
+          editImageData = await App.readImage(file, 1600);
+          editPreviewImage.src = editImageData;
+          editPreview.hidden = false;
+          if (form.removeImage) form.removeImage.checked = false;
+        } catch (error) {
+          toast(error.message, 'error');
+          editInput.value = '';
+        }
+      });
+      form.querySelector('[data-edit-remove-image]').addEventListener('click', () => {
+        editImageData = '';
+        editInput.value = '';
+        editPreview.hidden = true;
+      });
       form.addEventListener('submit', async (submitEvent) => {
         submitEvent.preventDefault();
         const button = form.querySelector('[type="submit"]');
         button.disabled = true;
         const body = { content: form.content.value };
+        if (editImageData) body.image = editImageData;
         if (form.removeImage && form.removeImage.checked) body.removeImage = true;
         try {
           const data = await api(`/api/posts/${id}`, { method: 'PATCH', body });
@@ -705,6 +752,16 @@ window.OCApp = window.OCApp || { pages: {}, state: {} };
     } catch {
       /* not critical */
     }
+    try {
+      const chat = await api('/api/chat/unread-count');
+      App.state.chatUnread = chat.count || 0;
+      document.querySelectorAll('[data-chat-badge]').forEach((badge) => {
+        badge.textContent = String(App.state.chatUnread);
+        badge.hidden = !App.state.chatUnread;
+      });
+    } catch {
+      /* not critical */
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -737,6 +794,15 @@ window.OCApp = window.OCApp || { pages: {}, state: {} };
     if (parts[0] === 'profile') return { name: 'profile', params: { id: parts[1] } };
     if (parts[0] === 'organization') return { name: 'organization', params: { id: parts[1] } };
     if (parts[0] === 'settings') return { name: 'settings', params: {} };
+    if (parts[0] === 'applications') return { name: 'applications', params: {} };
+    if (parts[0] === 'messages') return { name: 'messages', params: { id: parts[1] } };
+    if (parts[0] === 'learning') {
+      return { name: parts[1] ? 'course' : 'learning', params: { id: parts[1] } };
+    }
+    if (parts[0] === 'live') {
+      return { name: parts[1] ? 'liveClass' : 'live', params: { id: parts[1] } };
+    }
+    if (parts[0] === 'certificate') return { name: 'certificate', params: { code: parts[1] } };
     if (parts[0] === 'admin') return { name: 'admin', params: { tab: parts[1] || 'overview' } };
     return { name: 'notfound', params: {} };
   }
@@ -781,7 +847,16 @@ window.OCApp = window.OCApp || { pages: {}, state: {} };
     const page = App.pages[route.name] || App.pages.notfound;
     if (!page) return;
     currentRoute = route.name;
-    setActiveNav(route.name === 'job' ? 'jobs' : route.name === 'organization' ? 'profile' : route.name);
+    const navSection = {
+      job: 'jobs',
+      organization: 'profile',
+      applications: 'jobs',
+      course: 'learning',
+      live: 'learning',
+      liveClass: 'learning',
+      certificate: 'learning'
+    };
+    setActiveNav(navSection[route.name] || route.name);
     try {
       await page({ user: App.state.user, params: route.params, query: new URLSearchParams(window.location.search) });
     } catch (error) {

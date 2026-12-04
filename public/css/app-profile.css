@@ -640,13 +640,26 @@
 }
 
 @media (max-width: 980px) {
+  /* Tablet: keep the primary navigation bar, compacted to icons only. */
   .app-nav {
+    margin-left: auto;
+  }
+
+  .app-nav > a {
+    min-width: 44px;
+    padding: 0 6px;
+  }
+
+  .app-nav > a > span:not(.nav-badge):not(.app-avatar) {
     display: none;
   }
 
   .app-search {
-    width: min(300px, 44vw);
-    margin-left: auto;
+    display: none;
+  }
+
+  .user-menu {
+    margin-left: 4px;
   }
 
   .app-layout {
@@ -704,6 +717,10 @@
   }
 
   .app-search {
+    display: none;
+  }
+
+  .app-nav {
     display: none;
   }
 
@@ -801,7 +818,7 @@
     left: 0;
     display: grid;
     padding: 4px 6px calc(4px + env(safe-area-inset-bottom, 0px));
-    grid-template-columns: repeat(5, 1fr);
+    grid-template-columns: repeat(7, 1fr);
     background: rgba(255, 255, 255, 0.97);
     border-top: 1px solid var(--line);
     box-shadow: 0 -6px 24px rgba(8, 31, 59, 0.07);
