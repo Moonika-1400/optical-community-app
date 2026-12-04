@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Create your account — Optical Community</title>
+  <meta name="description" content="Join Optical Community as a student, professional, trainer or employer.">
+  <meta name="theme-color" content="#081f3b">
+  <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Sora:wght@600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/styles.css">
+  <script src="/js/common.js" defer></script>
+  <script src="/js/register.js" defer></script>
+</head>
+<body class="auth-page">
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="/" aria-label="Optical Community home">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-text"><span>Optical</span> <span>Community</span></span>
+      </a>
+      <button class="nav-toggle" type="button" data-nav-toggle aria-controls="primary-nav" aria-expanded="false" aria-label="Open navigation">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+      </button>
+      <nav class="primary-nav" id="primary-nav" data-primary-nav aria-label="Primary navigation">
+        <div class="nav-links">
+          <a href="/#why">Why join</a>
+          <a href="/#roles">For you</a>
+          <a href="/#community">Community</a>
+        </div>
+        <div class="nav-actions">
+          <a class="btn btn-ghost" href="/login" data-guest>Log in</a>
+          <a class="btn btn-primary" href="/register" data-guest aria-current="page">Get started</a>
+          <a class="nav-user" href="/dashboard" data-auth hidden>
+            <span class="nav-avatar" data-user-initials>OC</span>
+            <span data-user-first-name>Dashboard</span>
+          </a>
+          <button class="btn btn-ghost" type="button" data-auth data-logout hidden>Log out</button>
+        </div>
+      </nav>
+    </div>
+  </header>
+
+  <main class="auth-main" id="main">
+    <div class="container">
+      <div class="auth-layout">
+        <aside class="auth-aside">
+          <a class="brand" href="/" aria-label="Optical Community home">
+            <span class="brand-mark" aria-hidden="true"></span>
+            <span class="brand-text"><span>Optical</span> <span>Community</span></span>
+          </a>
+
+          <div class="auth-aside-copy">
+            <h2>Join a profession that grows together.</h2>
+            <p>
+              Create your professional account and become part of a community built
+              around learning, connection and the future of optical care.
+            </p>
+            <ul class="auth-benefits">
+              <li>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
+                A profile that reflects your role in optics
+              </li>
+              <li>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
+                A secure account with no unnecessary steps
+              </li>
+              <li>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
+                Access that stays with you across visits
+              </li>
+            </ul>
+          </div>
+
+          <div class="auth-aside-footer">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 4 6v6c0 5 3.4 8.4 8 10 4.6-1.6 8-5 8-10V6l-8-4Z"/><path d="m9 12 2 2 4-4"/></svg>
+            Private details. Protected passwords. Secure sessions.
+          </div>
+        </aside>
+
+        <section class="auth-card" aria-labelledby="register-title">
+          <div class="auth-card-head">
+            <div class="auth-kicker">Create your account</div>
+            <h1 id="register-title">Start your optical journey</h1>
+            <p class="auth-card-sub">Free to join. Takes less than a minute.</p>
+          </div>
+
+          <div class="form-alert form-alert-error" id="formAlert" role="alert" hidden>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg>
+            <span data-alert-text></span>
+          </div>
+
+          <form class="auth-form" id="registerForm" novalidate>
+            <div class="form-grid">
+              <div class="field" data-field="name">
+                <label class="field-label" for="name">Full name</label>
+                <input id="name" name="name" type="text" autocomplete="name" maxlength="100" placeholder="e.g. Alex Morgan" required aria-describedby="name-error">
+                <p class="field-error" id="name-error" data-error-for="name" role="alert" hidden></p>
+              </div>
+
+              <div class="field" data-field="email">
+                <label class="field-label" for="email">Email address</label>
+                <input id="email" name="email" type="email" autocomplete="email" maxlength="254" placeholder="you@example.com" required aria-describedby="email-error">
+                <p class="field-error" id="email-error" data-error-for="email" role="alert" hidden></p>
+              </div>
+
+              <div class="field field-full" data-field="phone">
+                <label class="field-label" for="phone">Phone number <span class="field-optional">Optional</span></label>
+                <input id="phone" name="phone" type="tel" autocomplete="tel" maxlength="20" placeholder="+1 555 123 4567" aria-describedby="phone-error">
+                <p class="field-error" id="phone-error" data-error-for="phone" role="alert" hidden></p>
+              </div>
+
+              <fieldset class="role-fieldset field-full" data-field="role">
+                <legend>I am a...</legend>
+                <div class="role-options">
+                  <label class="role-option">
+                    <input type="radio" name="role" value="student" required>
+                    <span class="role-option-content">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 10 12 5 2 10l10 5 10-5Z"/><path d="M6 12v5c3 2 9 2 12 0v-5"/></svg>
+                      Student
+                    </span>
+                  </label>
+                  <label class="role-option">
+                    <input type="radio" name="role" value="professional">
+                    <span class="role-option-content">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20v-1a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v1"/><circle cx="12" cy="8" r="4"/></svg>
+                      Professional
+                    </span>
+                  </label>
+                  <label class="role-option">
+                    <input type="radio" name="role" value="trainer">
+                    <span class="role-option-content">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 3 8l9 5 9-5-9-5Z"/><path d="M7 10v5l5 3 5-3v-5"/><path d="M21 8v6"/></svg>
+                      Trainer
+                    </span>
+                  </label>
+                  <label class="role-option">
+                    <input type="radio" name="role" value="employer">
+                    <span class="role-option-content">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M3 12h18M12 12v3"/></svg>
+                      Employer
+                    </span>
+                  </label>
+                </div>
+                <p class="field-error" data-error-for="role" role="alert" hidden></p>
+              </fieldset>
+
+              <div class="field" data-field="password">
+                <label class="field-label" for="password">Password</label>
+                <div class="password-wrap">
+                  <input id="password" name="password" type="password" autocomplete="new-password" minlength="8" maxlength="72" placeholder="At least 8 characters" required aria-describedby="password-error">
+                  <button class="password-toggle" type="button" data-password-toggle="password" aria-label="Show password" aria-pressed="false">
+                    <svg class="icon-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"/><circle cx="12" cy="12" r="2.8"/></svg>
+                    <svg class="icon-eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 3 18 18"/><path d="M10.6 6.2A10.8 10.8 0 0 1 12 6c6 0 9.5 6 9.5 6a17.7 17.7 0 0 1-2.1 2.8M6.6 6.7C4 8.5 2.5 12 2.5 12s3.5 6 9.5 6a10 10 0 0 0 3.4-.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>
+                  </button>
+                </div>
+                <p class="field-error" id="password-error" data-error-for="password" role="alert" hidden></p>
+              </div>
+
+              <div class="field" data-field="confirmPassword">
+                <label class="field-label" for="confirmPassword">Confirm password</label>
+                <div class="password-wrap">
+                  <input id="confirmPassword" name="confirmPassword" type="password" autocomplete="new-password" minlength="8" maxlength="72" placeholder="Repeat your password" required aria-describedby="confirmPassword-error">
+                  <button class="password-toggle" type="button" data-password-toggle="confirmPassword" aria-label="Show password" aria-pressed="false">
+                    <svg class="icon-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"/><circle cx="12" cy="12" r="2.8"/></svg>
+                    <svg class="icon-eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 3 18 18"/><path d="M10.6 6.2A10.8 10.8 0 0 1 12 6c6 0 9.5 6 9.5 6a17.7 17.7 0 0 1-2.1 2.8M6.6 6.7C4 8.5 2.5 12 2.5 12s3.5 6 9.5 6a10 10 0 0 0 3.4-.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>
+                  </button>
+                </div>
+                <p class="field-error" id="confirmPassword-error" data-error-for="confirmPassword" role="alert" hidden></p>
+              </div>
+            </div>
+
+            <p class="form-help">Use a unique password of 8 or more characters. Passwords are hashed before they reach the database.</p>
+
+            <button class="btn btn-primary btn-block auth-submit" type="submit" id="registerSubmit">
+              <span class="spinner" data-spinner hidden aria-hidden="true"></span>
+              <span data-submit-label>Create my account</span>
+            </button>
+          </form>
+
+          <p class="auth-switch">Already have an account? <a href="/login">Log in</a></p>
+          <p class="auth-legal">By creating an account, you agree to keep this community professional and respectful.</p>
+        </section>
+      </div>
+    </div>
+  </main>
+</body>
+</html>

@@ -1,8 +1,23 @@
 {
   "name": "optical-community-app",
-  "version": "0.1.0",
-  "description": "One platform for optical students, professionals, trainers and employers",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A secure professional community for optical students, professionals, trainers and employers.",
   "main": "server.js",
-  "scripts": { "start": "node server.js" },
-  "dependencies": { "bcryptjs": "^2.4.3", "better-sqlite3": "^11.0.0", "express": "^4.19.2", "jsonwebtoken": "^9.0.2" }
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "test": "node --test test/auth.test.js"
+  },
+  "engines": {
+    "node": ">=20.19"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "better-sqlite3": "^13.2.0",
+    "cookie-parser": "^1.4.7",
+    "dotenv": "^18.0.10",
+    "express": "^4.21.2",
+    "helmet": "^8.3.0"
+  }
 }

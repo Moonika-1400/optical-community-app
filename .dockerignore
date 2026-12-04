@@ -1,0 +1,15 @@
+node_modules
+.env
+.env.*
+!.env.example
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+test
+.git
+.gitignore
+coverage
+README.md
+DEPLOYMENT.md
