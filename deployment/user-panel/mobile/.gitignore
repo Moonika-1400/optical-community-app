@@ -1,0 +1,14 @@
+node_modules/
+install.log
+.expo/
+dist/
+web-build/
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+.env
+.env.local
+ios/
+android/

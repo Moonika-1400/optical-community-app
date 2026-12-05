@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Admin Panel — Optical Community</title>
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="description" content="Standalone administration panel for the Optical Community, running entirely on sample data.">
+  <meta name="theme-color" content="#081f3b">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Sora:wght@600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="assets/admin.css">
+  <script src="assets/config.js"></script>
+  <script src="assets/app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#adminMain">Skip to content</a>
+
+  <!-- Mock login ---------------------------------------------------------- -->
+  <section class="login-view" id="loginView">
+    <div class="login-card">
+      <div class="login-brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <div>
+          <strong>Optical Community</strong>
+          <span>Administration</span>
+        </div>
+      </div>
+
+      <span class="demo-tag">Demo build · sample data only</span>
+      <h1>Administrator sign in</h1>
+      <p class="login-sub">
+        This panel is a standalone front end. The sign in is simulated, no credentials are checked
+        against the server, and every change stays in this browser.
+      </p>
+
+      <form id="loginForm" novalidate>
+        <label class="field">
+          <span>Email address</span>
+          <input type="email" name="email" value="admin@demo.opticalcommunity.test" autocomplete="username" required>
+        </label>
+        <label class="field">
+          <span>Password</span>
+          <input type="password" name="password" value="demo-admin" autocomplete="current-password" required>
+        </label>
+        <p class="field-error" id="loginError" role="alert" hidden></p>
+        <button class="btn btn-primary btn-block" type="submit">Enter admin panel</button>
+      </form>
+
+      <p class="login-note">
+        Demo credentials are pre-filled. Nothing is sent anywhere.
+        <a class="login-exit" href="/" data-community-link>Back to the community</a>
+      </p>
+    </div>
+
+    <aside class="login-aside">
+      <h2>One console for the whole optical community.</h2>
+      <ul>
+        <li>Members, organizations and verification</li>
+        <li>Jobs, courses and live class approvals</li>
+        <li>Payments, subscriptions and revenue</li>
+        <li>Moderation, reports and audit trail</li>
+      </ul>
+      <p class="login-aside-note">
+        In production this panel would sit behind real authentication and server-side authorization.
+        This demo build is intentionally static so it can be hosted on its own.
+      </p>
+    </aside>
+  </section>
+
+  <!-- Panel -------------------------------------------------------------- -->
+  <div class="admin-shell" id="adminShell" hidden>
+    <aside class="admin-sidebar" id="adminSidebar">
+      <a class="admin-brand" href="#dashboard">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="admin-brand-text"><strong>Optical</strong><span>Admin panel</span></span>
+      </a>
+
+      <nav class="admin-nav" aria-label="Admin sections">
+        <button type="button" class="admin-nav-item" data-section="dashboard">
+          <span class="nav-dot" aria-hidden="true"></span>Dashboard
+        </button>
+        <button type="button" class="admin-nav-item" data-section="users">
+          <span class="nav-dot" aria-hidden="true"></span>Members
+          <span class="nav-count" data-count="users">0</span>
+        </button>
+        <button type="button" class="admin-nav-item" data-section="organizations">
+          <span class="nav-dot" aria-hidden="true"></span>Organizations
+          <span class="nav-count" data-count="organizations">0</span>
+        </button>
+        <button type="button" class="admin-nav-item" data-section="jobs">
+          <span class="nav-dot" aria-hidden="true"></span>Jobs
+          <span class="nav-count" data-count="jobs">0</span>
+        </button>
+        <button type="button" class="admin-nav-item" data-section="live">
+          <span class="nav-dot" aria-hidden="true"></span>Live classes
+        </button>
+        <button type="button" class="admin-nav-item" data-section="courses">
+          <span class="nav-dot" aria-hidden="true"></span>Courses
+        </button>
+        <button type="button" class="admin-nav-item" data-section="payments">
+          <span class="nav-dot" aria-hidden="true"></span>Payments
+        </button>
+        <button type="button" class="admin-nav-item" data-section="subscriptions">
+          <span class="nav-dot" aria-hidden="true"></span>Subscriptions
+        </button>
+        <button type="button" class="admin-nav-item" data-section="moderation">
+          <span class="nav-dot" aria-hidden="true"></span>Moderation
+          <span class="nav-count nav-count-flag" data-count="moderation">0</span>
+        </button>
+        <button type="button" class="admin-nav-item" data-section="reports">
+          <span class="nav-dot" aria-hidden="true"></span>Reports
+        </button>
+        <button type="button" class="admin-nav-item" data-section="activity">
+          <span class="nav-dot" aria-hidden="true"></span>Activity log
+        </button>
+        <button type="button" class="admin-nav-item" data-section="settings">
+          <span class="nav-dot" aria-hidden="true"></span>Settings
+        </button>
+      </nav>
+
+      <div class="admin-sidebar-foot">
+        <p>Sample data · demo build</p>
+        <a href="/" data-community-link>Open the community</a>
+        <button type="button" data-admin-logout>Sign out</button>
+      </div>
+    </aside>
+
+    <div class="admin-body">
+      <header class="admin-topbar">
+        <button type="button" class="admin-menu-btn" data-admin-menu aria-label="Toggle navigation" aria-expanded="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
+        <div class="admin-topbar-title">
+          <h1 id="adminSectionTitle">Dashboard</h1>
+          <span id="adminSectionSub">Community overview</span>
+        </div>
+        <div class="admin-topbar-right">
+          <span class="demo-pill">Demo mode</span>
+          <span class="admin-avatar" aria-hidden="true">AD</span>
+        </div>
+      </header>
+
+      <main class="admin-main" id="adminMain" tabindex="-1"></main>
+    </div>
+  </div>
+
+  <div class="admin-modal-root" id="adminModal" hidden></div>
+  <div class="admin-toasts" id="adminToasts" aria-live="polite" aria-atomic="false"></div>
+
+  <noscript>
+    <p class="noscript-note">The admin panel needs JavaScript. Please enable JavaScript and reload.</p>
+  </noscript>
+</body>
+</html>
