@@ -6,6 +6,11 @@ ENV UPLOAD_DIR=/data/uploads
 
 WORKDIR /app
 
+# Native build toolchain required by better-sqlite3 (node-gyp)
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends python3 make g++ \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
