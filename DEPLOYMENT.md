@@ -18,6 +18,7 @@ DB_FILE=/var/data/optical.db
 UPLOAD_DIR=/var/data/uploads
 BCRYPT_ROUNDS=12
 APP_ORIGIN=https://your-domain.example
+APP_ENCRYPTION_KEY=<64-hex-characters>
 
 # Optional, first boot only:
 ADMIN_EMAIL=you@your-domain.example
@@ -42,6 +43,13 @@ Notes:
   images.
 
 ## Render (recommended)
+
+This repository includes a `render.yaml` blueprint. In Render choose
+**New → Blueprint**, connect the GitHub repository, and Render creates the web
+service, persistent disk and generated encryption key automatically. Then set
+`ADMIN_EMAIL` and `ADMIN_PASSWORD` once for the first administrator.
+
+Manual setup:
 
 1. Push the repository to GitHub.
 2. In Render, choose **New → Web Service** and connect the repository.

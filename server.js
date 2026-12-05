@@ -188,8 +188,9 @@ app.use(async (req, res, next) => {
   if (origin) {
     let allowedOrigin;
     try {
-      if (process.env.APP_ORIGIN) {
-        allowedOrigin = new URL(process.env.APP_ORIGIN).origin;
+      const configuredOrigin = process.env.APP_ORIGIN || process.env.RENDER_EXTERNAL_URL;
+      if (configuredOrigin) {
+        allowedOrigin = new URL(configuredOrigin).origin;
       } else if (IS_PRODUCTION) {
         return res.status(500).json({ error: 'APP_ORIGIN must be configured in production.' });
       } else {
