@@ -131,7 +131,7 @@
         user,
         `<section class="feed-card feed-section">
           <div class="section-head-row"><h2>Role</h2></div>
-          <p class="profile-mini-role" style="font-size:1rem;font-weight:600;">${App.esc(window.OCRole && window.OCRole.label ? window.OCRole.label(user.role) : (user.roleLabel || App.roleLabel(user.role)))}</p>
+          <p class="profile-mini-role profile-mini-role--large">${App.esc(window.OCRole && window.OCRole.label ? window.OCRole.label(user.role) : (user.roleLabel || App.roleLabel(user.role)))}</p>
         </section>
         <section class="feed-card feed-section">
           <div class="section-head-row"><h2>Actions</h2></div>

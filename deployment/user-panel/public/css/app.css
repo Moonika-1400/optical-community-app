@@ -467,6 +467,11 @@ body.modal-open {
   font-weight: 700;
 }
 
+.profile-mini-role--large {
+  font-size: 1rem;
+  font-weight: 600;
+}
+
 .profile-mini-headline,
 .profile-mini-location {
   margin-top: 4px;
