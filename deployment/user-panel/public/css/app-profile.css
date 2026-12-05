@@ -703,7 +703,7 @@
 
   .app-header-inner {
     width: calc(100% - 24px);
-    gap: 10px;
+    gap: 8px;
   }
 
   .app-brand {

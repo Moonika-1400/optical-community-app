@@ -754,4 +754,6 @@
 
     handleJobAction(event);
   });
+
+  App.jobCard = jobCard;
 })();

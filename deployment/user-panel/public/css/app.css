@@ -80,6 +80,7 @@ body.modal-open {
   height: 64px;
   background: rgba(255, 255, 255, 0.96);
   border-bottom: 1px solid var(--line);
+  -webkit-backdrop-filter: blur(18px);
   backdrop-filter: blur(18px);
 }
 
@@ -89,7 +90,7 @@ body.modal-open {
   height: 100%;
   margin: 0 auto;
   align-items: center;
-  gap: 18px;
+  gap: 12px;
 }
 
 .app-brand {
@@ -2047,4 +2048,20 @@ body.modal-open {
   font-size: 0.76rem;
   font-weight: 700;
   text-decoration: none;
+}
+
+/* Mobile refinements (frontend-only) */
+@media (max-width: 640px) {
+  html { font-size: 15px; }
+  .app-container { padding-left: 12px; padding-right: 12px; }
+  .app-layout { gap: 12px; }
+  .app-feed, .app-sidebar, .app-rail, .profile-rail, .settings-side { gap: 10px; }
+  .app-feed, .app-main { margin: 0; }
+  .feed-welcome { padding: 0; }
+  .feed-welcome h1 { font-size: 1.35rem; margin-bottom: 2px; }
+  .feed-welcome p { font-size: 0.9rem; margin: 2px 0 0; }
+  .composer-trigger { font-size: 0.9rem; }
+  .post-content { font-size: 0.95rem; }
+  .role-kpi dd { font-size: 1rem; }
+  .side-card { padding: 12px; }
 }

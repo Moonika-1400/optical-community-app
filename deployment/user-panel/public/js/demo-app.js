@@ -110,10 +110,35 @@
     App.state.counts = network.counts || App.state.counts;
     const posts = feed.posts || [];
 
+    const roleConfig = window.OCRole ? window.OCRole.config(user.role) : null;
+    const demoActions = (roleConfig && Array.isArray(roleConfig.actions) && roleConfig.actions.length)
+      ? roleConfig.actions
+      : [
+          { label: 'My Network', hint: 'Connect with peers', href: '/network' },
+          { label: 'Jobs', hint: 'Open roles', href: '/jobs' },
+          { label: 'Messages', hint: 'Chat', href: '/messages' },
+          { label: 'Notifications', hint: 'Alerts', href: '/notifications' }
+        ];
+    const connectedIds = new Set((network.people || []).filter((p) => p.connectionStatus === 'connected').map((p) => p.id));
+    const companyRoles = ['company', 'shop_owner', 'trainer', 'recruiter'];
+    const filteredPosts = posts.filter((post) => {
+      const role = post.author && post.author.role;
+      return companyRoles.includes(role) || connectedIds.has(post.userId);
+    });
+
     App.render(
       shell(
         user,
-        `${window.OCRole.dashboard(user, { demo: true, counts: network.counts })}
+        `<section class="feed-card feed-section">
+          <div class="section-head-row"><h2>Role</h2></div>
+          <p class="profile-mini-role" style="font-size:1rem;font-weight:600;">${App.esc(window.OCRole && window.OCRole.label ? window.OCRole.label(user.role) : (user.roleLabel || App.roleLabel(user.role)))}</p>
+        </section>
+        <section class="feed-card feed-section">
+          <div class="section-head-row"><h2>Actions</h2></div>
+          <ul class="role-actions">
+            ${demoActions.map((a) => `<li><a href="${App.escAttr(a.href)}"><strong>${App.esc(a.label)}</strong><span>${App.esc(a.hint || '')}</span></a></li>`).join('')}
+          </ul>
+        </section>
         <section class="feed-card composer">
           <form data-demo-post-form>
             <div class="composer-top">
@@ -136,11 +161,12 @@
           </form>
         </section>
         <div class="feed" data-demo-feed>
-          ${posts.map((post) => App.postCard(post)).join('')}
+          ${(filteredPosts.length ? filteredPosts : posts).map((post) => App.postCard(post)).join('')}
         </div>`
       )
     );
     document.title = 'Demo home — Optical Community';
+
 
     const form = document.querySelector('[data-demo-post-form]');
     if (form) {

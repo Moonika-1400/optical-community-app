@@ -22,7 +22,8 @@
   function actionButtons(profile, relation, isSelf) {
     if (isSelf) {
       return `<a class="btn btn-primary btn-sm" href="/settings">Edit profile</a>
-        <a class="btn btn-secondary btn-sm" href="/create">Create post</a>`;
+        <a class="btn btn-secondary btn-sm" href="/create">Create post</a>
+        <a class="btn btn-secondary btn-sm" href="/dashboard">Dashboard</a>`;
     }
     if (relation === 'connected') {
       return `<button type="button" class="btn btn-secondary btn-sm" data-profile-remove="${profile.id}">Remove connection</button>`;
@@ -88,6 +89,7 @@
         </div>
         <div class="profile-hero-actions">
           ${actionButtons(profile, relation, isSelf)}
+          ${isSelf ? '<a class="btn btn-ghost btn-sm" href="/dashboard">Dashboard</a>' : ''}
           ${isSelf ? '<a class="btn btn-ghost btn-sm" href="/settings">Settings</a>' : ''}
         </div>
       </div>
@@ -254,6 +256,15 @@
     }
 
     let jobs = [];
+    let dashboardCounts = App.state.counts;
+    if (isSelf) {
+      try {
+        const sidebarData = await (App.loadSidebarData ? App.loadSidebarData() : Promise.resolve(null));
+        if (sidebarData && sidebarData.counts) dashboardCounts = sidebarData.counts;
+      } catch {
+        /* dashboard is optional */
+      }
+    }
     if (isOrganization) {
       try {
         const jobData = await App.api(`/api/jobs?author=${profile.id}`);
@@ -295,7 +306,7 @@
           }
           <section class="side-card rail-card">
             <h2>Community standards</h2>
-            <p>Members agree to protect patient privacy and keep conversations professional.</p>
+            <p>Protect patient privacy and keep conversations professional.</p>
             <a class="rail-link" href="/settings">Your settings</a>
           </section>
         </aside>

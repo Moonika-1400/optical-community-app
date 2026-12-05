@@ -13,6 +13,8 @@
     bell: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>',
     image: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>',
     settings: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 8.89a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34H9a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1Z"/></svg>',
+    create: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="5"/><path d="M12 8v8M8 12h8"/></svg>',
+    dashboard: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>',
     arrow: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>'
   };
 
@@ -41,6 +43,8 @@
         <a href="/network">${icon.users}<span>My Network</span><b>${counts.incoming ? counts.incoming : ''}</b></a>
         <a href="/jobs">${icon.briefcase}<span>Jobs</span></a>
         <a href="/notifications">${icon.bell}<span>Notifications</span></a>
+        <a href="/create">${icon.create}<span>Create post</span></a>
+        <a href="/dashboard">${icon.dashboard}<span>Dashboard</span></a>
         <a href="/settings">${icon.settings}<span>Settings</span></a>
       </nav>
 
@@ -125,13 +129,13 @@
 
       <section class="side-card rail-card rail-jobs">
         <div class="rail-head"><h2>Optical careers</h2><a href="/jobs">Jobs</a></div>
-        <p>Verified roles from approved optical companies, trainers and recruiters.</p>
+        <p>Verified roles from approved optical employers.</p>
         <a class="btn btn-secondary btn-sm btn-block" href="/jobs">Browse jobs</a>
       </section>
 
       <section class="side-card rail-card rail-guidelines">
         <h2>Community guidelines</h2>
-        <p>Be professional, protect patient privacy, credit sources, and keep recruitment honest.</p>
+        <p>Protect patient privacy and keep posts professional.</p>
         <a class="rail-link" href="/settings">Manage your settings</a>
       </section>
       <p class="side-footnote">© <span data-current-year></span> Optical Community</p>
@@ -139,23 +143,42 @@
   }
 
   function feedShell(user, counts, people) {
+    const roleLabel = (window.OCRole && window.OCRole.label) ? window.OCRole.label(user.role) : (user.roleLabel || App.roleLabel(user.role));
+    const roleConfig = window.OCRole ? window.OCRole.config(user.role) : null;
+    const actions = (roleConfig && Array.isArray(roleConfig.actions) && roleConfig.actions.length)
+      ? roleConfig.actions
+      : [
+          { label: 'My Network', hint: 'Connect with peers', href: '/network' },
+          { label: 'Jobs', hint: 'Open roles', href: '/jobs' },
+          { label: 'Messages', hint: 'Chat', href: '/messages' },
+          { label: 'Notifications', hint: 'Alerts', href: '/notifications' }
+        ];
     return `<div class="app-layout">
       ${profileSidebar(user, counts)}
       <div class="app-feed">
-        <div class="feed-welcome">
-          <h1>Welcome back, ${App.esc(window.OC.firstName(user.name))}</h1>
-          <p>Your professional home for optometry, opticianry, optical retail and recruitment.</p>
-        </div>
-        ${window.OCRole ? window.OCRole.dashboard(user, { counts }) : ''}
-        ${composerCard(user)}
-        <div class="feed" data-feed>
-          <div class="app-loading"><span class="spinner spinner-dark" aria-hidden="true"></span><span>Loading community posts…</span></div>
-        </div>
+        <section class="feed-card feed-section" aria-labelledby="homeRoleTitle">
+          <div class="section-head-row"><h2 id="homeRoleTitle">Role</h2></div>
+          <p class="profile-mini-role" style="font-size:1rem;font-weight:600;">${App.esc(roleLabel)}</p>
+        </section>
+        <section class="feed-card feed-section" aria-labelledby="homeQuickActionsTitle">
+          <div class="section-head-row"><h2 id="homeQuickActionsTitle">Actions</h2></div>
+          <ul class="role-actions">
+            ${actions.map((a) => `<li><a href="${App.escAttr(a.href)}"><strong>${App.esc(a.label)}</strong><span>${App.esc(a.hint || '')}</span></a></li>`).join('')}
+          </ul>
+        </section>
+        <section class="feed-card feed-section" aria-labelledby="homePostsTitle">
+          <div class="section-head-row"><h2 id="homePostsTitle">Feed</h2><a href="/create">New post</a></div>
+          <div class="feed" data-home-posts>
+            <div class="app-loading"><span class="spinner spinner-dark" aria-hidden="true"></span><span>Loading posts…</span></div>
+          </div>
+        </section>
       </div>
       ${rightRail(people)}
-    </div>`;
+    </div>
+    <a class="app-fab" href="/create" aria-label="Create a post">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+    </a>`;
   }
-
   async function loadFeed(container, { author, showSample = true, emptyText } = {}) {
     const limit = 10;
     let before = null;
@@ -213,6 +236,7 @@
   }
 
   App.loadFeed = loadFeed;
+  App.loadSidebarData = loadSidebarData;
 
   function setupComposer() {
     const composer = document.querySelector('[data-composer]');
@@ -309,6 +333,69 @@
     return { people, counts: App.state.counts };
   }
 
+  App.pages.dashboard = async function dashboard({ user }) {
+    App.loading('Preparing your dashboard…');
+    let people = [];
+    let counts = App.state.counts;
+    try {
+      const data = await loadSidebarData();
+      people = data.people;
+      counts = data.counts;
+    } catch {
+      /* sidebar is optional */
+    }
+    const roleWorkspace = (window.OCRole && typeof window.OCRole.dashboard === 'function')
+      ? window.OCRole.dashboard(user, { counts })
+      : '';
+    App.render(`<div class="app-layout">
+      ${profileSidebar(user, counts)}
+      <div class="app-feed">
+        <div class="feed-welcome">
+          <h1>Your dashboard</h1>
+          <p>Role workspace and shortcuts.</p>
+        </div>
+        ${roleWorkspace}
+        <p><a class="btn btn-secondary" href="/home">Back to feed</a></p>
+      </div>
+      ${rightRail(people)}
+    </div>`);
+    document.title = 'Dashboard — Optical Community';
+  };
+
+
+  async function loadCompanyFeed(container) {
+    try {
+      const data = await App.api('/api/posts?limit=20');
+      const companyRoles = ['company', 'shop_owner', 'trainer', 'recruiter'];
+      const posts = (data.posts || []).filter((post) => companyRoles.includes(post.author && post.author.role));
+      if (!posts.length) {
+        container.innerHTML = App.empty({
+          icon: '🏢',
+          title: 'No company updates yet',
+          text: 'Connect with optical companies, trainers and recruiters to see their updates here.'
+        });
+        return;
+      }
+      container.innerHTML = posts.slice(0, 4).map((post) => App.postCard(post)).join('');
+    } catch (error) {
+      container.innerHTML = '<p class="form-help">' + App.esc(error.message) + '</p>';
+    }
+  }
+
+  function renderHomeJobs(container) {
+    const jobs = (App.state.jobs || []).slice(0, 3);
+    if (!jobs.length) {
+      container.innerHTML = App.empty({
+        icon: '💼',
+        title: 'No open roles right now',
+        text: 'Optical companies, trainers and recruiters will publish vacancies here.',
+        action: '<a class="btn btn-secondary" href="/jobs">Browse jobs</a>'
+      });
+      return;
+    }
+    container.innerHTML = '<div class="job-list">' + jobs.map((job) => (App.jobCard ? App.jobCard(job) : '')).join('') + '</div>';
+  }
+
   App.pages.home = async function home({ user }) {
     App.loading('Preparing your community…');
     let people = [];
@@ -323,18 +410,42 @@
 
     App.render(feedShell(user, counts, people));
     document.title = 'Home — Optical Community';
-    setupComposer();
     try {
-      await loadFeed(document.querySelector('[data-feed]'));
+      await loadConnectedPosts(document.querySelector('[data-home-posts]'), people);
     } catch (error) {
-      document.querySelector('[data-feed]').innerHTML = App.empty({
-        icon: '!',
-        title: 'We could not load the feed',
-        text: error.message,
-        action: '<button class="btn btn-secondary" data-retry>Try again</button>'
-      });
+      const postsFeed = document.querySelector('[data-home-posts]');
+      if (postsFeed) postsFeed.innerHTML = '<p class="form-help">' + App.esc(error.message) + '</p>';
     }
+
   };
+
+  async function loadConnectedPosts(container, people) {
+    if (!container) return;
+    try {
+      const [postsData, networkData] = await Promise.all([
+        App.api('/api/posts?limit=20'),
+        App.api('/api/network')
+      ]);
+      const networkPeople = (networkData && networkData.people) ? networkData.people : (people || []);
+      const connectedIds = new Set(networkPeople.filter((p) => p.connectionStatus === 'connected').map((p) => p.id));
+      const companyRoles = ['company', 'shop_owner', 'trainer', 'recruiter'];
+      const posts = (postsData.posts || []).filter((post) => {
+        const role = post.author && post.author.role;
+        return companyRoles.includes(role) || connectedIds.has(post.userId);
+      });
+      if (!posts.length) {
+        container.innerHTML = App.empty({
+          icon: '📰',
+          title: 'No posts from your network yet',
+          text: 'Connect with people and companies to see their updates here.'
+        });
+        return;
+      }
+      container.innerHTML = posts.map((post) => App.postCard(post)).join('');
+    } catch (error) {
+      container.innerHTML = '<p class="form-help">' + App.esc(error.message) + '</p>';
+    }
+  }
 
   App.pages.create = async function create({ user }) {
     App.render(`<div class="narrow-layout">

@@ -785,7 +785,7 @@ window.OCApp = window.OCApp || { pages: {}, state: {} };
   function resolveRoute(path) {
     const parts = path.split('/').filter(Boolean);
     if (path === '/' ) return { name: 'home', params: {} };
-    if (path === '/dashboard') return { name: 'home', params: {} };
+    if (path === '/dashboard') return { name: 'dashboard', params: {} };
     if (parts[0] === 'home') return { name: 'home', params: {} };
     if (parts[0] === 'network') return { name: 'network', params: {} };
     if (parts[0] === 'jobs') return { name: parts[1] ? 'job' : 'jobs', params: { id: parts[1] } };
