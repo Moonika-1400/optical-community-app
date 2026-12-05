@@ -71,6 +71,23 @@ Manual setup:
 > or use a platform with a volume. Without a mounted disk, SQLite data and uploads
 > are lost on redeploy.
 
+### Troubleshooting: accounts or posts disappear after a deploy
+
+Every new SQLite database starts with `id = 1` for the first account. If registering
+an account returns `"user": { "id": 1 }` after you already had users, the service is
+writing to ephemeral storage. Open **Render → your service → Disks** and confirm a
+disk is mounted at `/var/data`, then check the environment:
+`DB_FILE=/var/data/optical.db` and `UPLOAD_DIR=/var/data/uploads`. Redeploy after
+saving. For durable data without a disk, set `DATABASE_URL` to a PostgreSQL/Supabase
+database instead (see the PostgreSQL section).
+
+### Origin detection on Render
+
+The app accepts `APP_ORIGIN`, Render's `RENDER_EXTERNAL_URL`/`RENDER_EXTERNAL_HOSTNAME`,
+and the request's proxy-set `Host` header. Setting `APP_ORIGIN=https://<service>.onrender.com`
+is still recommended. Client-supplied `X-Forwarded-Host` is never trusted, and foreign
+origins still receive `403 Request origin is not allowed`.
+
 ## Railway
 
 1. Create a project from the GitHub repository.
