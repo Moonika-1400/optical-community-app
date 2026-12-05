@@ -173,6 +173,36 @@ app.use(
 app.use(cookieParser());
 app.use(express.json({ limit: '12mb' }));
 
+// Build the set of accepted browser origins for a request. This stays strict:
+// only explicitly configured origins plus the exact host this request arrived
+// on are allowed. There is no wildcard. Render terminates TLS and forwards the
+// original protocol/host, so the forwarded values are used when present.
+function allowedOriginsForRequest(req) {
+  const origins = new Set();
+  const candidates = [
+    process.env.APP_ORIGIN,
+    process.env.RENDER_EXTERNAL_URL,
+    process.env.RENDER_EXTERNAL_HOSTNAME
+      ? `https://${process.env.RENDER_EXTERNAL_HOSTNAME}`
+      : ''
+  ];
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    try {
+      origins.add(new URL(String(candidate).trim()).origin);
+    } catch {
+      /* ignore malformed configuration entries */
+    }
+  }
+
+  const forwardedProto = (req.get('x-forwarded-proto') || '').split(',')[0].trim();
+  const forwardedHost = (req.get('x-forwarded-host') || '').split(',')[0].trim();
+  const host = forwardedHost || req.get('host');
+  if (host) origins.add(`${forwardedProto || req.protocol}://${host}`);
+
+  return origins;
+}
+
 // State-changing requests must be JSON and same-origin. Combined with the
 // SameSite=Lax session cookie this blocks common CSRF and form-based attacks.
 app.use(async (req, res, next) => {
@@ -186,35 +216,32 @@ app.use(async (req, res, next) => {
   }
   const origin = req.get('origin');
   if (origin) {
-    let allowedOrigin;
+    let parsedOrigin;
     try {
-      const configuredOrigin = process.env.APP_ORIGIN || process.env.RENDER_EXTERNAL_URL;
-      if (configuredOrigin) {
-        allowedOrigin = new URL(configuredOrigin).origin;
-      } else if (IS_PRODUCTION) {
-        return res.status(500).json({ error: 'APP_ORIGIN must be configured in production.' });
-      } else {
-        allowedOrigin = `${req.protocol}://${req.get('host')}`;
-      }
+      parsedOrigin = new URL(origin).origin;
     } catch {
-      return res.status(500).json({ error: 'Server origin is not configured correctly.' });
+      return res.status(400).json({ error: 'Request origin is not valid.' });
+    }
+
+    const allowedOrigins = allowedOriginsForRequest(req);
+    if (allowedOrigins.size === 0 && IS_PRODUCTION) {
+      return res.status(500).json({ error: 'APP_ORIGIN must be configured in production.' });
     }
 
     // Development convenience: localhost and 127.0.0.1 are interchangeable.
-    // Production always enforces the exact APP_ORIGIN.
+    // Production always enforces an exact origin match.
     let isLoopbackDevelopmentOrigin = false;
     if (!IS_PRODUCTION) {
       try {
-        const parsed = new URL(origin);
         isLoopbackDevelopmentOrigin = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(
-          parsed.hostname
+          new URL(parsedOrigin).hostname
         );
       } catch {
         isLoopbackDevelopmentOrigin = false;
       }
     }
 
-    if (origin !== allowedOrigin && !isLoopbackDevelopmentOrigin) {
+    if (!allowedOrigins.has(parsedOrigin) && !isLoopbackDevelopmentOrigin) {
       return res.status(403).json({ error: 'Request origin is not allowed.' });
     }
   }

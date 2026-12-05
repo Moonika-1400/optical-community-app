@@ -630,6 +630,25 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
     assert.equal(newLogin.json.user.isAdmin, true);
   });
 
+  await t.test('origin checks accept the deployed host and reject foreign origins', async () => {
+    const body = { email: 'nobody@features.test', password: 'wrong-password' };
+    const forwarded = {
+      Origin: 'https://optical-community-app-1.onrender.com',
+      'X-Forwarded-Proto': 'https',
+      'X-Forwarded-Host': 'optical-community-app-1.onrender.com'
+    };
+    const allowed = await api('/api/login', { method: 'POST', headers: forwarded, body });
+    assert.equal(allowed.status, 401);
+
+    const blocked = await api('/api/login', {
+      method: 'POST',
+      headers: { ...forwarded, Origin: 'https://evil.example' },
+      body
+    });
+    assert.equal(blocked.status, 403);
+    assert.match(blocked.json.error, /origin is not allowed/i);
+  });
+
   await t.test('search input is parameterized against SQL injection', async () => {
     const payload = "%' OR 1=1 --";
     const jobs = await api(`/api/jobs?search=${encodeURIComponent(payload)}`, {
