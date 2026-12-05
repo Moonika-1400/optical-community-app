@@ -632,21 +632,36 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
 
   await t.test('origin checks accept the deployed host and reject foreign origins', async () => {
     const body = { email: 'nobody@features.test', password: 'wrong-password' };
-    const forwarded = {
-      Origin: 'https://optical-community-app-1.onrender.com',
-      'X-Forwarded-Proto': 'https',
-      'X-Forwarded-Host': 'optical-community-app-1.onrender.com'
-    };
-    const allowed = await api('/api/login', { method: 'POST', headers: forwarded, body });
-    assert.equal(allowed.status, 401);
+    // Same-origin requests pass through to authentication.
+    const sameOrigin = await api('/api/login', {
+      method: 'POST',
+      headers: { Origin: baseUrl },
+      body
+    });
+    assert.equal(sameOrigin.status, 401);
 
+    // A foreign Origin is rejected.
     const blocked = await api('/api/login', {
       method: 'POST',
-      headers: { ...forwarded, Origin: 'https://evil.example' },
+      headers: { Origin: 'https://evil.example' },
       body
     });
     assert.equal(blocked.status, 403);
     assert.match(blocked.json.error, /origin is not allowed/i);
+
+    // X-Forwarded-Host is client-controllable and must never widen the
+    // allowlist, even when it matches a spoofed Origin.
+    const spoofed = await api('/api/login', {
+      method: 'POST',
+      headers: {
+        Origin: 'https://evil-forwarded.example',
+        'X-Forwarded-Host': 'evil-forwarded.example',
+        'X-Forwarded-Proto': 'https'
+      },
+      body
+    });
+    assert.equal(spoofed.status, 403);
+    assert.match(spoofed.json.error, /origin is not allowed/i);
   });
 
   await t.test('search input is parameterized against SQL injection', async () => {

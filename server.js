@@ -195,10 +195,15 @@ function allowedOriginsForRequest(req) {
     }
   }
 
+  // Use the Host header set by the platform's proxy, never X-Forwarded-Host:
+  // that header can be supplied by the client and would let an attacker make
+  // a foreign Origin look same-origin. X-Forwarded-Proto only selects the
+  // scheme, so it cannot widen which hosts are accepted.
   const forwardedProto = (req.get('x-forwarded-proto') || '').split(',')[0].trim();
-  const forwardedHost = (req.get('x-forwarded-host') || '').split(',')[0].trim();
-  const host = forwardedHost || req.get('host');
-  if (host) origins.add(`${forwardedProto || req.protocol}://${host}`);
+  const protocol =
+    forwardedProto === 'http' || forwardedProto === 'https' ? forwardedProto : req.protocol;
+  const host = req.get('host');
+  if (host) origins.add(`${protocol}://${host}`);
 
   return origins;
 }
