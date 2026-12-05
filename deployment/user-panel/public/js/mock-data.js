@@ -162,7 +162,8 @@ window.OCMock = (function () {
       shareCount: 6,
       likedByMe: false,
       canEdit: false,
-      canDelete: false
+      canDelete: false,
+      imagePath: '/assets/demo/screening.jpg'
     },
     {
       id: 'demo-p2',
@@ -218,7 +219,8 @@ window.OCMock = (function () {
       shareCount: 3,
       likedByMe: false,
       canEdit: false,
-      canDelete: false
+      canDelete: false,
+      imagePath: '/assets/demo/screening.jpg'
     },
     {
       id: 'demo-p6',
