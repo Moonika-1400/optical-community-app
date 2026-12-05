@@ -282,6 +282,100 @@ function normalizeEmail(value) {
   return typeof value === 'string' ? value.trim().toLowerCase() : '';
 }
 
+// ---------------------------------------------------------------------------
+// Encryption at rest for sensitive free-text fields (phone numbers, block
+// reasons). Passwords are never encrypted with this key: they are one-way
+// bcrypt hashes. Email stays searchable because it is the login identifier.
+// ---------------------------------------------------------------------------
+const ENCRYPTION_PREFIX = 'enc:v1:';
+let encryptionKey = null;
+let encryptionWarningShown = false;
+
+(function loadEncryptionKey() {
+  const raw = String(process.env.APP_ENCRYPTION_KEY || '').trim();
+  if (!raw) return;
+  let key = null;
+  try {
+    key = /^[a-f0-9]{64}$/i.test(raw)
+      ? Buffer.from(raw, 'hex')
+      : Buffer.from(raw, 'base64');
+  } catch {
+    key = null;
+  }
+  if (!key || key.length !== 32) {
+    console.warn(
+      'APP_ENCRYPTION_KEY must be 32 bytes as 64 hex characters or base64; field encryption is disabled.'
+    );
+    return;
+  }
+  encryptionKey = key;
+})();
+
+function isEncryptedValue(value) {
+  return typeof value === 'string' && value.startsWith(ENCRYPTION_PREFIX);
+}
+
+function encryptValue(value) {
+  if (value === null || value === undefined) return value;
+  const text = String(value);
+  if (!text || !encryptionKey || isEncryptedValue(text)) return text;
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', encryptionKey, iv);
+  const encrypted = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${ENCRYPTION_PREFIX}${iv.toString('hex')}:${tag.toString('hex')}:${encrypted.toString('hex')}`;
+}
+
+function decryptValue(value) {
+  if (value === null || value === undefined) return value;
+  const text = String(value);
+  if (!isEncryptedValue(text)) return text;
+  if (!encryptionKey) {
+    if (!encryptionWarningShown) {
+      console.warn('Encrypted data found but APP_ENCRYPTION_KEY is not configured.');
+      encryptionWarningShown = true;
+    }
+    return '';
+  }
+  const parts = text.slice(ENCRYPTION_PREFIX.length).split(':');
+  if (parts.length !== 3) return '';
+  try {
+    const iv = Buffer.from(parts[0], 'hex');
+    const tag = Buffer.from(parts[1], 'hex');
+    const payload = Buffer.from(parts[2], 'hex');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', encryptionKey, iv);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(payload), decipher.final()]).toString('utf8');
+  } catch {
+    return '';
+  }
+}
+
+async function encryptExistingSensitiveData() {
+  if (!encryptionKey) return;
+  const targets = [
+    { table: 'users', columns: ['phone', 'blocked_reason'] },
+    { table: 'jobs', columns: ['contact_phone'] }
+  ];
+  for (const target of targets) {
+    for (const column of target.columns) {
+      const rows = await db
+        .prepare(
+          `SELECT id, ${column} AS value FROM ${target.table} WHERE ${column} IS NOT NULL AND ${column} NOT LIKE ?`
+        )
+        .all(`${ENCRYPTION_PREFIX}%`);
+      for (const row of rows) {
+        const encrypted = encryptValue(row.value);
+        if (encrypted !== row.value) {
+          await db
+            .prepare(`UPDATE ${target.table} SET ${column} = ? WHERE id = ?`)
+            .run(encrypted, row.id);
+        }
+      }
+    }
+  }
+}
+
 function hashSessionToken(token) {
   return crypto.createHash('sha256').update(token).digest('hex');
 }
@@ -295,7 +389,7 @@ function publicUser(row) {
     id: row.id,
     name: row.name,
     email: row.email,
-    phone: row.phone || '',
+    phone: decryptValue(row.phone) || '',
     role: row.role,
     roleLabel: roleLabel(row.role),
     headline: row.headline || '',
@@ -621,7 +715,7 @@ function publicJob(row, viewer) {
     deadline: row.deadline || '',
     applicationLink: row.application_link || '',
     contactEmail: (viewer && (viewer.isAdmin || viewer.id === row.user_id)) ? (row.contact_email || '') : '',
-    contactPhone: (viewer && (viewer.isAdmin || viewer.id === row.user_id)) ? (row.contact_phone || '') : '',
+    contactPhone: (viewer && (viewer.isAdmin || viewer.id === row.user_id)) ? (decryptValue(row.contact_phone) || '') : '',
     status: row.status,
     effectiveStatus: effectiveJobStatus(row),
     isVerified: verified,
@@ -923,7 +1017,7 @@ app.post('/api/register', registerLimiter, async (req, res, next) => {
         .prepare(
           'INSERT INTO users (name, email, phone, role, password_hash) VALUES (?, ?, ?, ?, ?)'
         )
-        .run(data.name, data.email, data.phone, data.role, passwordHash);
+        .run(data.name, data.email, encryptValue(data.phone), data.role, passwordHash);
     } catch (error) {
       if (String(error.code || '').startsWith('SQLITE_CONSTRAINT')) {
         return res.status(409).json({
@@ -1036,7 +1130,7 @@ app.patch('/api/profile', requireAuth, async (req, res, next) => {
       if (phone && (!/^[+()\d\s.-]{7,20}$/.test(phone) || phone.replace(/\D/g, '').length < 6)) {
         errors.phone = 'Enter a valid phone number or leave this blank.';
       } else {
-        updates.phone = phone || null;
+        updates.phone = phone ? encryptValue(phone) : null;
       }
     }
     if (body.role !== undefined) {
@@ -1857,7 +1951,7 @@ app.post('/api/jobs', jobLimiter, requireAuth, async (req, res, next) => {
         job.deadline || null,
         job.applicationLink || null,
         job.contactEmail || null,
-        job.contactPhone || null
+        job.contactPhone ? encryptValue(job.contactPhone) : null
       );
     const row = await db.prepare(`${jobSelect()} WHERE j.id = ?`).get(result.lastInsertRowid);
     return res.status(201).json({ ok: true, job: publicJob(row, req.user) });
@@ -1896,7 +1990,8 @@ app.patch('/api/jobs/:id', requireAuth, async (req, res, next) => {
       }
     }
 
-    const { errors, job } = validateJobFields(req.body, existing);
+    const existingForEdit = { ...existing, contact_phone: decryptValue(existing.contact_phone) };
+    const { errors, job } = validateJobFields(req.body, existingForEdit);
     if (Object.keys(errors).length > 0) {
       return res.status(400).json({ error: 'Please correct the highlighted job details.', fields: errors });
     }
@@ -1922,7 +2017,7 @@ app.patch('/api/jobs/:id', requireAuth, async (req, res, next) => {
       job.deadline || null,
       job.applicationLink || null,
       job.contactEmail || null,
-      job.contactPhone || null,
+      job.contactPhone ? encryptValue(job.contactPhone) : null,
       status,
       new Date().toISOString(),
       id
@@ -2106,7 +2201,7 @@ function publicApplication(row, viewer) {
       location: row.applicant_location || '',
       profilePicture: row.applicant_picture || '',
       email: canViewContact ? row.applicant_email || '' : '',
-      phone: canViewContact ? row.applicant_phone || '' : ''
+      phone: canViewContact ? decryptValue(row.applicant_phone) || '' : ''
     }
   };
 }
@@ -3397,14 +3492,14 @@ app.get('/api/admin/users', requireAdmin, async (req, res) => {
     id: row.id,
     name: row.name,
     email: row.email,
-    phone: row.phone || '',
+    phone: decryptValue(row.phone) || '',
     role: row.role,
     roleLabel: roleLabel(row.role),
     organizationName: row.organization_name || '',
     profilePicture: row.profile_picture || '',
     isAdmin: Boolean(row.is_admin),
     isBlocked: Boolean(row.is_blocked),
-    blockedReason: row.blocked_reason || '',
+    blockedReason: decryptValue(row.blocked_reason) || '',
     createdAt: row.created_at,
     permissionStatus: row.permission_status || 'none',
     jobLimit: row.job_limit,
@@ -3412,6 +3507,95 @@ app.get('/api/admin/users', requireAdmin, async (req, res) => {
     jobCount: Number(row.job_count || 0)
   }));
   return res.json({ users });
+});
+
+app.post('/api/admin/credentials', requireAdmin, async (req, res, next) => {
+  try {
+    const currentPassword =
+      typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+    const rawEmail = req.body?.email;
+    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+    const confirmPassword =
+      typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword : '';
+    const fields = {};
+
+    if (!currentPassword) fields.currentPassword = 'Enter your current password.';
+    const email = normalizeEmail(rawEmail);
+    if (!email) fields.email = 'Enter the administrator email address.';
+    else if (email.length > 254 || !EMAIL_RE.test(email)) fields.email = 'Enter a valid email address.';
+
+    if (newPassword) {
+      if (newPassword.length < 8) fields.newPassword = 'Use at least 8 characters.';
+      else if (Buffer.byteLength(newPassword, 'utf8') > 72) {
+        fields.newPassword = 'Password is too long (maximum 72 bytes).';
+      }
+      if (newPassword !== confirmPassword) fields.confirmPassword = 'Passwords do not match.';
+    }
+
+    if (Object.keys(fields).length > 0) {
+      return res.status(400).json({ error: 'Please correct the highlighted fields.', fields });
+    }
+
+    const account = await db
+      .prepare('SELECT id, email, password_hash FROM users WHERE id = ?')
+      .get(req.user.id);
+    if (!account) return res.status(404).json({ error: 'Admin account not found.' });
+
+    const matches = await bcrypt.compare(currentPassword, account.password_hash);
+    if (!matches) {
+      return res.status(400).json({
+        error: 'Current password is incorrect.',
+        fields: { currentPassword: 'Current password is incorrect.' }
+      });
+    }
+
+    const duplicate = await db
+      .prepare('SELECT id FROM users WHERE email = ? AND id != ?')
+      .get(email, req.user.id);
+    if (duplicate) {
+      return res.status(409).json({
+        error: 'That email address is already in use.',
+        fields: { email: 'That email address is already in use.' }
+      });
+    }
+
+    const updates = [];
+    const values = [];
+    if (email !== account.email) {
+      updates.push('email = ?');
+      values.push(email);
+    }
+    if (newPassword) {
+      updates.push('password_hash = ?');
+      values.push(await bcrypt.hash(newPassword, BCRYPT_ROUNDS));
+    }
+    if (updates.length === 0) {
+      return res.status(400).json({ error: 'Enter a new email address or a new password.' });
+    }
+    updates.push('updated_at = ?');
+    values.push(new Date().toISOString());
+    values.push(req.user.id);
+    await db.prepare(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`).run(...values);
+
+    if (newPassword) {
+      await db
+        .prepare('DELETE FROM sessions WHERE user_id = ? AND id != ?')
+        .run(req.user.id, req.sessionId);
+    }
+
+    await logAdminAction(
+      req,
+      'admin.credentials',
+      'user',
+      req.user.id,
+      'Updated administrator email and/or password'
+    );
+
+    const updated = await db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+    return res.json({ ok: true, user: publicUser(updated) });
+  } catch (error) {
+    return next(error);
+  }
 });
 
 app.patch('/api/admin/users/:id', requireAdmin, async (req, res) => {
@@ -3426,7 +3610,7 @@ app.patch('/api/admin/users/:id', requireAdmin, async (req, res) => {
   const reason = optionalText(req.body?.reason, 300);
   if (action === 'block' || action === 'suspend') {
     await db.prepare('UPDATE users SET is_blocked = 1, blocked_reason = ?, updated_at = ? WHERE id = ?').run(
-      reason || (action === 'suspend' ? 'Account suspended by an administrator.' : 'Blocked by an administrator.'),
+      encryptValue(reason || (action === 'suspend' ? 'Account suspended by an administrator.' : 'Blocked by an administrator.')),
       new Date().toISOString(),
       id
     );
@@ -4041,6 +4225,7 @@ if (require.main === module) {
   (async () => {
     try {
       await db.init();
+      await encryptExistingSensitiveData();
     } catch (error) {
       console.error("Database initialisation failed:", error && error.message ? error.message : 'unknown error');
       process.exit(1);

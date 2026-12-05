@@ -78,6 +78,7 @@ async function startServer() {
       DB_FILE,
       APP_ORIGIN: baseUrl,
       BCRYPT_ROUNDS: '10',
+      APP_ENCRYPTION_KEY: '',
       ADMIN_EMAIL,
       ADMIN_PASSWORD
     },
@@ -582,6 +583,51 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
     const actions = await api('/api/admin/actions', { cookie: cookies.admin });
     assert.equal(actions.status, 200);
     assert.ok(actions.json.actions.length >= 1);
+  });
+
+  await t.test('admin can change login credentials securely', async () => {
+    const wrongPassword = await api('/api/admin/credentials', {
+      method: 'POST',
+      cookie: cookies.admin,
+      body: { currentPassword: 'not-the-password', email: ADMIN_EMAIL }
+    });
+    assert.equal(wrongPassword.status, 400);
+
+    const duplicateEmail = await api('/api/admin/credentials', {
+      method: 'POST',
+      cookie: cookies.admin,
+      body: { currentPassword: ADMIN_PASSWORD, email: EMAILS.student }
+    });
+    assert.equal(duplicateEmail.status, 409);
+
+    const newEmail = 'admin2@features.test';
+    const newPassword = 'NewAdminPass123!';
+    const changed = await api('/api/admin/credentials', {
+      method: 'POST',
+      cookie: cookies.admin,
+      body: {
+        currentPassword: ADMIN_PASSWORD,
+        email: newEmail,
+        newPassword,
+        confirmPassword: newPassword
+      }
+    });
+    assert.equal(changed.status, 200);
+    assert.equal(changed.json.user.email, newEmail);
+    assert.equal(changed.json.user.isAdmin, true);
+
+    const oldLogin = await api('/api/login', {
+      method: 'POST',
+      body: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD }
+    });
+    assert.equal(oldLogin.status, 401);
+
+    const newLogin = await api('/api/login', {
+      method: 'POST',
+      body: { email: newEmail, password: newPassword }
+    });
+    assert.equal(newLogin.status, 200);
+    assert.equal(newLogin.json.user.isAdmin, true);
   });
 
   await t.test('search input is parameterized against SQL injection', async () => {

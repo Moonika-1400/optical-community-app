@@ -15,7 +15,8 @@
     { id: 'live', label: 'Live classes' },
     { id: 'payments', label: 'Payments' },
     { id: 'reports', label: 'Reports' },
-    { id: 'actions', label: 'Audit log' }
+    { id: 'actions', label: 'Audit log' },
+    { id: 'security', label: 'Security' }
   ];
 
   const ROLE_LABELS = App.ROLE_LABELS;
@@ -677,8 +678,7 @@
   // Audit log
   // ---------------------------------------------------------------------------
 
-  async function renderActions() {
-    const data = await App.api('/api/admin/actions');
+  async function renderActions() {    const data = await App.api('/api/admin/actions');
     const actions = data.actions || [];
     return adminShell(
       'actions',
@@ -704,6 +704,47 @@
             </tbody>
           </table>
         </div>
+      </section>`
+    );
+  }
+
+  async function renderSecurity() {
+    const user = App.state.user || {};
+    return adminShell(
+      'security',
+      `${pageHead(
+        'Admin security',
+        'Change the email address and password used to sign in to the admin panel.'
+      )}
+      <section class="admin-card admin-security-card">
+        <form class="admin-security-form" data-admin-security-form>
+          <label class="field">
+            <span class="field-label">Current email</span>
+            <input type="email" value="${App.escAttr(user.email || '')}" disabled>
+          </label>
+          <label class="field">
+            <span class="field-label">New admin email</span>
+            <input type="email" name="email" value="${App.escAttr(user.email || '')}" autocomplete="username" required>
+          </label>
+          <label class="field">
+            <span class="field-label">Current password</span>
+            <input type="password" name="currentPassword" autocomplete="current-password" required>
+          </label>
+          <label class="field">
+            <span class="field-label">New password (leave blank to keep current)</span>
+            <input type="password" name="newPassword" autocomplete="new-password" minlength="8" placeholder="At least 8 characters">
+          </label>
+          <label class="field">
+            <span class="field-label">Confirm new password</span>
+            <input type="password" name="confirmPassword" autocomplete="new-password" minlength="8">
+          </label>
+          <p class="form-alert form-alert-error" data-admin-security-error hidden></p>
+          <button type="submit" class="btn btn-primary">Save admin credentials</button>
+        </form>
+        <p class="form-help">
+          Passwords are stored as one-way bcrypt hashes. Phone numbers and moderation notes are
+          encrypted at rest with AES-256-GCM. Email stays readable because it is the login identifier.
+        </p>
       </section>`
     );
   }
@@ -736,6 +777,7 @@
       else if (tab === 'payments') html = await renderPayments();
       else if (tab === 'reports') html = await renderReports(query);
       else if (tab === 'actions') html = await renderActions();
+      else if (tab === 'security') html = await renderSecurity();
       else html = await renderOverview();
     } catch (error) {
       App.error(error.message, () => App.pages.admin({ params, query }));
@@ -886,6 +928,45 @@
         App.toast(error.message, 'error');
         reportButton.disabled = false;
       }
+    }
+  });
+
+  document.addEventListener('submit', async (event) => {
+    const form = event.target.closest('[data-admin-security-form]');
+    if (!form) return;
+    event.preventDefault();
+    const errorBox = form.querySelector('[data-admin-security-error]');
+    const button = form.querySelector('[type="submit"]');
+    errorBox.hidden = true;
+    button.disabled = true;
+    try {
+      const data = await App.api('/api/admin/credentials', {
+        method: 'POST',
+        body: {
+          currentPassword: form.currentPassword.value,
+          email: form.email.value,
+          newPassword: form.newPassword.value,
+          confirmPassword: form.confirmPassword.value
+        }
+      });
+      if (data.user) App.state.user = { ...App.state.user, ...data.user };
+      App.toast('Admin credentials updated.');
+      form.currentPassword.value = '';
+      form.newPassword.value = '';
+      form.confirmPassword.value = '';
+      if (data.user && document.querySelector('[data-user-initials]')) {
+        const nextInitials = window.OC && window.OC.initials ? window.OC.initials(data.user.name) : '';
+        if (nextInitials) {
+          document.querySelectorAll('[data-user-initials]').forEach((node) => {
+            node.textContent = nextInitials;
+          });
+        }
+      }
+      button.disabled = false;
+    } catch (error) {
+      errorBox.textContent = error.message;
+      errorBox.hidden = false;
+      button.disabled = false;
     }
   });
 })();

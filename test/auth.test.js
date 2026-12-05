@@ -51,7 +51,9 @@ async function startServer() {
       NODE_ENV: 'test',
       DB_FILE,
       APP_ORIGIN: baseUrl,
-      BCRYPT_ROUNDS: '10'
+      BCRYPT_ROUNDS: '10',
+      // Tests inspect the SQLite file directly, so keep fields unencrypted here.
+      APP_ENCRYPTION_KEY: ''
     },
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true

@@ -690,3 +690,18 @@
     display: none;
   }
 }
+
+/* Admin security: credential change form */
+.admin-security-card {
+  max-width: 640px;
+  padding: 24px;
+}
+
+.admin-security-form .field {
+  margin-bottom: 14px;
+}
+
+.admin-security-card .form-help {
+  margin-top: 16px;
+}
+

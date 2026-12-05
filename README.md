@@ -145,9 +145,28 @@ Copy-Item .env.example .env
 | `ADMIN_EMAIL` | Optional: seed this account as an admin on first start | empty |
 | `ADMIN_PASSWORD` | Password for the seeded admin (only used with `ADMIN_EMAIL`) | empty |
 | `UPLOAD_DIR` | Persistent directory for uploaded images | `./public/uploads` |
+| `APP_ENCRYPTION_KEY` | 64-hex/base64 32-byte key for AES-256-GCM field encryption | generated |
 
 No JWT signing secret is required. The session cookie contains a random, unguessable
 token, and only its SHA-256 hash is stored in the database.
+
+## Changing the admin login and encryption
+
+Administrators can open **Admin Dashboard → Security** and change the admin email
+and/or password in the browser. The current password is required and other sessions
+are signed out when the password changes. From a terminal you can do the same:
+
+```bash
+npm run admin:set -- --email admin@example.com --password "a-long-unique-password"
+```
+
+Passwords are never stored in plain text: they are one-way **bcrypt** hashes. When
+`APP_ENCRYPTION_KEY` is set, sensitive free-text fields (phone numbers and moderation
+notes) are encrypted at rest with **AES-256-GCM**. Existing rows are encrypted
+automatically on the next start. Keep the key secret and back it up — without it the
+encrypted fields cannot be read. Email addresses remain readable because they are the
+login identifier; use database disk encryption (Supabase/Postgres provides this) to
+protect them at rest.
 
 ## Creating the first administrator
 
