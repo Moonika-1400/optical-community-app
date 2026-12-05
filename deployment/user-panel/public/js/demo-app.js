@@ -1385,6 +1385,67 @@
     document.title = 'Demo applications — Optical Community';
   }
 
+
+  // -------------------------------------------------------------------------
+  // Create post
+  // -------------------------------------------------------------------------
+
+  async function renderCreate() {
+    const user = App.state.user;
+    App.render(
+      `<div class="app-main-narrow">
+        ${pageHead('Create a post', 'Share an update with the sample community.', sampleChip())}
+        <section class="feed-card composer-page">
+          <div class="composer-page-head">
+            ${App.avatar(user, 'app-avatar-md')}
+            <div><strong>${esc(user.name)}</strong><span>${esc(window.OCRole.meta(user.role).label)}</span></div>
+          </div>
+          <form data-demo-create-form>
+            <label class="sr-only" for="demoCreateContent">Write a post</label>
+            <textarea id="demoCreateContent" name="content" rows="8" maxlength="3000" placeholder="Share an update, ask a clinical question, celebrate a milestone…"></textarea>
+            <div class="composer-foot composer-foot-page">
+              <button type="button" class="btn btn-ghost btn-sm" data-demo-add-photo aria-pressed="false">📷 Add sample photo</button>
+              <span class="demo-note is-tight">Simulated post — nothing is saved.</span>
+              <button type="submit" class="btn btn-primary">Publish post</button>
+            </div>
+          </form>
+        </section>
+        <p><a class="btn btn-secondary" href="#/home">Back to feed</a></p>
+      </div>`
+    );
+    document.title = 'Create a post — Optical Community';
+
+    const form = document.querySelector('[data-demo-create-form]');
+    if (form) {
+      const textarea = form.querySelector('textarea');
+      const photoButton = form.querySelector('[data-demo-add-photo]');
+      let photoAttached = false;
+      photoButton.addEventListener('click', () => {
+        photoAttached = !photoAttached;
+        photoButton.setAttribute('aria-pressed', photoAttached ? 'true' : 'false');
+        photoButton.textContent = photoAttached ? '📷 Sample photo attached' : '📷 Add sample photo';
+      });
+      form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const content = textarea.value.trim();
+        if (!content && !photoAttached) {
+          App.toast('Write something or add a sample photo.', 'error');
+          return;
+        }
+        try {
+          const data = await App.api('/api/posts', {
+            method: 'POST',
+            body: { content, imagePath: photoAttached ? '/assets/demo/screening.jpg' : '' }
+          });
+          App.toast('Sample post published.', 'success');
+          window.location.hash = '#/home';
+        } catch (error) {
+          App.toast(error.message || 'Could not publish.', 'error');
+        }
+      });
+    }
+  }
+
   // -------------------------------------------------------------------------
   // Router
   // -------------------------------------------------------------------------
@@ -1413,7 +1474,8 @@
     profile: 'profile',
     applications: 'jobs',
     home: 'home',
-    network: 'network'
+    network: 'network',
+    create: 'create'
   };
 
   async function route() {
@@ -1428,6 +1490,7 @@
     if (head === 'applications') name = 'applications';
     if (head === 'notifications') name = 'notifications';
     if (head === 'network') name = 'network';
+    if (head === 'create') name = 'create';
 
     App.setActiveNav(NAV_SECTION[name] || 'home');
     window.scrollTo({ top: 0, behavior: 'auto' });
@@ -1465,6 +1528,9 @@
         break;
       case 'applications':
         await renderApplications();
+        break;
+      case 'create':
+        await renderCreate();
         break;
       default:
         window.location.hash = '#/home';
