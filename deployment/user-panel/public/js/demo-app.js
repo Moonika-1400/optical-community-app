@@ -140,13 +140,13 @@
           </ul>
         </section>
         <section class="feed-card composer">
-          <form data-demo-post-form>
+          <form class="composer-form" data-demo-post-form>
             <div class="composer-top">
               ${App.avatar(user, 'app-avatar-md')}
               <strong>Share something with the sample community</strong>
             </div>
             <label class="sr-only" for="demoPostText">Write a post</label>
-            <textarea id="demoPostText" name="content" rows="3" maxlength="3000" placeholder="Demo posts are added to this browser session only…"></textarea>
+            <textarea id="demoPostText" name="content" rows="3" maxlength="3000" placeholder="Write a post…"></textarea>
             <div class="demo-attach-preview" data-demo-photo-preview hidden>
               <img src="/assets/demo/screening.jpg" alt="Sample photo ready to attach to the demo post">
               <button type="button" class="btn btn-secondary btn-sm" data-demo-remove-photo>Remove photo</button>
@@ -155,7 +155,7 @@
               <div class="demo-row-actions">
                 <button type="button" class="btn btn-ghost btn-sm" data-demo-add-photo aria-pressed="false">📷 Add sample photo</button>
               </div>
-              <span class="demo-note is-tight">Simulated post — nothing is saved.</span>
+              <span class="demo-note is-tight">Simulated post — added to this browser session only; nothing is saved.</span>
               <button type="submit" class="btn btn-primary btn-sm">Add demo post</button>
             </div>
           </form>

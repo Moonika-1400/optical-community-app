@@ -158,7 +158,7 @@
       <div class="app-feed">
         <section class="feed-card feed-section" aria-labelledby="homeRoleTitle">
           <div class="section-head-row"><h2 id="homeRoleTitle">Role</h2></div>
-          <p class="profile-mini-role" style="font-size:1rem;font-weight:600;">${App.esc(roleLabel)}</p>
+          <p class="profile-mini-role home-role-value">${App.esc(roleLabel)}</p>
         </section>
         <section class="feed-card feed-section" aria-labelledby="homeQuickActionsTitle">
           <div class="section-head-row"><h2 id="homeQuickActionsTitle">Actions</h2></div>

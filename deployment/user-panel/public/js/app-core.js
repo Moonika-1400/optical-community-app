@@ -915,7 +915,6 @@ window.OCApp = window.OCApp || { pages: {}, state: {} };
       home: '/home',
       network: '/network',
       jobs: '/jobs',
-      create: '/create',
       notifications: '/notifications',
       profile: '/profile',
       settings: '/settings'
