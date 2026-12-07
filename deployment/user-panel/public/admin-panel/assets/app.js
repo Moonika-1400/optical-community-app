@@ -10,7 +10,6 @@
 
 (function () {
   const STORAGE_KEY = 'oc-admin-demo-v1';
-  const SESSION_KEY = 'oc-admin-demo-session';
 
   // -------------------------------------------------------------------------
   // Sample data
@@ -1615,11 +1614,6 @@
         return;
       }
       error.hidden = true;
-      try {
-        window.localStorage.setItem(SESSION_KEY, '1');
-      } catch {
-        /* the session still works for this page load */
-      }
       showApp();
     });
 
@@ -1648,11 +1642,6 @@
 
     document.querySelectorAll('[data-admin-logout]').forEach((button) => {
       button.addEventListener('click', () => {
-        try {
-          window.localStorage.removeItem(SESSION_KEY);
-        } catch {
-          /* ignore */
-        }
         window.location.hash = '';
         showLogin();
       });
@@ -1666,15 +1655,7 @@
       }
     });
 
-    let signedIn = false;
-    try {
-      signedIn = window.localStorage.getItem(SESSION_KEY) === '1';
-    } catch {
-      signedIn = false;
-    }
-
-    if (signedIn) showApp();
-    else showLogin();
+    showLogin();
   }
 
   if (document.readyState === 'complete') init();
