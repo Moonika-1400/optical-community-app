@@ -39,18 +39,18 @@
       <form id="loginForm" novalidate>
         <label class="field">
           <span>Email address</span>
-          <input type="email" name="email" value="admin@demo.opticalcommunity.test" autocomplete="username" required>
+          <input type="email" name="email" autocomplete="username" placeholder="you@example.com" required>
         </label>
         <label class="field">
           <span>Password</span>
-          <input type="password" name="password" value="demo-admin" autocomplete="current-password" required>
+          <input type="password" name="password" autocomplete="current-password" placeholder="Enter any password" required>
         </label>
         <p class="field-error" id="loginError" role="alert" hidden></p>
         <button class="btn btn-primary btn-block" type="submit">Enter admin panel</button>
       </form>
 
       <p class="login-note">
-        Demo credentials are pre-filled. Nothing is sent anywhere.
+        Sign in with any email and password. Nothing is sent anywhere.
         <a class="login-exit" href="/" data-community-link>Back to the community</a>
       </p>
     </div>
@@ -127,6 +127,8 @@
         <button type="button" data-admin-logout>Sign out</button>
       </div>
     </aside>
+
+    <div class="admin-scrim" data-admin-scrim aria-hidden="true"></div>
 
     <div class="admin-body">
       <header class="admin-topbar">

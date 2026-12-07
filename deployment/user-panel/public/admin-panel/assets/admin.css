@@ -253,6 +253,11 @@ button {
   color: #e6edf7;
 }
 
+.login-view[hidden],
+.admin-shell[hidden] {
+  display: none !important;
+}
+
 .login-card {
   align-self: center;
   margin: 32px;
@@ -513,6 +518,10 @@ button {
 .admin-sidebar-foot button:hover {
   color: #fff;
   text-decoration: underline;
+}
+
+.admin-scrim {
+  display: none;
 }
 
 .admin-body {
@@ -1185,6 +1194,18 @@ table.data td strong {
 
   .admin-shell.nav-open .admin-sidebar {
     transform: translateX(0);
+  }
+
+  .admin-shell.nav-open .admin-scrim {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 80;
+    background: rgba(3, 13, 26, 0.5);
+  }
+
+  body.nav-locked {
+    overflow: hidden;
   }
 
   .admin-menu-btn {

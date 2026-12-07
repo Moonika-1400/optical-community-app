@@ -145,7 +145,17 @@
 
   let data = load();
   let section = 'dashboard';
-  let filters = { users: { search: '', role: '', status: '' }, jobs: { search: '', status: '' }, payments: { search: '', status: '' } };
+  let filters = {
+    users: { search: '', role: '', status: '' },
+    organizations: { search: '', status: '' },
+    jobs: { search: '', status: '' },
+    live: { search: '', status: '' },
+    courses: { search: '', status: '' },
+    payments: { search: '', status: '' },
+    subscriptions: { search: '', plan: '', status: '' },
+    moderation: { search: '', reason: '' },
+    reports: { search: '', status: '' }
+  };
 
   function load() {
     try {
@@ -382,7 +392,10 @@
   }
 
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') closeModal();
+    if (event.key === 'Escape') {
+      closeModal();
+      setNav(false);
+    }
   });
 
   document.addEventListener('click', (event) => {
@@ -568,7 +581,15 @@
   };
 
   SECTIONS.organizations = function organizations() {
-    const rows = data.organizations
+    const state = filters.organizations;
+    let list = data.organizations.slice();
+    if (state.search) {
+      const term = state.search.toLowerCase();
+      list = list.filter((org) => `${org.name} ${org.type}`.toLowerCase().includes(term));
+    }
+    if (state.status) list = list.filter((org) => org.status === state.status);
+
+    const rows = list
       .map(
         (org) => `<tr>
           <td>${memberCell(org.name, `${org.type} · ${org.members} members`)}</td>
@@ -595,8 +616,15 @@
       )
       .join('');
 
-    return `${pageHead('Organizations', `${data.organizations.length} sample organizations`)}
-      ${table(['Organization', 'Active roles', 'Status', 'Actions'], rows)}`;
+    return `${pageHead('Organizations', `${list.length} of ${data.organizations.length} sample organizations`)}
+      <form class="toolbar" data-filter="organizations">
+        <input type="search" name="search" value="${esc(state.search)}" placeholder="Search name or type" aria-label="Search organizations">
+        <select name="status" aria-label="Filter by status">
+          <option value="">All statuses</option>
+          ${['approved', 'pending', 'suspended'].map((status) => `<option value="${status}"${status === state.status ? ' selected' : ''}>${status}</option>`).join('')}
+        </select>
+      </form>
+      ${list.length ? table(['Organization', 'Active roles', 'Status', 'Actions'], rows) : emptyState('No organizations match', 'Try a different search or status.')}`;
   };
 
   SECTIONS.jobs = function jobs() {
@@ -651,7 +679,15 @@
   };
 
   SECTIONS.live = function live() {
-    const rows = data.liveClasses
+    const state = filters.live;
+    let list = data.liveClasses.slice();
+    if (state.search) {
+      const term = state.search.toLowerCase();
+      list = list.filter((item) => `${item.title} ${item.trainer}`.toLowerCase().includes(term));
+    }
+    if (state.status) list = list.filter((item) => item.status === state.status);
+
+    const rows = list
       .map(
         (item) => `<tr>
           <td><strong>${esc(item.title)}</strong><span class="cell-sub">${esc(item.trainer)}</span></td>
@@ -673,11 +709,26 @@
       .join('');
 
     return `${pageHead('Live classes', 'Schedule, attendance and status (sample data)')}
-      ${table(['Class', 'Scheduled', 'Seats', 'Status', 'Actions'], rows)}`;
+      <form class="toolbar" data-filter="live">
+        <input type="search" name="search" value="${esc(state.search)}" placeholder="Search class or trainer" aria-label="Search live classes">
+        <select name="status" aria-label="Filter by status">
+          <option value="">All statuses</option>
+          ${['scheduled', 'live', 'completed', 'cancelled'].map((status) => `<option value="${status}"${status === state.status ? ' selected' : ''}>${status}</option>`).join('')}
+        </select>
+      </form>
+      ${list.length ? table(['Class', 'Scheduled', 'Seats', 'Status', 'Actions'], rows) : emptyState('No classes match', 'Try a different search or status.')}`;
   };
 
   SECTIONS.courses = function courses() {
-    const rows = data.courses
+    const state = filters.courses;
+    let list = data.courses.slice();
+    if (state.search) {
+      const term = state.search.toLowerCase();
+      list = list.filter((course) => `${course.title} ${course.instructor}`.toLowerCase().includes(term));
+    }
+    if (state.status) list = list.filter((course) => course.status === state.status);
+
+    const rows = list
       .map(
         (course) => `<tr>
           <td><strong>${esc(course.title)}</strong><span class="cell-sub">${esc(course.instructor)}</span></td>
@@ -695,7 +746,14 @@
       .join('');
 
     return `${pageHead('Courses', 'Catalogue review and publishing (sample data)')}
-      ${table(['Course', 'Lessons', 'Learners', 'Status', 'Actions'], rows)}`;
+      <form class="toolbar" data-filter="courses">
+        <input type="search" name="search" value="${esc(state.search)}" placeholder="Search course or instructor" aria-label="Search courses">
+        <select name="status" aria-label="Filter by status">
+          <option value="">All statuses</option>
+          ${['published', 'draft'].map((status) => `<option value="${status}"${status === state.status ? ' selected' : ''}>${status}</option>`).join('')}
+        </select>
+      </form>
+      ${list.length ? table(['Course', 'Lessons', 'Learners', 'Status', 'Actions'], rows) : emptyState('No courses match', 'Try a different search or status.')}`;
   };
 
   SECTIONS.payments = function payments() {
@@ -755,10 +813,19 @@
   };
 
   SECTIONS.subscriptions = function subscriptions() {
+    const state = filters.subscriptions;
+    let list = data.subscriptions.slice();
+    if (state.search) {
+      const term = state.search.toLowerCase();
+      list = list.filter((subscription) => subscription.member.toLowerCase().includes(term));
+    }
+    if (state.plan) list = list.filter((subscription) => subscription.plan === state.plan);
+    if (state.status) list = list.filter((subscription) => subscription.status === state.status);
+
     const mrr = data.subscriptions
       .filter((subscription) => subscription.status === 'active')
       .reduce((total, subscription) => total + subscription.amount, 0);
-    const rows = data.subscriptions
+    const rows = list
       .map(
         (subscription) => `<tr>
           <td>${memberCell(subscription.member, '')}</td>
@@ -779,11 +846,31 @@
       .join('');
 
     return `${pageHead('Subscriptions', `${money(mrr)} sample monthly recurring revenue`)}
-      ${table(['Member', 'Plan', 'Monthly', 'Renews', 'Status', 'Actions'], rows)}`;
+      <form class="toolbar" data-filter="subscriptions">
+        <input type="search" name="search" value="${esc(state.search)}" placeholder="Search member" aria-label="Search subscriptions">
+        <select name="plan" aria-label="Filter by plan">
+          <option value="">All plans</option>
+          ${['Free', 'Growth', 'Business'].map((plan) => `<option value="${plan}"${plan === state.plan ? ' selected' : ''}>${plan}</option>`).join('')}
+        </select>
+        <select name="status" aria-label="Filter by status">
+          <option value="">All statuses</option>
+          ${['active', 'past due', 'cancelled'].map((status) => `<option value="${status}"${status === state.status ? ' selected' : ''}>${status}</option>`).join('')}
+        </select>
+      </form>
+      ${list.length ? table(['Member', 'Plan', 'Monthly', 'Renews', 'Status', 'Actions'], rows) : emptyState('No subscriptions match', 'Try a different search or filter.')}`;
   };
 
   SECTIONS.moderation = function moderation() {
-    const rows = data.moderation
+    const state = filters.moderation;
+    const reasons = [...new Set(data.moderation.map((item) => item.reason))];
+    let list = data.moderation.slice();
+    if (state.search) {
+      const term = state.search.toLowerCase();
+      list = list.filter((item) => `${item.author} ${item.excerpt} ${item.reason}`.toLowerCase().includes(term));
+    }
+    if (state.reason) list = list.filter((item) => item.reason === state.reason);
+
+    const rows = list
       .map(
         (item) => `<tr>
           <td><strong>${esc(item.author)}</strong><span class="cell-sub">${esc(item.excerpt)}</span></td>
@@ -798,12 +885,27 @@
       )
       .join('');
 
-    return `${pageHead('Moderation queue', `${data.moderation.length} flagged posts awaiting review`)}
-      ${data.moderation.length ? table(['Flagged content', 'Reason', 'Reports', 'Flagged', 'Decision'], rows) : emptyState('Queue is clear', 'No posts are waiting for moderation.')}`;
+    return `${pageHead('Moderation queue', `${list.length} of ${data.moderation.length} flagged posts awaiting review`)}
+      <form class="toolbar" data-filter="moderation">
+        <input type="search" name="search" value="${esc(state.search)}" placeholder="Search author, content or reason" aria-label="Search moderation queue">
+        <select name="reason" aria-label="Filter by reason">
+          <option value="">All reasons</option>
+          ${reasons.map((reason) => `<option value="${esc(reason)}"${reason === state.reason ? ' selected' : ''}>${esc(reason)}</option>`).join('')}
+        </select>
+      </form>
+      ${list.length ? table(['Flagged content', 'Reason', 'Reports', 'Flagged', 'Decision'], rows) : emptyState('No flagged posts match', 'Try a different search or reason.')}`;
   };
 
   SECTIONS.reports = function reports() {
-    const rows = data.reports
+    const state = filters.reports;
+    let list = data.reports.slice();
+    if (state.search) {
+      const term = state.search.toLowerCase();
+      list = list.filter((report) => `${report.target} ${report.reason} ${report.reporter}`.toLowerCase().includes(term));
+    }
+    if (state.status) list = list.filter((report) => report.status === state.status);
+
+    const rows = list
       .map(
         (report) => `<tr>
           <td><strong>${esc(report.target)}</strong><span class="cell-sub">Reported by ${esc(report.reporter)}</span></td>
@@ -823,7 +925,14 @@
       .join('');
 
     return `${pageHead('Reports', `${data.reports.filter((report) => report.status === 'open').length} open reports`)}
-      ${table(['Reported item', 'Reason', 'Received', 'Status', 'Actions'], rows)}`;
+      <form class="toolbar" data-filter="reports">
+        <input type="search" name="search" value="${esc(state.search)}" placeholder="Search item, reason or reporter" aria-label="Search reports">
+        <select name="status" aria-label="Filter by status">
+          <option value="">All statuses</option>
+          ${['open', 'resolved', 'dismissed'].map((status) => `<option value="${status}"${status === state.status ? ' selected' : ''}>${status}</option>`).join('')}
+        </select>
+      </form>
+      ${list.length ? table(['Reported item', 'Reason', 'Received', 'Status', 'Actions'], rows) : emptyState('No reports match', 'Try a different search or status.')}`;
   };
 
   SECTIONS.activity = function activity() {
@@ -914,6 +1023,14 @@
     });
   }
 
+  function setNav(open) {
+    const shell = document.getElementById('adminShell');
+    const menu = document.querySelector('[data-admin-menu]');
+    shell.classList.toggle('nav-open', open);
+    if (menu) menu.setAttribute('aria-expanded', String(open));
+    document.body.classList.toggle('nav-locked', open);
+  }
+
   function render() {
     const main = document.getElementById('adminMain');
     const meta = META[section] || META.dashboard;
@@ -928,11 +1045,7 @@
     main.innerHTML = (SECTIONS[section] || SECTIONS.dashboard)();
     updateCounts();
     bindSection();
-    if (window.innerWidth <= 960) {
-      document.getElementById('adminShell').classList.remove('nav-open');
-      const menu = document.querySelector('[data-admin-menu]');
-      if (menu) menu.setAttribute('aria-expanded', 'false');
-    }
+    if (window.innerWidth <= 960) setNav(false);
   }
 
   function go(next) {
@@ -962,11 +1075,12 @@
     main.querySelectorAll('form[data-filter]').forEach((form) => {
       const key = form.dataset.filter;
       const apply = () => {
-        filters[key] = {
-          search: form.querySelector('[name="search"]') ? form.querySelector('[name="search"]').value.trim() : '',
-          role: form.querySelector('[name="role"]') ? form.querySelector('[name="role"]').value : '',
-          status: form.querySelector('[name="status"]') ? form.querySelector('[name="status"]').value : ''
-        };
+        const values = {};
+        form.querySelectorAll('input, select').forEach((field) => {
+          if (!field.name) return;
+          values[field.name] = field.tagName === 'SELECT' ? field.value : field.value.trim();
+        });
+        filters[key] = Object.assign({ search: '', role: '', status: '', plan: '', reason: '' }, values);
         render();
         const next = document.querySelector(`form[data-filter="${key}"] [name="search"]`);
         if (next) {
@@ -1476,14 +1590,15 @@
     const hash = window.location.hash.replace('#', '');
     section = SECTIONS[hash] ? hash : 'dashboard';
     render();
+    window.scrollTo(0, 0);
   }
 
   function showLogin() {
     document.getElementById('adminShell').hidden = true;
     document.getElementById('loginView').hidden = false;
     document.getElementById('loginForm').reset();
-    document.getElementById('loginForm').email.value = 'admin@demo.opticalcommunity.test';
-    document.getElementById('loginForm').password.value = 'demo-admin';
+    document.getElementById('loginError').hidden = true;
+    setNav(false);
   }
 
   function init() {
@@ -1514,10 +1629,22 @@
 
     const menuButton = document.querySelector('[data-admin-menu]');
     menuButton.addEventListener('click', () => {
-      const shell = document.getElementById('adminShell');
-      const open = shell.classList.toggle('nav-open');
-      menuButton.setAttribute('aria-expanded', String(open));
+      setNav(!document.getElementById('adminShell').classList.contains('nav-open'));
     });
+
+    const scrim = document.querySelector('[data-admin-scrim]');
+    if (scrim) scrim.addEventListener('click', () => setNav(false));
+
+    window.addEventListener('resize', () => {
+      if (window.innerWidth > 960) setNav(false);
+    });
+
+    const wideViewport = window.matchMedia('(min-width: 961px)');
+    if (wideViewport.addEventListener) {
+      wideViewport.addEventListener('change', (event) => {
+        if (event.matches) setNav(false);
+      });
+    }
 
     document.querySelectorAll('[data-admin-logout]').forEach((button) => {
       button.addEventListener('click', () => {
