@@ -1,174 +1,208 @@
 'use strict';
 
+/*
+ * PostgreSQL adapter for Optical Community.
+ *
+ * The application SQL is written in the SQLite dialect: `?` placeholders,
+ * named `@name` placeholders and TEXT timestamps. This module keeps those
+ * queries working on PostgreSQL by compiling placeholders to `$1..$n` and
+ * flattening array/object parameter styles.
+ *
+ * Schema creation is deliberately NOT performed here. Run `npm run db:migrate`
+ * with DATABASE_MIGRATION_URL before starting the app.
+ */
+
 const fs = require('fs');
-const { Pool } = require('pg');
+const { Pool, types } = require('pg');
 
 const databaseUrl = process.env.DATABASE_URL || process.env.SUPABASE_DB_URL || '';
-
-// Extract the SQLite schema by running the existing schema builder against an
-// in-memory database, then convert the resulting DDL to PostgreSQL.
-const originalDbFile = process.env.DB_FILE;
-process.env.DB_FILE = ':memory:';
-const sqlite = require('./db.sqlite');
-if (originalDbFile === undefined) {
-  delete process.env.DB_FILE;
-} else {
-  process.env.DB_FILE = originalDbFile;
+if (!databaseUrl) {
+  throw new Error('DATABASE_URL (or SUPABASE_DB_URL) is required when the PostgreSQL driver is selected.');
 }
 
-function convertSchema(sql) {
-  return String(sql || '')
-    .replace(/INTEGER PRIMARY KEY AUTOINCREMENT/gi, 'SERIAL PRIMARY KEY')
-    .replace(/\bAUTOINCREMENT\b/gi, '');
-}
+// int8 (COUNT/SUM) and numeric values are strings by default in pg. The app
+// treats counters and small money amounts as numbers. BIGSERIAL is not used,
+// so this does not turn IDs into imprecise values.
+types.setTypeParser(20, (value) => Number(value));
+types.setTypeParser(1700, (value) => Number(value));
 
-const tableRows = sqlite
-  .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND sql IS NOT NULL")
-  .all();
-const indexRows = sqlite
-  .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL")
-  .all();
-
-const schemaSql = [
-  ...tableRows.map((row) => convertSchema(row.sql)),
-  ...indexRows.map((row) => convertSchema(row.sql))
-]
-  .filter(Boolean)
-  .join(';\n') + ';';
-
-function postgresSslConfig() {
-  const caValue = process.env.DATABASE_SSL_CA || process.env.SUPABASE_CA_CERT || '';
-  const caFile = process.env.DATABASE_SSL_CA_FILE || process.env.SUPABASE_CA_CERT_FILE || '';
-  let ca = caValue.trim();
-  if (!ca && caFile) {
+function readCa() {
+  const inline = process.env.DATABASE_SSL_CA || process.env.SUPABASE_CA_CERT || '';
+  const file = process.env.DATABASE_SSL_CA_FILE || process.env.SUPABASE_CA_CERT_FILE || '';
+  let ca = String(inline || '').replace(/\\n/g, '\n').trim();
+  if (!ca && file) {
     try {
-      ca = fs.readFileSync(caFile, 'utf8');
+      ca = fs.readFileSync(file, 'utf8');
     } catch {
       ca = '';
     }
   }
-  // Certificate verification is required for non-local databases. Callers may
-  // supply the Supabase/Postgres CA through DATABASE_SSL_CA or ..._FILE.
-  return ca ? { rejectUnauthorized: true, ca } : { rejectUnauthorized: true };
+  return ca;
 }
 
-let pool = null;
-
-function convertPlaceholders(sql) {
-  let result = '';
-  let paramIndex = 0;
-  let inSingle = false;
-  for (let i = 0; i < sql.length; i += 1) {
-    const ch = sql[i];
-    if (ch === "'") {
-      inSingle = !inSingle;
-      result += ch;
-    } else if (!inSingle && ch === '?') {
-      paramIndex += 1;
-      result += `$${paramIndex}`;
-    } else {
-      result += ch;
-    }
-  }
-  return result;
+function sslFor(url) {
+  if (/localhost|127\.0\.0\.1|\[::1\]/i.test(url)) return false;
+  const mode = String(process.env.DATABASE_SSL_MODE || 'require').toLowerCase();
+  if (mode === 'disable' || mode === 'off') return false;
+  const ca = readCa();
+  const rejectUnauthorized =
+    process.env.DATABASE_SSL_REJECT_UNAUTHORIZED === 'false' ? false : true;
+  return ca ? { ca, rejectUnauthorized } : { rejectUnauthorized };
 }
 
-function wrapStatement(sql) {
+function poolConfig() {
+  const max = Math.min(20, Math.max(1, Number.parseInt(process.env.DB_POOL_MAX, 10) || 5));
   return {
-    get: (...params) => adapter.get(sql, ...params),
-    all: (...params) => adapter.all(sql, ...params),
-    run: (...params) => adapter.run(sql, ...params)
+    connectionString: databaseUrl,
+    ssl: sslFor(databaseUrl),
+    max,
+    idleTimeoutMillis: Math.max(1000, Number.parseInt(process.env.DB_IDLE_TIMEOUT_MS, 10) || 30000),
+    connectionTimeoutMillis:
+      Math.max(1000, Number.parseInt(process.env.DB_CONNECT_TIMEOUT_MS, 10) || 10000),
+    keepAlive: true,
+    allowExitOnIdle: false,
+    application_name: 'optical-community'
   };
 }
 
-const adapter = {
-  async init() {
-    const migrationUrl = process.env.DATABASE_MIGRATION_URL || process.env.DATABASE_ADMIN_URL || databaseUrl;
-    const sslFor = (url) => (url.includes('localhost') || url.includes('127.0.0.1')) ? false : postgresSslConfig();
+const { compiled, buildValues } = require('./db.postgres.sql');
 
-    pool = new Pool({
-      connectionString: databaseUrl,
-      ssl: sslFor(databaseUrl)
+function createExecutor(queryFn) {
+  const executor = {
+    prepare(sql) {
+      return {
+        get: (...params) => executor.get(sql, ...params),
+        all: (...params) => executor.all(sql, ...params),
+        run: (...params) => executor.run(sql, ...params)
+      };
+    },
+
+    async get(sql, ...params) {
+      const { text, slots } = compiled(sql);
+      const result = await queryFn(text, buildValues(slots, params));
+      return result.rows[0];
+    },
+
+    async all(sql, ...params) {
+      const { text, slots } = compiled(sql);
+      const result = await queryFn(text, buildValues(slots, params));
+      return result.rows;
+    },
+
+    async run(sql, ...params) {
+      const { text, slots } = compiled(sql);
+      let statement = text.trimEnd();
+      if (statement.endsWith(';')) statement = statement.slice(0, -1).trimEnd();
+      if (/^\s*INSERT\b/i.test(statement) && !/\bRETURNING\b/i.test(statement)) {
+        statement += ' RETURNING id';
+      }
+      const result = await queryFn(statement, buildValues(slots, params));
+      return {
+        lastInsertRowid: result.rows && result.rows[0] ? result.rows[0].id : null,
+        changes: result.rowCount || 0
+      };
+    },
+
+    async exec(sql) {
+      await queryFn(sql, []);
+    }
+  };
+  return executor;
+}
+
+let pool = null;
+const poolExecutor = createExecutor(async (text, values) => pool.query(text, values));
+
+const adapter = {
+  dialect: 'postgres',
+  databaseFile: null,
+
+  async init() {
+    if (pool) return;
+    pool = new Pool(poolConfig());
+    pool.on('error', (error) => {
+      console.error('PostgreSQL pool error:', error && error.message ? error.message : error);
     });
 
-    const migrationPool = migrationUrl === databaseUrl
-      ? pool
-      : new Pool({ connectionString: migrationUrl, ssl: sslFor(migrationUrl) });
+    try {
+      await pool.query('SELECT 1');
+    } catch (error) {
+      await adapter.close();
+      throw new Error(
+        `Could not connect to PostgreSQL. Check DATABASE_URL and SSL settings. ${error.message || ''}`.trim()
+      );
+    }
 
-    await migrationPool.query(schemaSql);
-
+    // Seed/promote the first administrator only when explicitly configured.
     const adminEmail = String(process.env.ADMIN_EMAIL || '').trim().toLowerCase();
     const adminPassword = String(process.env.ADMIN_PASSWORD || '');
     if (adminEmail && adminPassword) {
-      const existingResult = await migrationPool.query(
-        convertPlaceholders('SELECT id, is_admin FROM users WHERE email = ?'),
-        [adminEmail]
-      );
-      const existing = existingResult.rows[0];
+      let existing;
+      try {
+        existing = await adapter.prepare('SELECT id, is_admin FROM users WHERE email = ?').get(adminEmail);
+      } catch (error) {
+        await adapter.close();
+        throw new Error(
+          `The PostgreSQL schema is not ready. Run "npm run db:migrate" before starting the app. ${error.message || ''}`.trim()
+        );
+      }
       if (existing) {
         if (!existing.is_admin) {
-          await migrationPool.query(
-            convertPlaceholders('UPDATE users SET is_admin = 1 WHERE id = ?'),
-            [existing.id]
-          );
+          await adapter.prepare('UPDATE users SET is_admin = 1 WHERE id = ?').run(existing.id);
         }
       } else {
         const bcrypt = require('bcryptjs');
-        const bcryptRounds = Math.min(14, Math.max(10, Number.parseInt(process.env.BCRYPT_ROUNDS, 10) || 12));
-        const hash = bcrypt.hashSync(adminPassword, bcryptRounds);
-        await migrationPool.query(
-          convertPlaceholders(
-            `INSERT INTO users (name, email, role, password_hash, is_admin)
-             VALUES (?, ?, 'company', ?, 1)`
-          ),
-          ['Platform Administrator', adminEmail, hash]
+        const rounds = Math.min(
+          14,
+          Math.max(10, Number.parseInt(process.env.BCRYPT_ROUNDS, 10) || 12)
         );
+        const hash = await bcrypt.hash(adminPassword, rounds);
+        await adapter
+          .prepare(
+            `INSERT INTO users (name, email, role, password_hash, is_admin)
+             VALUES ('Platform Administrator', ?, 'company', ?, 1)`
+          )
+          .run(adminEmail, hash);
       }
     }
+  },
 
-    if (migrationPool !== pool) {
-      await migrationPool.end();
+  prepare: (sql) => poolExecutor.prepare(sql),
+  get: (sql, ...params) => poolExecutor.get(sql, ...params),
+  all: (sql, ...params) => poolExecutor.all(sql, ...params),
+  run: (sql, ...params) => poolExecutor.run(sql, ...params),
+  exec: (sql) => poolExecutor.exec(sql),
+
+  async transaction(fn) {
+    const client = await pool.connect();
+    const executor = createExecutor((text, values) => client.query(text, values));
+    try {
+      await client.query('BEGIN');
+      const result = await fn(executor);
+      await client.query('COMMIT');
+      return result;
+    } catch (error) {
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        /* ignore rollback failure */
+      }
+      throw error;
+    } finally {
+      client.release();
     }
   },
 
-  prepare(sql) {
-    return wrapStatement(sql);
+  isUniqueViolation(error) {
+    return Boolean(error && (error.code === '23505' || error.code === '23P01'));
   },
 
-  async get(sql, ...params) {
-    const result = await pool.query(convertPlaceholders(sql), params);
-    return result.rows[0];
-  },
-
-  async all(sql, ...params) {
-    const result = await pool.query(convertPlaceholders(sql), params);
-    return result.rows;
-  },
-
-  async run(sql, ...params) {
-    let text = convertPlaceholders(sql);
-    const isInsert = /^\s*INSERT\b/i.test(text);
-    if (isInsert && !/\bRETURNING\b/i.test(text)) {
-      text += ' RETURNING id';
-    }
-    const result = await pool.query(text, params);
-    const lastInsertRowid =
-      result.rows && result.rows[0] ? result.rows[0].id : null;
-    return {
-      lastInsertRowid,
-      changes: result.rowCount || 0
-    };
-  },
-
-  async exec(sql) {
-    await pool.query(sql);
-  },
-
-  transaction(fn) {
-    return async () => fn();
-  },
-
-  databaseFile: null
+  async close() {
+    if (!pool) return;
+    const current = pool;
+    pool = null;
+    await current.end();
+  }
 };
 
 module.exports = adapter;

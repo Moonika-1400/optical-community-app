@@ -10,6 +10,8 @@ const helmet = require('helmet');
 const cookieParser = require('cookie-parser');
 const bcrypt = require('bcryptjs');
 const db = require('./db');
+const storage = require('./storage');
+const REGISTRATION = require('./config/registration-options');
 
 const app = express();
 
@@ -173,6 +175,64 @@ app.use(
 app.use(cookieParser());
 app.use(express.json({ limit: '12mb' }));
 
+// ---------------------------------------------------------------------------
+// Expo mobile client access
+//
+// Native apps send no Origin header and authenticate with a bearer token that
+// the login API returns. A browser build of the app (Expo web / preview) does
+// send an Origin, so it needs a small, explicit allow-list from
+// APP_MOBILE_ORIGINS. There is no wildcard and no fallback to "any origin".
+// ---------------------------------------------------------------------------
+function parseOriginList(value) {
+  const origins = new Set();
+  for (const entry of String(value || '').split(',')) {
+    const raw = entry.trim();
+    if (!raw) continue;
+    try {
+      origins.add(new URL(raw).origin);
+    } catch {
+      /* ignore malformed configuration entries */
+    }
+  }
+  return origins;
+}
+
+const MOBILE_ORIGINS = parseOriginList(process.env.APP_MOBILE_ORIGINS);
+
+// Read a bearer token from the Authorization header. The token format is the
+// same opaque base64url value stored in the session cookie, so both methods
+// resolve to one sessions table.
+function bearerToken(req) {
+  const header = req.get('authorization');
+  if (!header || typeof header !== 'string') return null;
+  const match = /^Bearer\s+([A-Za-z0-9_-]{20,128})$/.exec(header.trim());
+  return match ? match[1] : null;
+}
+
+app.use((req, res, next) => {
+  const origin = req.get('origin');
+  if (!origin) return next();
+  let parsedOrigin;
+  try {
+    parsedOrigin = new URL(origin).origin;
+  } catch {
+    return next();
+  }
+  if (!MOBILE_ORIGINS.has(parsedOrigin)) return next();
+
+  res.set('Access-Control-Allow-Origin', parsedOrigin);
+  res.set('Vary', 'Origin');
+  res.set('Access-Control-Allow-Credentials', 'true');
+
+  if (req.method === 'OPTIONS') {
+    res.set('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
+    res.set('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Client-Type');
+    res.set('Access-Control-Max-Age', '600');
+    return res.status(204).end();
+  }
+  return next();
+});
+
 // Build the set of accepted browser origins for a request. This stays strict:
 // only explicitly configured origins plus the exact host this request arrived
 // on are allowed. There is no wildcard. Render terminates TLS and forwards the
@@ -246,7 +306,12 @@ app.use(async (req, res, next) => {
       }
     }
 
-    if (!allowedOrigins.has(parsedOrigin) && !isLoopbackDevelopmentOrigin) {
+    // A listed mobile origin may make bearer-token calls only. It cannot ride
+    // on the browser session cookie, so allowing it here does not widen the
+    // cookie-authenticated web surface.
+    const isMobileOrigin = MOBILE_ORIGINS.has(parsedOrigin) && Boolean(bearerToken(req));
+
+    if (!allowedOrigins.has(parsedOrigin) && !isLoopbackDevelopmentOrigin && !isMobileOrigin) {
       return res.status(403).json({ error: 'Request origin is not allowed.' });
     }
   }
@@ -409,6 +474,185 @@ async function encryptExistingSensitiveData() {
   }
 }
 
+function digitsOf(value) {
+  return String(value || '').replace(/\D/g, '');
+}
+
+// Older accounts can have a phone number without a lookup hash (for example,
+// numbers added before phone sign-in existed). Fill those in at startup so the
+// stored pair always stays consistent.
+async function backfillPhoneHashes() {
+  const rows = await db
+    .prepare('SELECT id, phone FROM users WHERE phone IS NOT NULL AND phone_hash IS NULL')
+    .all();
+  for (const row of rows) {
+    const phoneHash = phoneLookupHash(decryptValue(row.phone));
+    if (!phoneHash) continue;
+    const taken = await db
+      .prepare('SELECT id FROM users WHERE phone_hash = ? AND id != ?')
+      .get(phoneHash, row.id);
+    if (taken) continue;
+    await db.prepare('UPDATE users SET phone_hash = ? WHERE id = ?').run(phoneHash, row.id);
+  }
+}
+
+// One-way lookup value for mobile-number sign-in. The phone number itself stays
+// encrypted; this HMAC only lets the server confirm an exact match.
+function phoneLookupHash(phone) {
+  const digits = digitsOf(phone);
+  if (!digits) return null;
+  const secret = encryptionKey || crypto.createHash('sha256').update(String(process.env.APP_ENCRYPTION_KEY || 'eyeconnect-phone-lookup')).digest();
+  return crypto.createHmac('sha256', secret).update(digits).digest('hex');
+}
+
+// A member may type the same mobile number with a country code, a leading zero
+// or neither. Every common form is checked, so the number always finds the
+// account that was created with a different form of the same number.
+function phoneLookupHashes(phone) {
+  const digits = digitsOf(phone);
+  if (!digits) return [];
+  const local = digits.replace(/^0+/, '');
+  const forms = new Set([digits, local]);
+  if (local.length === 10) forms.add(`91${local}`);
+  if (local.length === 12 && local.startsWith('91')) forms.add(local.slice(2));
+  return [...forms].filter(Boolean).map((form) => phoneLookupHash(form));
+}
+
+async function findUserByPhone(phone) {
+  const hashes = phoneLookupHashes(phone);
+  if (!hashes.length) return null;
+  return db
+    .prepare(`SELECT * FROM users WHERE phone_hash IN (${hashes.map(() => '?').join(', ')}) ORDER BY id ASC LIMIT 1`)
+    .get(...hashes);
+}
+
+async function findOtherUserByPhone(phone, userId) {
+  const hashes = phoneLookupHashes(phone);
+  if (!hashes.length) return null;
+  return db
+    .prepare(
+      `SELECT id FROM users WHERE phone_hash IN (${hashes.map(() => '?').join(', ')}) AND id != ? LIMIT 1`
+    )
+    .get(...hashes, userId);
+}
+
+// Validate the EyeConnect professional profile steps. Only values that are
+// present are checked, so the same rules serve registration and later profile
+// edits. Returns database-ready values (with sensitive free text encrypted).
+function validateProfessionalProfile(body) {
+  const errors = {};
+  const values = {};
+  const text = (value, max) => (typeof value === 'string' ? safeText(value, max) : '');
+
+  const professionId = text(body.profession, 40);
+  const profession = REGISTRATION.PROFESSION_BY_ID.get(professionId);
+  if (professionId && !profession) {
+    errors.profession = 'Choose your profession from the list.';
+  } else if (professionId) {
+    values.eyeconnect_profession = professionId;
+  }
+
+  const professionOther = text(body.professionOther, 120);
+  if (profession && profession.manual && !professionOther) {
+    errors.professionOther = 'Please specify your profession.';
+  }
+  if (professionOther) values.eyeconnect_profession_other = encryptValue(professionOther);
+
+  if (profession) {
+    const raw = Array.isArray(body.qualifications)
+      ? body.qualifications
+      : typeof body.qualifications === 'string'
+        ? [body.qualifications]
+        : [];
+    const allowed = new Set(profession.qualifications);
+    const selected = [...new Set(raw.map((value) => text(value, 120)).filter(Boolean))];
+    const invalid = selected.find((value) => !allowed.has(value));
+    if (invalid) {
+      errors.qualifications = 'Choose from the qualifications listed for your profession.';
+    } else if (profession.qualifications.length > 0 && selected.length === 0) {
+      errors.qualifications = 'Choose your qualification or subcategory.';
+    } else if (selected.length > 1 && !profession.multi) {
+      errors.qualifications = 'Choose only one option for this profession.';
+    }
+    values.eyeconnect_qualifications = JSON.stringify(selected);
+
+    const qualificationOther = text(body.qualificationOther, 120);
+    if (selected.includes('Other') && !qualificationOther) {
+      errors.qualificationOther = 'Please specify your qualification.';
+    }
+    values.eyeconnect_qualification_other = qualificationOther ? encryptValue(qualificationOther) : null;
+  }
+
+  const workplaceId = text(body.workplaceType, 40);
+  if (profession && !workplaceId) {
+    errors.workplaceType = 'Choose where you currently work.';
+  } else if (workplaceId && !REGISTRATION.WORKPLACE_BY_ID.has(workplaceId)) {
+    errors.workplaceType = 'Choose a valid workplace type.';
+  } else if (workplaceId) {
+    values.eyeconnect_workplace_type = workplaceId;
+  }
+
+  const workplaceOther = text(body.workplaceOther, 120);
+  if (workplaceId === 'other' && !workplaceOther) {
+    errors.workplaceOther = 'Please specify your workplace type.';
+  }
+  if (workplaceOther) values.eyeconnect_workplace_other = encryptValue(workplaceOther);
+
+  const organizationName = text(body.organizationName, 140);
+  if (workplaceId && !['not_working', 'student', 'self_employed', 'other'].includes(workplaceId) && !organizationName) {
+    errors.organizationName = 'Enter the organization, hospital or shop name.';
+  }
+  values.eyeconnect_work_name = organizationName ? encryptValue(organizationName) : null;
+
+  const workState = text(body.workState, 80);
+  const workDistrict = text(body.workDistrict, 80);
+  const workCity = text(body.workCity, 80);
+  if (workplaceId && workplaceId !== 'not_working') {
+    if (!workState) errors.workState = 'Enter the state.';
+    if (!workCity) errors.workCity = 'Enter the city or town.';
+  }
+  values.eyeconnect_work_state = workState || null;
+  values.eyeconnect_work_district = workDistrict || null;
+  values.eyeconnect_work_city = workCity || null;
+
+  const studyCollege = text(body.studyCollege, 140);
+  const studyState = text(body.studyState, 80);
+  const studyDistrict = text(body.studyDistrict, 80);
+  const studyCity = text(body.studyCity, 80);
+  if (workplaceId === 'student') {
+    if (!studyCollege) errors.studyCollege = 'Enter your college or institution name.';
+    if (!studyState) errors.studyState = 'Enter the state.';
+    if (!studyCity) errors.studyCity = 'Enter the city or town.';
+  }
+  values.eyeconnect_study_college = studyCollege ? encryptValue(studyCollege) : null;
+  values.eyeconnect_study_state = studyState || null;
+  values.eyeconnect_study_district = studyDistrict || null;
+  values.eyeconnect_study_city = studyCity || null;
+
+  const state = text(body.state, 80);
+  const district = text(body.district, 80);
+  const city = text(body.city, 80);
+  values.eyeconnect_state = state || null;
+  values.eyeconnect_district = district || null;
+  values.eyeconnect_city = city || null;
+
+  const experience = text(body.experienceLevel, 40);
+  if (experience.length > 40) {
+    errors.experienceLevel = 'Choose a valid experience range.';
+  }
+  values.eyeconnect_experience = experience || null;
+
+  const about = text(body.about, 1000);
+  values.eyeconnect_about = about ? encryptValue(about) : null;
+
+  const complete =
+    Boolean(values.eyeconnect_profession && values.eyeconnect_workplace_type) &&
+    !Object.keys(errors).length;
+  values.profile_completed = complete ? 1 : 0;
+
+  return { errors, values };
+}
+
 function hashSessionToken(token) {
   return crypto.createHash('sha256').update(token).digest('hex');
 }
@@ -421,7 +665,9 @@ function publicUser(row) {
   return {
     id: row.id,
     name: row.name,
-    email: row.email,
+    // Mobile-only sign-ups get an internal placeholder address. It is never
+    // shown to the member or to anyone else.
+    email: String(row.email || '').endsWith('@mobile.eyeconnect.local') ? '' : row.email,
     phone: decryptValue(row.phone) || '',
     role: row.role,
     roleLabel: roleLabel(row.role),
@@ -439,8 +685,50 @@ function publicUser(row) {
     isAdmin: Boolean(row.is_admin),
     isBlocked: Boolean(row.is_blocked),
     isOrganization: ORG_ROLES.has(row.role),
+    professional: professionalProfile(row),
+    profileCompleted: Boolean(row.profile_completed),
     createdAt: row.created_at,
     updatedAt: row.updated_at || null
+  };
+}
+
+function parseQualifications(value) {
+  if (!value) return [];
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed.filter((item) => typeof item === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+// Professional data added by the EyeConnect registration flow. Free-text
+// answers (organization, college, about) are stored encrypted.
+function professionalProfile(row) {
+  if (!row) return null;
+  const profession = row.eyeconnect_profession || '';
+  return {
+    profession,
+    professionLabel: REGISTRATION.professionLabel(profession),
+    professionOther: decryptValue(row.eyeconnect_profession_other) || '',
+    qualifications: parseQualifications(row.eyeconnect_qualifications),
+    qualificationOther: decryptValue(row.eyeconnect_qualification_other) || '',
+    workplaceType: row.eyeconnect_workplace_type || '',
+    workplaceLabel: REGISTRATION.workplaceLabel(row.eyeconnect_workplace_type),
+    workplaceOther: decryptValue(row.eyeconnect_workplace_other) || '',
+    organizationName: decryptValue(row.eyeconnect_work_name) || '',
+    workState: row.eyeconnect_work_state || '',
+    workDistrict: row.eyeconnect_work_district || '',
+    workCity: row.eyeconnect_work_city || '',
+    studyCollege: decryptValue(row.eyeconnect_study_college) || '',
+    studyState: row.eyeconnect_study_state || '',
+    studyDistrict: row.eyeconnect_study_district || '',
+    studyCity: row.eyeconnect_study_city || '',
+    state: row.eyeconnect_state || '',
+    district: row.eyeconnect_district || '',
+    city: row.eyeconnect_city || '',
+    experienceLevel: row.eyeconnect_experience || '',
+    about: decryptValue(row.eyeconnect_about) || ''
   };
 }
 
@@ -496,7 +784,7 @@ function positiveInt(value, fallback, max = 100) {
   return Math.min(parsed, max);
 }
 
-function saveImageDataUrl(value, folder) {
+async function saveImageDataUrl(value, folder) {
   if (typeof value !== 'string' || !value.startsWith('data:image/')) {
     const error = new Error('Choose a valid JPEG, PNG or WebP image.');
     error.status = 400;
@@ -537,11 +825,10 @@ function saveImageDataUrl(value, folder) {
   }
 
   const safeFolder = folder === 'avatars' ? 'avatars' : 'posts';
-  const directory = path.join(UPLOAD_DIR, safeFolder);
-  fs.mkdirSync(directory, { recursive: true });
   const filename = `${Date.now()}-${crypto.randomBytes(8).toString('hex')}.${signature.ext}`;
-  fs.writeFileSync(path.join(directory, filename), buffer);
-  return `/uploads/${safeFolder}/${filename}`;
+  const key = `${safeFolder}/${filename}`;
+  await storage.put(key, buffer, match[1].toLowerCase());
+  return `/uploads/${key}`;
 }
 
 // Chat and lesson attachments: images, documents and short videos. Each kind
@@ -568,7 +855,7 @@ const ATTACHMENT_KINDS = {
   }
 };
 
-function saveAttachmentDataUrl(value, { name = '' } = {}) {
+async function saveAttachmentDataUrl(value, { name = '' } = {}) {
   const invalid = (message, status = 400) => {
     const error = new Error(message);
     error.status = status;
@@ -612,12 +899,11 @@ function saveAttachmentDataUrl(value, { name = '' } = {}) {
     throw invalid('The file content does not match its type.');
   }
 
-  const directory = path.join(UPLOAD_DIR, 'chat');
-  fs.mkdirSync(directory, { recursive: true });
   const filename = `${Date.now()}-${crypto.randomBytes(8).toString('hex')}.${spec.extensions[mime]}`;
-  fs.writeFileSync(path.join(directory, filename), buffer);
+  const key = `chat/${filename}`;
+  await storage.put(key, buffer, mime);
   return {
-    path: `/uploads/chat/${filename}`,
+    path: `/uploads/${key}`,
     type: kind,
     name: safeText(name, 160) || `attachment.${spec.extensions[mime]}`
   };
@@ -625,9 +911,8 @@ function saveAttachmentDataUrl(value, { name = '' } = {}) {
 
 function removeUpload(relativePath) {
   if (typeof relativePath !== 'string' || !relativePath.startsWith('/uploads/')) return;
-  const absolute = path.resolve(PUBLIC_DIR, `.${relativePath}`);
-  if (!absolute.startsWith(`${UPLOAD_DIR}${path.sep}`)) return;
-  fs.promises.unlink(absolute).catch(() => {});
+  const key = relativePath.slice('/uploads/'.length);
+  storage.remove(key).catch(() => {});
 }
 
 async function createNotification(userId, { actorId = null, type, title, body = '', link = '' }) {
@@ -674,10 +959,10 @@ async function activeJobCount(userId) {
     .prepare(
       `SELECT COUNT(*) AS count FROM jobs
        WHERE user_id = ?
-         AND status = 'active'
-         AND (deadline IS NULL OR deadline = '' OR deadline >= date('now'))`
+         AND status IN ('active','pending')
+         AND (deadline IS NULL OR deadline = '' OR deadline >= ?)`
     )
-    .get(userId)).count;
+    .get(userId, todayIso())).count;
 }
 
 async function jobPostingAccess(user) {
@@ -697,12 +982,16 @@ async function jobPostingAccess(user) {
     return { allowed: false, reason: status, status, activeCount, limit };
   }
 
-  // Eligible companies, trainers and recruiters can publish straight away;
-  // administrator approval adds the verified badge and an optional post limit.
+  // Only organizations explicitly approved by an administrator may publish
+  // jobs. Eligibility (role) alone is not enough.
+  if (status !== 'approved') {
+    return { allowed: false, reason: 'approval', status, activeCount, limit };
+  }
+
   if (limit !== null && activeCount >= limit) {
     return { allowed: false, reason: 'limit', status, activeCount, limit };
   }
-  return { allowed: true, status, activeCount, limit, verified: status === 'approved' };
+  return { allowed: true, status, activeCount, limit, verified: true };
 }
 
 async function permissionPayload(userId) {
@@ -720,6 +1009,12 @@ async function permissionPayload(userId) {
 
 function todayIso() {
   return new Date().toISOString().slice(0, 10);
+}
+
+// SQLite timestamps are stored as TEXT. Generate the same lexical format in
+// JavaScript so date comparisons behave identically on SQLite and PostgreSQL.
+function sqliteDateTime(offsetMs = 0) {
+  return new Date(Date.now() + offsetMs).toISOString().slice(0, 19).replace('T', ' ');
 }
 
 function effectiveJobStatus(job) {
@@ -894,8 +1189,19 @@ function clearSessionCookie(res) {
   });
 }
 
-async function getSession(req) {
-  const token = req.cookies?.[SESSION_COOKIE];
+// The web browser sends the session token in an HttpOnly cookie. The Expo app
+// sends the same token as "Authorization: Bearer ...". Both resolve through
+// this one lookup, so expiry, blocking and logout behave the same for each.
+function sessionTokensForRequest(req) {
+  const tokens = [];
+  const cookieToken = req.cookies?.[SESSION_COOKIE];
+  if (cookieToken && typeof cookieToken === 'string') tokens.push(cookieToken);
+  const headerToken = bearerToken(req);
+  if (headerToken && headerToken !== cookieToken) tokens.push(headerToken);
+  return tokens;
+}
+
+async function findSessionByToken(token) {
   if (!token || typeof token !== 'string' || token.length > 128) return null;
 
   const row = await db
@@ -904,10 +1210,7 @@ async function getSession(req) {
          s.id AS session_id,
          s.expires_at,
          s.last_seen_at,
-         u.id, u.name, u.email, u.phone, u.role, u.created_at,
-         u.bio, u.headline, u.skills, u.experience, u.location, u.education,
-         u.website, u.organization_name, u.company_size, u.founded,
-         u.profile_picture, u.is_admin, u.is_blocked, u.blocked_reason, u.updated_at
+         u.*
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.token_hash = ?`
@@ -932,6 +1235,14 @@ async function getSession(req) {
     id: row.session_id,
     user: publicUser(row)
   };
+}
+
+async function getSession(req) {
+  for (const token of sessionTokensForRequest(req)) {
+    const session = await findSessionByToken(token);
+    if (session) return session;
+  }
+  return null;
 }
 
 async function requireAuth(req, res, next) {
@@ -989,19 +1300,27 @@ function validateRegistration(body) {
   const name = typeof body.name === 'string' ? body.name.trim() : '';
   const email = normalizeEmail(body.email);
   const phone = typeof body.phone === 'string' ? body.phone.trim() : '';
-  const role = typeof body.role === 'string' ? body.role : '';
+  let role = typeof body.role === 'string' ? body.role : '';
   const password = typeof body.password === 'string' ? body.password : '';
   const confirmPassword = typeof body.confirmPassword === 'string' ? body.confirmPassword : '';
   const errors = {};
+  const professional = validateProfessionalProfile(body || {});
 
   if (name.length < 2 || name.length > 100 || /[\u0000-\u001F\u007F]/.test(name)) {
     errors.name = 'Enter your full name (2 to 100 characters).';
   }
-  if (email.length > 254 || !EMAIL_RE.test(email)) {
+  if (!email && !phone) {
+    errors.email = 'Enter an email address or a mobile number.';
+  }
+  if (email && (email.length > 254 || !EMAIL_RE.test(email))) {
     errors.email = 'Enter a valid email address.';
   }
   if (phone && (!/^[+()\d\s.-]{7,20}$/.test(phone) || phone.replace(/\D/g, '').length < 6)) {
-    errors.phone = 'Enter a valid phone number or leave this blank.';
+    errors.phone = 'Enter a valid mobile number or leave this blank.';
+  }
+  if (!REGISTERABLE_ROLES.has(role) && professional.values.eyeconnect_profession) {
+    const selected = REGISTRATION.PROFESSION_BY_ID.get(professional.values.eyeconnect_profession);
+    if (selected) role = selected.role;
   }
   if (!REGISTERABLE_ROLES.has(role)) {
     errors.role = 'Choose your role.';
@@ -1015,9 +1334,21 @@ function validateRegistration(body) {
     errors.confirmPassword = 'Passwords do not match.';
   }
 
+  Object.assign(errors, professional.errors);
+
   return {
     errors,
-    data: { name, email, phone: phone || null, role, password }
+    professional,
+    data: {
+      name,
+      // Email is the unique account key. Mobile-only sign-ups get an internal
+      // placeholder that is shown nowhere and is not used for sign-in.
+      email: email || `${phone.replace(/\D/g, '')}@mobile.eyeconnect.local`,
+      phone: phone || null,
+      phoneHash: phone ? phoneLookupHash(phone) : null,
+      role,
+      password
+    }
   };
 }
 
@@ -1025,9 +1356,19 @@ function validateRegistration(body) {
 // Authentication API
 // ---------------------------------------------------------------------------
 
+// The Expo app identifies itself with this header (or { client: 'mobile' }) so
+// the reply can include its bearer token. Browsers never send it, so the web
+// replies keep their existing shape.
+function mobileClientRequested(req) {
+  return (
+    String(req.get('x-client-type') || '').toLowerCase() === 'mobile' ||
+    req.body?.client === 'mobile'
+  );
+}
+
 app.post('/api/register', registerLimiter, async (req, res, next) => {
   try {
-    const { errors, data } = validateRegistration(req.body || {});
+    const { errors, data, professional } = validateRegistration(req.body || {});
     if (Object.keys(errors).length > 0) {
       return res.status(400).json({
         error: 'Please correct the highlighted fields.',
@@ -1036,7 +1377,8 @@ app.post('/api/register', registerLimiter, async (req, res, next) => {
     }
 
     const existing = await db.prepare('SELECT id FROM users WHERE email = ?').get(data.email);
-    if (existing) {
+    const phoneTaken = data.phoneHash ? await findUserByPhone(data.phone) : null;
+    if (existing || phoneTaken) {
       return res.status(409).json({
         error: 'Unable to create an account with these details. If an account already exists, please log in instead.'
       });
@@ -1044,15 +1386,46 @@ app.post('/api/register', registerLimiter, async (req, res, next) => {
 
     const passwordHash = await bcrypt.hash(data.password, BCRYPT_ROUNDS);
 
+    const profileValues = { ...professional.values };
+    if (typeof req.body?.profilePicture === 'string' && req.body.profilePicture.startsWith('data:')) {
+      try {
+        profileValues.profile_picture = await saveImageDataUrl(req.body.profilePicture, 'avatars');
+      } catch (error) {
+        return res.status(error.status || 400).json({ error: error.message });
+      }
+    }
+
+    const columns = [
+      'name',
+      'email',
+      'phone',
+      'phone_hash',
+      'role',
+      'password_hash',
+      ...Object.keys(profileValues)
+    ];
+    const params = [
+      data.name,
+      data.email,
+      encryptValue(data.phone),
+      data.phoneHash,
+      data.role,
+      passwordHash,
+      ...Object.values(profileValues)
+    ];
+
     let result;
     try {
       result = await db
         .prepare(
-          'INSERT INTO users (name, email, phone, role, password_hash) VALUES (?, ?, ?, ?, ?)'
+          `INSERT INTO users (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`
         )
-        .run(data.name, data.email, encryptValue(data.phone), data.role, passwordHash);
+        .run(...params);
     } catch (error) {
-      if (String(error.code || '').startsWith('SQLITE_CONSTRAINT')) {
+      if (
+        String(error.code || '').startsWith('SQLITE_CONSTRAINT') ||
+        db.isUniqueViolation?.(error)
+      ) {
         return res.status(409).json({
           error: 'Unable to create an account with these details. If an account already exists, please log in instead.'
         });
@@ -1060,15 +1433,29 @@ app.post('/api/register', registerLimiter, async (req, res, next) => {
       throw error;
     }
 
-    return res.status(201).json({
+    // Start the session at once, so the member goes from the last step of the
+    // wizard straight to their user panel. The password check is not needed
+    // here: this request created the account.
+    const session = await createSession(result.lastInsertRowid, false);
+    setSessionCookie(res, session);
+    res.set('Cache-Control', 'no-store');
+
+    const payload = {
       ok: true,
-      message: 'Your account was created. Please log in.',
+      message: 'Your account is ready.',
+      redirect: '/dashboard',
       user: {
         id: result.lastInsertRowid,
         name: data.name,
-        role: data.role
+        role: data.role,
+        profileCompleted: Boolean(profileValues.profile_completed)
       }
-    });
+    };
+    if (mobileClientRequested(req)) {
+      payload.token = session.token;
+      payload.expiresAt = session.expiresAt;
+    }
+    return res.status(201).json(payload);
   } catch (error) {
     return next(error);
   }
@@ -1076,23 +1463,27 @@ app.post('/api/register', registerLimiter, async (req, res, next) => {
 
 app.post('/api/login', loginLimiter, async (req, res, next) => {
   try {
-    const email = normalizeEmail(req.body?.email);
+    const identifierRaw =
+      typeof req.body?.identifier === 'string'
+        ? req.body.identifier
+        : typeof req.body?.email === 'string'
+          ? req.body.email
+          : typeof req.body?.phone === 'string'
+            ? req.body.phone
+            : '';
+    const identifier = identifierRaw.trim();
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     const remember = req.body?.remember === true;
 
-    if (!email || !password) {
-      return res.status(400).json({ error: 'Enter your email address and password.' });
+    if (!identifier || !password) {
+      return res.status(400).json({ error: 'Enter your email or mobile number and password.' });
     }
 
-    const user = await db
-      .prepare(
-        `SELECT id, name, email, phone, role, password_hash, created_at,
-                bio, headline, skills, experience, location, education, website,
-                organization_name, company_size, founded, profile_picture,
-                is_admin, is_blocked, blocked_reason, updated_at
-         FROM users WHERE email = ?`
-      )
-      .get(email);
+    // Sign in with an email address or a mobile number. The phone number is
+    // stored encrypted, so it is matched through its one-way lookup hash.
+    const user = identifier.includes('@')
+      ? await db.prepare('SELECT * FROM users WHERE email = ?').get(normalizeEmail(identifier))
+      : await findUserByPhone(identifier);
 
     // Always perform a secure comparison to avoid leaking account existence.
     const passwordMatches = await bcrypt.compare(
@@ -1101,7 +1492,7 @@ app.post('/api/login', loginLimiter, async (req, res, next) => {
     );
 
     if (!user || !passwordMatches) {
-      return res.status(401).json({ error: 'Email or password is incorrect.' });
+      return res.status(401).json({ error: 'Email, mobile number or password is incorrect.' });
     }
 
     if (user.is_blocked) {
@@ -1113,7 +1504,14 @@ app.post('/api/login', loginLimiter, async (req, res, next) => {
     const session = await createSession(user.id, remember);
     setSessionCookie(res, session);
     res.set('Cache-Control', 'no-store');
-    return res.json({ ok: true, user: publicUser(user) });
+
+    // Browsers keep using the cookie only, so the web response is unchanged.
+    const payload = { ok: true, user: publicUser(user) };
+    if (mobileClientRequested(req)) {
+      payload.token = session.token;
+      payload.expiresAt = session.expiresAt;
+    }
+    return res.json(payload);
   } catch (error) {
     return next(error);
   }
@@ -1126,8 +1524,9 @@ app.get('/api/me', requireAuth, async (req, res) => {
 
 app.post('/api/logout', async (req, res, next) => {
   try {
-    const token = req.cookies?.[SESSION_COOKIE];
-    if (token && typeof token === 'string') {
+    // Delete the session for either authentication method, so a token cannot
+    // stay valid after the app signs out.
+    for (const token of sessionTokensForRequest(req)) {
       await db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashSessionToken(token));
     }
     clearSessionCookie(res);
@@ -1162,8 +1561,20 @@ app.patch('/api/profile', requireAuth, async (req, res, next) => {
       const phone = safeText(body.phone, 20);
       if (phone && (!/^[+()\d\s.-]{7,20}$/.test(phone) || phone.replace(/\D/g, '').length < 6)) {
         errors.phone = 'Enter a valid phone number or leave this blank.';
+      } else if (!phone) {
+        updates.phone = null;
+        updates.phone_hash = null;
       } else {
-        updates.phone = phone ? encryptValue(phone) : null;
+        // The encrypted value and its one-way lookup hash must always change
+        // together, or mobile-number sign-in keeps matching the old number.
+        const phoneHash = phoneLookupHash(phone);
+        const taken = await findOtherUserByPhone(phone, req.user.id);
+        if (taken) {
+          errors.phone = 'This mobile number is already registered to another account.';
+        } else {
+          updates.phone = encryptValue(phone);
+          updates.phone_hash = phoneHash;
+        }
       }
     }
     if (body.role !== undefined) {
@@ -1189,9 +1600,17 @@ app.patch('/api/profile', requireAuth, async (req, res, next) => {
       else updates.website = website || null;
     }
 
+    // EyeConnect professional profile fields. They stay editable after
+    // registration through the same rules used at sign-up.
+    if (body.profession !== undefined || body.workplaceType !== undefined) {
+      const professional = validateProfessionalProfile(body);
+      Object.assign(errors, professional.errors);
+      Object.assign(updates, professional.values);
+    }
+
     let newPicture = null;
     if (typeof body.profilePicture === 'string' && body.profilePicture.startsWith('data:')) {
-      newPicture = saveImageDataUrl(body.profilePicture, 'avatars');
+      newPicture = await saveImageDataUrl(body.profilePicture, 'avatars');
       updates.profile_picture = newPicture;
     } else if (body.removeProfilePicture === true) {
       updates.profile_picture = null;
@@ -1223,7 +1642,7 @@ app.patch('/api/profile', requireAuth, async (req, res, next) => {
       removeUpload(req.user.profilePicture);
     }
 
-    const updated = getProfileRow(req.user.id);
+    const updated = await getProfileRow(req.user.id);
     return res.json({ ok: true, user: publicUser(updated) });
   } catch (error) {
     return next(error);
@@ -1314,7 +1733,7 @@ app.get('/api/posts', requireAuth, async (req, res) => {
     params.push(author);
   }
   if (search) {
-    sql += ' AND (p.content LIKE ? OR u.name LIKE ?)';
+    sql += ' AND (LOWER(p.content) LIKE LOWER(?) OR LOWER(u.name) LIKE LOWER(?))';
     params.push(`%${search}%`, `%${search}%`);
   }
   if (Number.isFinite(before)) {
@@ -1353,7 +1772,7 @@ app.post('/api/posts', postLimiter, requireAuth, async (req, res, next) => {
       return res.status(400).json({ error: 'Write something or add an image before posting.' });
     }
 
-    const imagePath = imageInput ? saveImageDataUrl(imageInput, 'posts') : null;
+    const imagePath = imageInput ? await saveImageDataUrl(imageInput, 'posts') : null;
     const result = await db
       .prepare('INSERT INTO posts (user_id, content, image_path) VALUES (?, ?, ?)')
       .run(req.user.id, content, imagePath);
@@ -1385,7 +1804,7 @@ app.patch('/api/posts/:id', requireAuth, async (req, res, next) => {
     }
     let imagePath = post.image_path;
     if (typeof req.body?.image === 'string' && req.body.image.startsWith('data:')) {
-      imagePath = saveImageDataUrl(req.body.image, 'posts');
+      imagePath = await saveImageDataUrl(req.body.image, 'posts');
     } else if (req.body?.removeImage === true) {
       imagePath = null;
     }
@@ -1601,8 +2020,9 @@ app.get('/api/network', requireAuth, async (req, res) => {
     params.role = role;
   }
   if (search) {
-    sql += ` AND (u.name LIKE @query OR u.bio LIKE @query OR u.skills LIKE @query
-              OR u.location LIKE @query OR u.role LIKE @query OR u.organization_name LIKE @query)`;
+    sql += ` AND (LOWER(u.name) LIKE LOWER(@query) OR LOWER(u.bio) LIKE LOWER(@query)
+              OR LOWER(u.skills) LIKE LOWER(@query) OR LOWER(u.location) LIKE LOWER(@query)
+              OR LOWER(u.role) LIKE LOWER(@query) OR LOWER(u.organization_name) LIKE LOWER(@query))`;
     params.query = `%${search}%`;
   }
   sql += ' ORDER BY u.is_admin ASC, u.created_at DESC LIMIT 200';
@@ -1769,15 +2189,17 @@ app.get('/api/jobs', requireAuth, async (req, res) => {
   const params = {};
   let sql = `${jobSelect()}
     WHERE j.status = 'active'
-      AND (j.deadline IS NULL OR j.deadline = '' OR j.deadline >= date('now'))
+      AND (j.deadline IS NULL OR j.deadline = '' OR j.deadline >= @today)
       AND u.is_blocked = 0`;
+  params.today = todayIso();
   if (Number.isFinite(author)) {
     sql += ' AND j.user_id = @author';
     params.author = author;
   }
   if (search) {
-    sql += ` AND (j.title LIKE @query OR j.company_name LIKE @query OR j.description LIKE @query
-              OR j.skills LIKE @query OR j.location LIKE @query)`;
+    sql += ` AND (LOWER(j.title) LIKE LOWER(@query) OR LOWER(j.company_name) LIKE LOWER(@query)
+              OR LOWER(j.description) LIKE LOWER(@query) OR LOWER(j.skills) LIKE LOWER(@query)
+              OR LOWER(j.location) LIKE LOWER(@query))`;
     params.query = `%${search}%`;
   }
   if (category && JOB_CATEGORIES.includes(category)) {
@@ -1789,7 +2211,7 @@ app.get('/api/jobs', requireAuth, async (req, res) => {
     params.type = type;
   }
   if (location) {
-    sql += ' AND j.location LIKE @location';
+    sql += ' AND LOWER(j.location) LIKE LOWER(@location)';
     params.location = `%${location}%`;
   }
   sql += ' ORDER BY j.created_at DESC, j.id DESC LIMIT 100';
@@ -1864,7 +2286,11 @@ app.get('/api/jobs/:id', requireAuth, async (req, res) => {
   const row = await db.prepare(`${jobSelect()} WHERE j.id = ?`).get(id);
   if (!row) return res.status(404).json({ error: 'Job not found.' });
   const isOwner = row.user_id === req.user.id;
-  if (row.status === 'removed' && !isOwner && !req.user.isAdmin) {
+  if (
+    (row.status === 'removed' || row.status === 'pending') &&
+    !isOwner &&
+    !req.user.isAdmin
+  ) {
     return res.status(404).json({ error: 'Job not found.' });
   }
   const job = publicJob(row, req.user);
@@ -1951,6 +2377,11 @@ app.post('/api/jobs', jobLimiter, requireAuth, async (req, res, next) => {
           error: 'Job publishing is limited to Optical Companies, Trainers and Recruiters.'
         });
       }
+      if (access.reason === 'approval') {
+        return res.status(403).json({
+          error: 'Your organization must be approved by an administrator before publishing jobs.'
+        });
+      }
       return res.status(403).json({
         error: 'An administrator has suspended job publishing for your account. Contact the administrator to restore it.'
       });
@@ -1967,7 +2398,7 @@ app.post('/api/jobs', jobLimiter, requireAuth, async (req, res, next) => {
           user_id, title, company_name, description, category, qualifications, skills,
           experience_required, location, employment_type, salary, deadline,
           application_link, contact_email, contact_phone, status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`
       )
       .run(
         req.user.id,
@@ -2008,9 +2439,23 @@ app.patch('/api/jobs/:id', requireAuth, async (req, res, next) => {
     }
 
     const wantsActivation = requestedStatus === 'active' && existing.status !== 'active';
+    if (
+      requestedStatus === 'active' &&
+      existing.status === 'pending' &&
+      !req.user.isAdmin
+    ) {
+      return res.status(403).json({
+        error: 'This job is awaiting administrator approval and cannot be activated by the publisher.'
+      });
+    }
     if (wantsActivation && existing.user_id === req.user.id && !req.user.isAdmin) {
       const access = await jobPostingAccess(req.user);
       const activeExcludingThis = await activeJobCount(req.user.id) - (effectiveJobStatus(existing) === 'active' ? 1 : 0);
+      if (!access.allowed && access.reason === 'approval') {
+        return res.status(403).json({
+          error: 'Your organization must be approved by an administrator before publishing jobs.'
+        });
+      }
       if (!access.allowed && access.reason !== 'limit') {
         return res.status(403).json({
           error: 'An administrator has suspended job publishing for your account. Contact the administrator to restore it.'
@@ -2552,7 +2997,7 @@ app.post('/api/chat/conversations/:id/messages', chatLimiter, requireAuth, async
   let attachment = null;
   if (req.body?.attachment?.dataUrl) {
     try {
-      attachment = saveAttachmentDataUrl(req.body.attachment.dataUrl, {
+      attachment = await saveAttachmentDataUrl(req.body.attachment.dataUrl, {
         name: req.body.attachment.name
       });
     } catch (error) {
@@ -2803,7 +3248,7 @@ app.get('/api/courses', requireAuth, async (req, res) => {
     params.isAdmin = req.user.isAdmin ? 1 : 0;
   }
   if (search) {
-    conditions.push('(c.title LIKE @query OR c.summary LIKE @query OR c.description LIKE @query)');
+    conditions.push('(LOWER(c.title) LIKE LOWER(@query) OR LOWER(c.summary) LIKE LOWER(@query) OR LOWER(c.description) LIKE LOWER(@query))');
     params.query = `%${search}%`;
   }
   if (category && COURSE_CATEGORIES.includes(category)) {
@@ -2812,10 +3257,11 @@ app.get('/api/courses', requireAuth, async (req, res) => {
   }
   sql += ` WHERE ${conditions.join(' AND ')} ORDER BY c.created_at DESC, c.id DESC LIMIT 100`;
   const rows = await db.prepare(sql).all(params);
-  const certificates = await db
-    .prepare('SELECT * FROM certificates WHERE user_id = ? ORDER BY id DESC LIMIT 20')
-    .all(req.user.id)
-    .map(certificatePayload);
+  const certificates = (
+    await db
+      .prepare('SELECT * FROM certificates WHERE user_id = ? ORDER BY id DESC LIMIT 20')
+      .all(req.user.id)
+  ).map(certificatePayload);
   return res.json({
     courses: await Promise.all(rows.map((row) => publicCourse(row, req.user))),
     categories: COURSE_CATEGORIES,
@@ -2937,7 +3383,7 @@ app.post('/api/courses/:id/lessons', requireAuth, async (req, res) => {
   let material = null;
   if (req.body?.attachment?.dataUrl) {
     try {
-      material = saveAttachmentDataUrl(req.body.attachment.dataUrl, {
+      material = await saveAttachmentDataUrl(req.body.attachment.dataUrl, {
         name: req.body.attachment.name
       });
     } catch (error) {
@@ -3098,7 +3544,8 @@ app.get('/api/live-classes', requireAuth, async (req, res) => {
     conditions.push('lc.trainer_id = @me');
     params.me = req.user.id;
   } else if (tab === 'past') {
-    conditions.push("(lc.status IN ('ended','cancelled') OR lc.scheduled_at < datetime('now', '-1 day'))");
+    conditions.push("(lc.status IN ('ended','cancelled') OR lc.scheduled_at < @cutoff)");
+    params.cutoff = sqliteDateTime(-24 * 60 * 60 * 1000);
   } else {
     conditions.push("lc.status IN ('scheduled','live')");
   }
@@ -3447,23 +3894,30 @@ app.get('/api/admin/stats', requireAdmin, async (req, res) => {
     posts: await count('SELECT COUNT(*) AS count FROM posts'),
     comments: await count('SELECT COUNT(*) AS count FROM post_comments'),
     jobs: await count('SELECT COUNT(*) AS count FROM jobs'),
-    activeJobs: count(
+    activeJobs: await count(
       `SELECT COUNT(*) AS count FROM jobs WHERE status = 'active'
-       AND (deadline IS NULL OR deadline = '' OR deadline >= date('now'))`
+       AND (deadline IS NULL OR deadline = '' OR deadline >= ?)`,
+      todayIso()
     ),
-    pendingPermissions: count(
+    companies: await count("SELECT COUNT(*) AS count FROM users WHERE role = 'company'"),
+    recruiters: await count("SELECT COUNT(*) AS count FROM users WHERE role = 'recruiter'"),
+    trainingInstitutes: await count("SELECT COUNT(*) AS count FROM users WHERE role = 'trainer'"),
+    pendingPermissions: await count(
       "SELECT COUNT(*) AS count FROM job_permissions WHERE status = 'pending'"
     ),
-    approvedPublishers: count(
+    pendingJobs: await count("SELECT COUNT(*) AS count FROM jobs WHERE status = 'pending'"),
+    approvedPublishers: await count(
       "SELECT COUNT(*) AS count FROM job_permissions WHERE status = 'approved'"
     ),
-    openReports: count("SELECT COUNT(*) AS count FROM reports WHERE status = 'open'"),
-    connections: count("SELECT COUNT(*) AS count FROM connections WHERE status = 'accepted'"),
-    newUsers7d: count(
-      "SELECT COUNT(*) AS count FROM users WHERE created_at >= datetime('now', '-7 days')"
+    openReports: await count("SELECT COUNT(*) AS count FROM reports WHERE status = 'open'"),
+    connections: await count("SELECT COUNT(*) AS count FROM connections WHERE status = 'accepted'"),
+    newUsers7d: await count(
+      'SELECT COUNT(*) AS count FROM users WHERE created_at >= ?',
+      sqliteDateTime(-7 * 24 * 60 * 60 * 1000)
     ),
-    posts7d: count(
-      "SELECT COUNT(*) AS count FROM posts WHERE created_at >= datetime('now', '-7 days')"
+    posts7d: await count(
+      'SELECT COUNT(*) AS count FROM posts WHERE created_at >= ?',
+      sqliteDateTime(-7 * 24 * 60 * 60 * 1000)
     ),
     applications: await count('SELECT COUNT(*) AS count FROM job_applications'),
     conversations: await count('SELECT COUNT(*) AS count FROM conversations'),
@@ -3473,19 +3927,21 @@ app.get('/api/admin/stats', requireAdmin, async (req, res) => {
     enrollments: await count('SELECT COUNT(*) AS count FROM enrollments'),
     certificates: await count('SELECT COUNT(*) AS count FROM certificates'),
     liveClasses: await count('SELECT COUNT(*) AS count FROM live_classes'),
-    upcomingClasses: count(
+    upcomingClasses: await count(
       "SELECT COUNT(*) AS count FROM live_classes WHERE status IN ('scheduled','live')"
     ),
-    activeSubscriptions: count(
+    activeSubscriptions: await count(
       "SELECT COUNT(*) AS count FROM subscriptions WHERE status = 'active' AND plan <> 'free'"
     ),
-    pendingPayments: count("SELECT COUNT(*) AS count FROM payments WHERE status = 'pending'"),
+    pendingPayments: await count("SELECT COUNT(*) AS count FROM payments WHERE status = 'pending'"),
     revenue: (await db.prepare("SELECT COALESCE(SUM(amount), 0) AS total FROM payments WHERE status = 'paid'").get()).total
   };
   const roles = (await db
     .prepare('SELECT role, COUNT(*) AS count FROM users GROUP BY role ORDER BY count DESC')
     .all()
   ).map((row) => ({ role: row.role, label: roleLabel(row.role), count: row.count }));
+  stats.pendingApprovals =
+    Number(stats.pendingPermissions || 0) + Number(stats.pendingJobs || 0) + Number(stats.openReports || 0);
   const recentActions = await db
     .prepare(
       `SELECT a.*, u.name AS admin_name FROM admin_actions a
@@ -3494,6 +3950,59 @@ app.get('/api/admin/stats', requireAdmin, async (req, res) => {
     )
     .all();
   return res.json({ stats, roles, recentActions });
+});
+
+app.get('/api/admin/organizations', requireAdmin, async (req, res) => {
+  const search = optionalText(req.query.search, 120);
+  const role = optionalText(req.query.role, 40);
+  const params = { today: todayIso() };
+  let sql = `SELECT u.id, u.name, u.email, u.phone, u.role, u.organization_name,
+      u.company_size, u.founded, u.website, u.location, u.profile_picture,
+      u.is_blocked, u.created_at,
+      jp.status AS permission_status, jp.job_limit, jp.note,
+      jp.requested_at, jp.reviewed_at,
+      (SELECT COUNT(*) FROM jobs j WHERE j.user_id = u.id) AS total_jobs,
+      (SELECT COUNT(*) FROM jobs j WHERE j.user_id = u.id AND j.status = 'active'
+        AND (j.deadline IS NULL OR j.deadline = '' OR j.deadline >= @today)) AS active_jobs,
+      (SELECT COUNT(*) FROM courses c WHERE c.user_id = u.id) AS course_count
+    FROM users u
+    LEFT JOIN job_permissions jp ON jp.user_id = u.id
+    WHERE u.role IN ('company','trainer','recruiter')`;
+  if (['company', 'trainer', 'recruiter'].includes(role)) {
+    sql += ' AND u.role = @role';
+    params.role = role;
+  }
+  if (search) {
+    sql += ` AND (LOWER(u.name) LIKE LOWER(@query) OR LOWER(u.email) LIKE LOWER(@query)
+      OR LOWER(u.organization_name) LIKE LOWER(@query))`;
+    params.query = `%${search}%`;
+  }
+  sql += ' ORDER BY u.created_at DESC, u.id DESC LIMIT 300';
+  const organizations = (await db.prepare(sql).all(params)).map((row) => ({
+    id: row.id,
+    name: row.name,
+    email: row.email,
+    phone: decryptValue(row.phone) || '',
+    role: row.role,
+    roleLabel: roleLabel(row.role),
+    organizationName: row.organization_name || '',
+    companySize: row.company_size || '',
+    founded: row.founded || '',
+    website: row.website || '',
+    location: row.location || '',
+    profilePicture: row.profile_picture || '',
+    isBlocked: Boolean(row.is_blocked),
+    permissionStatus: row.permission_status || 'none',
+    jobLimit: row.job_limit,
+    note: row.note || '',
+    requestedAt: row.requested_at || null,
+    reviewedAt: row.reviewed_at || null,
+    totalJobs: Number(row.total_jobs || 0),
+    activeJobs: Number(row.active_jobs || 0),
+    courseCount: Number(row.course_count || 0),
+    createdAt: row.created_at
+  }));
+  return res.json({ organizations });
 });
 
 app.get('/api/admin/users', requireAdmin, async (req, res) => {
@@ -3510,7 +4019,7 @@ app.get('/api/admin/users', requireAdmin, async (req, res) => {
     LEFT JOIN job_permissions jp ON jp.user_id = u.id
     WHERE 1 = 1`;
   if (search) {
-    sql += ' AND (u.name LIKE @query OR u.email LIKE @query OR u.organization_name LIKE @query)';
+    sql += ' AND (LOWER(u.name) LIKE LOWER(@query) OR LOWER(u.email) LIKE LOWER(@query) OR LOWER(u.organization_name) LIKE LOWER(@query))';
     params.query = `%${search}%`;
   }
   if (role && ALLOWED_ROLES.has(role)) {
@@ -3708,10 +4217,10 @@ app.patch('/api/admin/users/:id', requireAdmin, async (req, res) => {
 
 app.get('/api/admin/job-permissions', requireAdmin, async (req, res) => {
   const status = optionalText(req.query.status, 20);
-  const params = {};
+  const params = { today: todayIso() };
   let sql = `SELECT jp.*, u.name, u.email, u.role, u.organization_name, u.is_blocked,
       (SELECT COUNT(*) FROM jobs j WHERE j.user_id = u.id AND j.status = 'active'
-        AND (j.deadline IS NULL OR j.deadline = '' OR j.deadline >= date('now'))) AS active_count,
+        AND (j.deadline IS NULL OR j.deadline = '' OR j.deadline >= @today)) AS active_count,
       reviewer.name AS reviewer_name
     FROM job_permissions jp
     JOIN users u ON u.id = jp.user_id
@@ -3791,9 +4300,11 @@ app.patch('/api/admin/job-permissions/:userId', requireAdmin, async (req, res) =
   }
 
   if (status === 'revoked' || status === 'suspended') {
+    // Close live posts and withdraw anything still awaiting review so a revoked
+    // publisher cannot have a pending post approved later.
     await db.prepare(
       `UPDATE jobs SET status = 'closed', updated_at = ?
-       WHERE user_id = ? AND status = 'active'`
+       WHERE user_id = ? AND status IN ('active','pending')`
     ).run(now, userId);
   }
 
@@ -3823,7 +4334,7 @@ app.get('/api/admin/jobs', requireAdmin, async (req, res) => {
     params.status = status;
   }
   if (search) {
-    sql += ' AND (j.title LIKE @query OR j.company_name LIKE @query)';
+    sql += ' AND (LOWER(j.title) LIKE LOWER(@query) OR LOWER(j.company_name) LIKE LOWER(@query))';
     params.query = `%${search}%`;
   }
   sql += ' ORDER BY j.id DESC LIMIT 300';
@@ -3836,7 +4347,13 @@ app.patch('/api/admin/jobs/:id', requireAdmin, async (req, res) => {
   const action = optionalText(req.body?.action, 20);
   const job = await db.prepare('SELECT * FROM jobs WHERE id = ?').get(id);
   if (!job) return res.status(404).json({ error: 'Job not found.' });
-  const statusMap = { remove: 'removed', close: 'closed', restore: 'active' };
+  const statusMap = {
+    remove: 'removed',
+    close: 'closed',
+    restore: 'active',
+    approve: 'active',
+    reject: 'closed'
+  };
   const status = statusMap[action];
   if (!status) return res.status(400).json({ error: 'Choose a valid job moderation action.' });
 
@@ -3846,12 +4363,19 @@ app.patch('/api/admin/jobs/:id', requireAdmin, async (req, res) => {
     id
   );
   logAdminAction(req, `job.${action}`, 'job', id, `${job.title}`);
+  const titles = {
+    remove: 'Your job post was removed',
+    close: 'Your job post was closed',
+    restore: 'Your job post was restored',
+    approve: 'Your job post was approved and is now live',
+    reject: 'Your job post was not approved'
+  };
   createNotification(job.user_id, {
     actorId: req.user.id,
     type: 'job_decision',
-    title: action === 'remove' ? 'Your job post was removed' : action === 'close' ? 'Your job post was closed' : 'Your job post was restored',
-    body: `“${job.title}” was updated by a platform administrator.`,
-    link: action === 'remove' ? '/jobs' : `/jobs/${id}`
+    title: titles[action],
+    body: `“${job.title}” was reviewed by a platform administrator.`,
+    link: action === 'remove' || action === 'reject' ? '/jobs' : `/jobs/${id}`
   });
   const row = await db.prepare(`${jobSelect()} WHERE j.id = ?`).get(id);
   return res.json({ ok: true, job: publicJob(row, req.user) });
@@ -3942,7 +4466,7 @@ app.get('/api/admin/courses', requireAdmin, async (req, res) => {
   const params = {};
   let sql = courseSelect();
   if (search) {
-    sql += ' WHERE c.title LIKE @query OR c.category LIKE @query';
+    sql += ' WHERE LOWER(c.title) LIKE LOWER(@query) OR LOWER(c.category) LIKE LOWER(@query)';
     params.query = `%${search}%`;
   }
   sql += ' ORDER BY c.id DESC LIMIT 200';
@@ -4129,6 +4653,114 @@ app.patch('/api/admin/subscriptions/:id', requireAdmin, async (req, res) => {
   return res.json({ ok: true });
 });
 
+// ---------------------------------------------------------------------------
+// EyeConnect registration and directory API
+// ---------------------------------------------------------------------------
+
+// Registration options are configurable data, so professions and
+// qualifications can change without an app update.
+app.get('/api/registration/options', (req, res) => {
+  res.set('Cache-Control', 'public, max-age=300');
+  return res.json({
+    professions: REGISTRATION.professions,
+    workplaceTypes: REGISTRATION.workplaceTypes,
+    experienceLevels: REGISTRATION.experienceLevels,
+    states: REGISTRATION.states
+  });
+});
+
+// Searchable professionals directory. Private contact details are never
+// included; only professional profile data is returned.
+app.get('/api/directory', requireAuth, async (req, res, next) => {
+  try {
+    const where = ['u.is_blocked = 0', 'u.eyeconnect_profession IS NOT NULL'];
+    const params = [];
+
+    const profession = safeText(req.query.profession, 40);
+    if (profession) {
+      where.push('u.eyeconnect_profession = ?');
+      params.push(profession);
+    }
+
+    const qualification = safeText(req.query.qualification, 120);
+    if (qualification) {
+      where.push('u.eyeconnect_qualifications LIKE ?');
+      params.push(`%${JSON.stringify(qualification)}%`);
+    }
+
+    const workplace = safeText(req.query.workplaceType, 40);
+    if (workplace) {
+      where.push('u.eyeconnect_workplace_type = ?');
+      params.push(workplace);
+    }
+
+    const state = safeText(req.query.state, 80);
+    if (state) {
+      where.push('COALESCE(u.eyeconnect_work_state, u.eyeconnect_state) = ?');
+      params.push(state);
+    }
+
+    const district = safeText(req.query.district, 80);
+    if (district) {
+      where.push('COALESCE(u.eyeconnect_work_district, u.eyeconnect_district) = ?');
+      params.push(district);
+    }
+
+    const city = safeText(req.query.city, 80);
+    if (city) {
+      where.push('COALESCE(u.eyeconnect_work_city, u.eyeconnect_city) = ?');
+      params.push(city);
+    }
+
+    const search = safeText(req.query.q, 120);
+    if (search) {
+      where.push(
+        '(u.name LIKE ? OR COALESCE(u.eyeconnect_work_city, u.eyeconnect_city) LIKE ? OR COALESCE(u.eyeconnect_work_district, u.eyeconnect_district) LIKE ?)'
+      );
+      const pattern = `%${search}%`;
+      params.push(pattern, pattern, pattern);
+    }
+
+    const rows = await db
+      .prepare(
+        `SELECT u.id, u.name, u.role, u.profile_picture, u.eyeconnect_profession,
+                u.eyeconnect_qualifications, u.eyeconnect_qualification_other,
+                u.eyeconnect_workplace_type, u.eyeconnect_work_name,
+                u.eyeconnect_work_state, u.eyeconnect_work_district, u.eyeconnect_work_city,
+                u.eyeconnect_state, u.eyeconnect_district, u.eyeconnect_city
+         FROM users u
+         WHERE ${where.join(' AND ')}
+         ORDER BY u.name ASC
+         LIMIT 60`
+      )
+      .all(...params);
+
+    return res.json({
+      total: rows.length,
+      results: rows.map((row) => {
+        const professional = professionalProfile(row);
+        return {
+          id: row.id,
+          name: row.name,
+          role: row.role,
+          profilePicture: row.profile_picture || '',
+          profession: professional.profession,
+          professionLabel: professional.professionLabel,
+          qualifications: professional.qualifications,
+          workplaceLabel: professional.workplaceLabel,
+          organizationName: professional.organizationName,
+          city: professional.workCity || professional.city || '',
+          district: professional.workDistrict || professional.district || '',
+          state: professional.workState || professional.state || '',
+          isSelf: row.id === req.user.id
+        };
+      })
+    });
+  } catch (error) {
+    return next(error);
+  }
+});
+
 app.use('/api', async (req, res) => {
   res.status(404).json({ error: 'API endpoint not found.' });
 });
@@ -4158,6 +4790,12 @@ function sendAppShell(req, res) {
 }
 
 app.get('/dashboard', requireAuthPage, sendDashboard);
+
+// EyeConnect professionals directory (members only).
+app.get('/directory', requireAuthPage, (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  return res.sendFile(path.join(publicDir, 'directory.html'));
+});
 
 app.get(
   [
@@ -4198,10 +4836,6 @@ app.get('/uploads/:folder/:filename', requireAuth, async (req, res, next) => {
     }
 
     const relativePath = `/uploads/${folder}/${filename}`;
-    const absolutePath = path.join(UPLOAD_DIR, folder, filename);
-    if (!absolutePath.startsWith(`${UPLOAD_DIR}${path.sep}`)) {
-      return res.status(404).end();
-    }
 
     if (folder === 'avatars') {
       const owner = await db.prepare('SELECT id FROM users WHERE profile_picture = ?').get(relativePath);
@@ -4216,15 +4850,46 @@ app.get('/uploads/:folder/:filename', requireAuth, async (req, res, next) => {
          JOIN conversation_members cm ON cm.conversation_id = m.conversation_id
          WHERE m.attachment_path = ? AND cm.user_id = ?`
       ).get(relativePath, req.user.id);
-      if (!message) return res.status(404).end();
+      if (!message) {
+        // Lesson materials use the same chat/ key prefix. Allow the course
+        // owner, enrolled learners and administrators to download them.
+        const material = await db.prepare(
+          `SELECT l.id
+           FROM lessons l
+           JOIN courses c ON c.id = l.course_id
+           LEFT JOIN enrollments e ON e.course_id = c.id AND e.user_id = ?
+           WHERE l.material_path = ?
+             AND (c.user_id = ? OR e.id IS NOT NULL OR ? = 1)`
+        ).get(req.user.id, relativePath, req.user.id, req.user.isAdmin ? 1 : 0);
+        if (!material) return res.status(404).end();
+      }
     }
 
+    const object = await storage.get(`${folder}/${filename}`);
+    if (!object) return res.status(404).end();
     res.set('Cache-Control', 'private, no-store');
-    return res.sendFile(absolutePath);
+    res.type(storage.contentTypeFor(filename) || object.contentType || 'application/octet-stream');
+    return res.send(object.buffer);
   } catch (error) {
     return next(error);
   }
 });
+
+// The standalone admin-panel is a static design prototype with no real data.
+// Keep it administrator-only so it is never mistaken for a public console; the
+// real administration UI is the protected /admin app.
+app.use(
+  '/admin-panel',
+  requireAdminPage,
+  express.static(path.join(publicDir, 'admin-panel'), {
+    extensions: ['html'],
+    index: 'index.html',
+    maxAge: 0,
+    setHeaders(res, filePath) {
+      if (filePath.endsWith('.html')) res.setHeader('Cache-Control', 'no-cache');
+    }
+  })
+);
 
 app.use(
   express.static(publicDir, {
@@ -4259,6 +4924,7 @@ if (require.main === module) {
     try {
       await db.init();
       await encryptExistingSensitiveData();
+      await backfillPhoneHashes();
     } catch (error) {
       console.error("Database initialisation failed:", error && error.message ? error.message : 'unknown error');
       process.exit(1);
@@ -4267,11 +4933,20 @@ if (require.main === module) {
     server = app.listen(PORT, () => {
       console.log(`Optical Community is running at http://localhost:${PORT}`);
       console.log(`Environment: ${IS_PRODUCTION ? "production" : "development"}`);
+      console.log(`Database: ${db.dialect || 'sqlite'}${db.databaseFile ? ` (${db.databaseFile})` : ''}`);
+      console.log(`Upload storage: ${storage.driver}`);
     });
 
     const shutdown = () => {
-      if (server) server.close(() => process.exit(0));
-      else process.exit(0);
+      const finish = async () => {
+        try {
+          await db.close?.();
+        } finally {
+          process.exit(0);
+        }
+      };
+      if (server) server.close(finish);
+      else finish();
       setTimeout(() => process.exit(1), 5000).unref();
     };
     process.on("SIGINT", shutdown);

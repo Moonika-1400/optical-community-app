@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Professionals directory — Optical Community</title>
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#081f3b">
+  <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Sora:wght@600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/styles.css">
+  <link rel="stylesheet" href="/css/eyeconnect.css">
+  <script src="/js/common.js" defer></script>
+  <script src="/js/directory.js" defer></script>
+</head>
+<body class="ec-page">
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="/" aria-label="Optical Community home">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-text"><span>Optical</span> <span>Community</span></span>
+      </a>
+      <div class="ec-header-actions">
+        <a class="btn btn-ghost" href="/dashboard">Dashboard</a>
+        <a class="btn btn-ghost" href="/directory" aria-current="page">Directory</a>
+        <button class="btn btn-ghost" type="button" data-logout>Log out</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="ec-main" id="main">
+    <div class="container">
+      <div class="ec-directory-head">
+        <div>
+          <h1>Professionals directory</h1>
+          <p>Find eye-care professionals by profession, qualification and workplace.</p>
+        </div>
+        <a class="btn btn-secondary" href="/register">Add a colleague</a>
+      </div>
+
+      <form class="ec-filters" id="directoryFilters" role="search" aria-label="Filter professionals">
+        <div class="ec-field">
+          <label for="dirSearch">Search</label>
+          <input id="dirSearch" name="q" type="search" placeholder="Name, city or district">
+        </div>
+        <div class="ec-field">
+          <label for="dirProfession">Profession</label>
+          <select id="dirProfession" name="profession"><option value="">All professions</option></select>
+        </div>
+        <div class="ec-field">
+          <label for="dirQualification">Qualification</label>
+          <select id="dirQualification" name="qualification"><option value="">All qualifications</option></select>
+        </div>
+        <div class="ec-field">
+          <label for="dirWorkplace">Workplace type</label>
+          <select id="dirWorkplace" name="workplaceType"><option value="">All workplaces</option></select>
+        </div>
+        <div class="ec-field">
+          <label for="dirState">State</label>
+          <input id="dirState" name="state" type="text" list="dirStates" placeholder="State">
+          <datalist id="dirStates"></datalist>
+        </div>
+        <div class="ec-field">
+          <label for="dirDistrict">District</label>
+          <input id="dirDistrict" name="district" type="text" placeholder="District">
+        </div>
+        <div class="ec-field">
+          <label for="dirCity">City / town</label>
+          <input id="dirCity" name="city" type="text" placeholder="City or town">
+        </div>
+      </form>
+
+      <p class="ec-count" id="directoryCount" role="status" aria-live="polite">Loading professionals…</p>
+      <div class="ec-results" id="directoryResults"></div>
+    </div>
+  </main>
+</body>
+</html>

@@ -525,7 +525,7 @@ window.OCApp = window.OCApp || { pages: {}, state: {} };
       try {
         const data = await api(`/api/posts/${id}/share`, { method: 'POST', body: {} });
         card.querySelector('[data-share-count]').textContent = String(data.shareCount);
-        const url = `${window.location.origin}/home#post-${id}`;
+        const url = `${window.location.origin}${window.location.pathname}#post-${id}`;
         if (navigator.share) {
           await navigator.share({ title: 'Optical Community post', url });
         } else if (navigator.clipboard && window.isSecureContext) {

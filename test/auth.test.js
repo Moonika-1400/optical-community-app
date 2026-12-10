@@ -49,8 +49,19 @@ async function startServer() {
       ...process.env,
       PORT: String(port),
       NODE_ENV: 'test',
+      // Tests always run against a throwaway SQLite file, even when the
+      // developer shell has a Supabase URL configured.
+      DATABASE_URL: '',
+      SUPABASE_DB_URL: '',
+      DATABASE_MIGRATION_URL: '',
+      // Never write test uploads to a real Supabase bucket.
+      SUPABASE_URL: '',
+      SUPABASE_SERVICE_ROLE_KEY: '',
+      SUPABASE_SERVICE_KEY: '',
+      UPLOAD_DIR: path.join(TEST_DIR, 'uploads'),
       DB_FILE,
       APP_ORIGIN: baseUrl,
+      APP_MOBILE_ORIGINS: 'http://localhost:8081',
       BCRYPT_ROUNDS: '10',
       // Tests inspect the SQLite file directly, so keep fields unencrypted here.
       APP_ENCRYPTION_KEY: ''
@@ -200,6 +211,15 @@ test('Optical Community authentication and persistence flow', async (t) => {
     assert.match(user.password_hash, /^\$2[aby]\$\d{2}\$/);
     assert.notEqual(user.password_hash, registeredPassword);
     assert.equal(await bcrypt.compare(registeredPassword, user.password_hash), true);
+
+    // Registration starts the session, so the last wizard step ends in the
+    // user panel without a second login.
+    assert.match(result.setCookie || '', /^oc_session=/);
+    const signedIn = await request('/api/me');
+    assert.equal(signedIn.response.status, 200);
+    assert.equal(signedIn.json.user.name, 'Test Optometrist');
+    assert.equal(signedIn.json.user.profileCompleted, false);
+    await request('/api/logout', { body: {} });
   });
 
   await t.test('5. duplicate email registration is rejected (case-insensitive)', async () => {
@@ -289,6 +309,41 @@ test('Optical Community authentication and persistence flow', async (t) => {
     assert.equal(repeat.json.user.name, 'Test Optometrist');
   });
 
+  await t.test('phone changes update the encrypted value and the lookup hash', async () => {
+    const changed = await request('/api/profile', {
+      method: 'PATCH',
+      body: { phone: '+1 555 010 7777' }
+    });
+    assert.equal(changed.response.status, 200);
+    assert.equal(changed.json.user.phone, '+1 555 010 7777');
+
+    const database = openDatabase();
+    const row = database
+      .prepare('SELECT phone, phone_hash FROM users WHERE email = ?')
+      .get('test.user@example.com');
+    database.close();
+    assert.equal(row.phone, '+1 555 010 7777');
+    assert.equal(typeof row.phone_hash, 'string');
+    assert.equal(row.phone_hash.length, 64);
+
+    await request('/api/logout', { body: {} });
+
+    // The old number no longer matches, the new one does.
+    const oldNumber = await request('/api/login', {
+      body: { identifier: '+15550102030', password: registeredPassword },
+      cookie: false
+    });
+    assert.equal(oldNumber.response.status, 401);
+
+    const byPhone = await request('/api/login', {
+      body: { identifier: '+1 (555) 010-7777', password: registeredPassword },
+      cookie: false
+    });
+    assert.equal(byPhone.response.status, 200);
+    assert.equal(byPhone.json.user.name, 'Test Optometrist');
+    assert.ok(cookie.startsWith('oc_session='), 'phone login sets the session cookie');
+  });
+
   await t.test('9. protected dashboard cannot be accessed without authentication', async () => {
     const anonymous = await request('/dashboard', { cookie: false, redirect: 'manual' });
     assert.equal(anonymous.response.status, 302);
@@ -336,6 +391,122 @@ test('Optical Community authentication and persistence flow', async (t) => {
     assert.equal(count, 0);
   });
 
+  await t.test('mobile bearer login, expired token rejection and logout', async () => {
+    const mobile = await request('/api/login', {
+      body: { identifier: 'test.user@example.com', password: registeredPassword },
+      headers: { 'X-Client-Type': 'mobile' },
+      cookie: false
+    });
+    assert.equal(mobile.response.status, 200);
+    assert.ok(mobile.json.token, 'mobile login returns a session token');
+    const token = mobile.json.token;
+    assert.match(mobile.setCookie || '', /^oc_session=/);
+
+    const meBearer = await request('/api/me', {
+      cookie: false,
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    assert.equal(meBearer.response.status, 200);
+    assert.equal(meBearer.json.user.email, 'test.user@example.com');
+
+    const unknownToken = await request('/api/me', {
+      cookie: false,
+      headers: { Authorization: 'Bearer not-a-real-token-value-1234567890' }
+    });
+    assert.equal(unknownToken.response.status, 401);
+
+    const wrongScheme = await request('/api/me', {
+      cookie: false,
+      headers: { Authorization: 'Token abcdefghijklmnopqrstuvwxyz' }
+    });
+    assert.equal(wrongScheme.response.status, 401);
+
+    const expiredToken = crypto.randomBytes(32).toString('base64url');
+    const writable = new Database(DB_FILE);
+    const owner = writable
+      .prepare('SELECT id FROM users WHERE email = ?')
+      .get('test.user@example.com');
+    writable
+      .prepare(
+        'INSERT INTO sessions (token_hash, user_id, remember, expires_at, last_seen_at) VALUES (?, ?, 0, ?, ?)'
+      )
+      .run(
+        crypto.createHash('sha256').update(expiredToken).digest('hex'),
+        owner.id,
+        new Date(Date.now() - 1000).toISOString(),
+        new Date(Date.now() - 2000).toISOString()
+      );
+    writable.close();
+
+    const expired = await request('/api/me', {
+      cookie: false,
+      headers: { Authorization: `Bearer ${expiredToken}` }
+    });
+    assert.equal(expired.response.status, 401);
+
+    // Logging out with the bearer token ends that server session.
+    const logout = await request('/api/logout', {
+      method: 'POST',
+      body: {},
+      cookie: false,
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    assert.equal(logout.response.status, 200);
+
+    const afterLogout = await request('/api/me', {
+      cookie: false,
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    assert.equal(afterLogout.response.status, 401);
+  });
+
+  await t.test('cookie and bearer tokens are the same server session', async () => {
+    const login = await request('/api/login', {
+      body: { email: 'test.user@example.com', password: registeredPassword },
+      cookie: false
+    });
+    assert.equal(login.response.status, 200);
+    assert.equal(login.json.token, undefined, 'web login response shape is unchanged');
+    const cookieToken = decodeURIComponent(cookie.slice('oc_session='.length));
+
+    const viaBearer = await request('/api/me', {
+      cookie: false,
+      headers: { Authorization: `Bearer ${cookieToken}` }
+    });
+    assert.equal(viaBearer.response.status, 200);
+
+    await request('/api/logout', { body: {} });
+
+    const afterCookieLogout = await request('/api/me', {
+      cookie: false,
+      headers: { Authorization: `Bearer ${cookieToken}` }
+    });
+    assert.equal(afterCookieLogout.response.status, 401);
+  });
+
+  await t.test('CORS allows only the configured mobile origins', async () => {
+    const allowed = await fetch(`${baseUrl}/api/me`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'http://localhost:8081',
+        'Access-Control-Request-Method': 'GET',
+        'Access-Control-Request-Headers': 'authorization'
+      }
+    });
+    assert.equal(allowed.status, 204);
+    assert.equal(allowed.headers.get('access-control-allow-origin'), 'http://localhost:8081');
+    assert.match(allowed.headers.get('access-control-allow-headers') || '', /authorization/i);
+
+    const foreign = await fetch(`${baseUrl}/api/me`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'https://evil.example',
+        'Access-Control-Request-Method': 'GET'
+      }
+    });
+    assert.equal(foreign.headers.get('access-control-allow-origin'), null);
+  });
+
   await t.test('11. user data persists after a server restart', async () => {
     await stopServer();
     await startServer();
@@ -351,6 +522,42 @@ test('Optical Community authentication and persistence flow', async (t) => {
     const count = database.prepare('SELECT COUNT(*) AS count FROM users').get().count;
     database.close();
     assert.equal(count, 1);
+  });
+
+  await t.test('mobile sign-in accepts the number with or without the country code', async () => {
+    const email = 'phone.format@example.com';
+    const registered = await request('/api/register', {
+      body: {
+        name: 'Phone Format',
+        email,
+        phone: '+91 98765 43210',
+        role: 'professional',
+        password: registeredPassword,
+        confirmPassword: registeredPassword
+      }
+    });
+    assert.equal(registered.response.status, 201, registered.text);
+
+    for (const identifier of ['+91 98765 43210', '919876543210', '9876543210']) {
+      const login = await request('/api/login', {
+        body: { identifier, password: registeredPassword },
+        cookie: false
+      });
+      assert.equal(login.response.status, 200, `login with ${identifier}: ${login.text}`);
+      assert.equal(login.json.user.email, email);
+    }
+
+    const duplicate = await request('/api/register', {
+      body: {
+        name: 'Phone Format Again',
+        email: 'phone.format.again@example.com',
+        phone: '9876543210',
+        role: 'professional',
+        password: registeredPassword,
+        confirmPassword: registeredPassword
+      }
+    });
+    assert.equal(duplicate.response.status, 409, 'the same number in another form is a duplicate');
   });
 
   await t.test('security headers and invalid request handling are present', async () => {

@@ -1,0 +1,156 @@
+'use strict';
+
+/*
+ * Upload storage adapter.
+ *
+ * Keys are the same as the existing `/uploads/...` paths, e.g.
+ *   posts/1712345678-abcd.jpg
+ *
+ * Two drivers:
+ *   - local:    files under UPLOAD_DIR (development and tests)
+ *   - supabase: private Supabase Storage bucket (production)
+ *
+ * The Supabase service-role key is used only on the server. It is never sent
+ * to the browser or mobile app.
+ */
+
+const fs = require('fs');
+const path = require('path');
+
+const UPLOAD_DIR = process.env.UPLOAD_DIR
+  ? path.resolve(process.env.UPLOAD_DIR)
+  : path.join(__dirname, 'public', 'uploads');
+
+const SUPABASE_URL = String(process.env.SUPABASE_URL || '').replace(/\/+$/, '');
+const SUPABASE_KEY = String(
+  process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY || ''
+);
+const BUCKET = String(process.env.SUPABASE_STORAGE_BUCKET || 'optical-uploads');
+
+const useSupabase = Boolean(SUPABASE_URL && SUPABASE_KEY);
+
+function safeKey(key) {
+  const value = String(key || '')
+    .replace(/\\/g, '/')
+    .replace(/^\/+/, '');
+  if (!/^[A-Za-z0-9._/-]+$/.test(value) || value.includes('..')) {
+    throw new Error('Invalid storage key.');
+  }
+  return value;
+}
+
+function localPath(key) {
+  const absolute = path.resolve(UPLOAD_DIR, safeKey(key));
+  if (!absolute.startsWith(`${path.resolve(UPLOAD_DIR)}${path.sep}`)) {
+    throw new Error('Invalid storage path.');
+  }
+  return absolute;
+}
+
+function objectUrl(key) {
+  const encoded = safeKey(key)
+    .split('/')
+    .map((part) => encodeURIComponent(part))
+    .join('/');
+  return `${SUPABASE_URL}/storage/v1/object/${encodeURIComponent(BUCKET)}/${encoded}`;
+}
+
+async function supabaseRequest(url, options = {}) {
+  const response = await fetch(url, {
+    ...options,
+    headers: {
+      Authorization: `Bearer ${SUPABASE_KEY}`,
+      apikey: SUPABASE_KEY,
+      ...(options.headers || {})
+    }
+  });
+  return response;
+}
+
+async function put(key, buffer, contentType = 'application/octet-stream') {
+  const clean = safeKey(key);
+  if (useSupabase) {
+    const response = await supabaseRequest(objectUrl(clean), {
+      method: 'POST',
+      headers: {
+        'Content-Type': contentType,
+        'x-upsert': 'true',
+        'cache-control': 'private, max-age=0'
+      },
+      body: buffer
+    });
+    if (!response.ok) {
+      const detail = await response.text().catch(() => '');
+      throw new Error(`Supabase Storage upload failed (${response.status}). ${detail}`.trim());
+    }
+    return clean;
+  }
+
+  const target = localPath(clean);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, buffer);
+  return clean;
+}
+
+async function get(key) {
+  const clean = safeKey(key);
+  if (useSupabase) {
+    const response = await supabaseRequest(objectUrl(clean), { method: 'GET' });
+    if (!response.ok) return null;
+    const buffer = Buffer.from(await response.arrayBuffer());
+    return { buffer, contentType: response.headers.get('content-type') || '' };
+  }
+
+  const target = localPath(clean);
+  try {
+    return { buffer: await fs.promises.readFile(target), contentType: '' };
+  } catch {
+    return null;
+  }
+}
+
+async function remove(key) {
+  const clean = safeKey(key);
+  if (useSupabase) {
+    const response = await supabaseRequest(objectUrl(clean), { method: 'DELETE' });
+    // 404 simply means the object is already gone.
+    return response.ok || response.status === 404;
+  }
+
+  try {
+    await fs.promises.unlink(localPath(clean));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function contentTypeFor(key) {
+  const ext = path.extname(String(key || '')).toLowerCase();
+  return (
+    {
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.png': 'image/png',
+      '.webp': 'image/webp',
+      '.pdf': 'application/pdf',
+      '.doc': 'application/msword',
+      '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      '.txt': 'text/plain; charset=utf-8',
+      '.zip': 'application/zip',
+      '.mp4': 'video/mp4',
+      '.webm': 'video/webm'
+    }[ext] || 'application/octet-stream'
+  );
+}
+
+module.exports = {
+  driver: useSupabase ? 'supabase' : 'local',
+  bucket: BUCKET,
+  uploadDir: UPLOAD_DIR,
+  put,
+  get,
+  remove,
+  contentTypeFor,
+  safeKey
+};

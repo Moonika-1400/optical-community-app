@@ -35,11 +35,15 @@ BEGIN
 END $$;
 
 -- 5. Allow the runtime role to operate while leaving anon/authenticated with no policy.
+--    schema_migrations is migration metadata: the runtime role never reads or
+--    writes it, so it is excluded and has no runtime access.
 DO $$
 DECLARE table_name text;
 BEGIN
   FOR table_name IN
-    SELECT tablename FROM pg_tables WHERE schemaname = 'public'
+    SELECT tablename
+    FROM pg_tables
+    WHERE schemaname = 'public' AND tablename <> 'schema_migrations'
   LOOP
     EXECUTE format('DROP POLICY IF EXISTS app_runtime_full_access ON public.%I', table_name);
     EXECUTE format(
@@ -48,6 +52,8 @@ BEGIN
     );
   END LOOP;
 END $$;
+
+REVOKE ALL ON TABLE schema_migrations FROM app_runtime;
 
 -- 6. Use DATABASE_URL for app_runtime and DATABASE_MIGRATION_URL for schema/admin changes.
 --    Do not expose DATABASE_MIGRATION_URL to the browser.

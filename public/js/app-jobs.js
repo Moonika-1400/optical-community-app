@@ -111,37 +111,36 @@
       </section>`;
     }
     if (access.allowed) {
-      const verified = permission.status === 'approved';
-      const notice =
-        permission.status === 'pending'
-          ? '<p class="form-help">Your verified badge request is with the administrators.</p>'
-          : permission.status === 'rejected'
-            ? '<p class="form-help">Your verification request was not approved. You can still publish jobs as an unverified organization.</p>'
-            : '<p class="form-help">Request verification to show a verified employer badge on your listings.</p>';
-      const requestForm =
-        permission.status === 'approved' || permission.status === 'pending'
-          ? ''
-          : `<form data-permission-form>
-        <label class="field">
-          <span class="field-label">Organization and roles you hire for</span>
-          <textarea name="note" rows="3" maxlength="500" placeholder="e.g. Optometrist and optical assistant roles at ClearVision, Lagos"></textarea>
-        </label>
-        <button type="submit" class="btn btn-secondary btn-sm btn-block">Request verified badge</button>
-      </form>`;
       return `<section class="side-card rail-card">
         <h2>Job publishing access</h2>
-        <p class="access-line">${
-          verified
-            ? '<span class="status-badge status-verified">Verified publisher</span>'
-            : permission.status === 'pending'
-              ? '<span class="status-badge status-pending">Verification pending</span>'
-              : '<span class="status-badge status-muted">Unverified publisher</span>'
-        }</p>
+        <p class="access-line"><span class="status-badge status-verified">Approved publisher</span></p>
         <p>Active posts: <strong>${access.activeCount || 0}</strong>${
           access.limit === null ? ' · unlimited' : ` of ${access.limit}`
         }</p>
         <button type="button" class="btn btn-primary btn-sm btn-block" data-open-job-form>Post a job</button>
-        ${notice}
+        <p class="form-help">Your organization is approved to publish job postings.</p>
+      </section>`;
+    }
+    if (access.reason === 'approval') {
+      const pending = permission.status === 'pending';
+      const badge = pending
+        ? '<span class="status-badge status-pending">Approval pending</span>'
+        : permission.status === 'rejected'
+          ? '<span class="status-badge status-rejected">Not approved</span>'
+          : '<span class="status-badge status-muted">Approval required</span>';
+      const requestForm = pending
+        ? '<p class="form-help">Your request is with the administrators. You will be notified when it is reviewed.</p>'
+        : `<form data-permission-form>
+        <label class="field">
+          <span class="field-label">Organization and roles you hire for</span>
+          <textarea name="note" rows="3" maxlength="500" placeholder="e.g. Optometrist and optical assistant roles at ClearVision, Lagos"></textarea>
+        </label>
+        <button type="submit" class="btn btn-secondary btn-sm btn-block">Request publishing approval</button>
+      </form>`;
+      return `<section class="side-card rail-card">
+        <h2>Job publishing access</h2>
+        <p class="access-line">${badge}</p>
+        <p>Only approved companies, recruiters and training institutes can publish job postings. Submit your organization for review.</p>
         ${requestForm}
       </section>`;
     }
@@ -164,7 +163,7 @@
         <h2>${job ? 'Edit job post' : 'Post an optical job'}</h2>
         <button type="button" class="icon-btn" data-modal-close aria-label="Close">×</button>
       </div>
-      <p class="oc-modal-text">${job ? 'Update the details of this vacancy.' : 'Jobs are shown as verified when your organization has publisher approval. Never post misleading or unpaid opportunities as paid roles.'}</p>
+      <p class="oc-modal-text">${job ? 'Update the details of this vacancy.' : 'New job posts are reviewed by an administrator before they appear publicly. Never post misleading or unpaid opportunities as paid roles.'}</p>
       <form class="job-form" data-job-form>
         <div class="form-grid">
           <label class="field field-full"><span class="field-label">Job title</span>
@@ -255,7 +254,7 @@
           body
         });
         App.closeModal();
-        App.toast(job ? 'Job post updated.' : 'Job published.');
+        App.toast(job ? 'Job post updated.' : 'Job submitted for administrator review.');
         if (job) App.reloadRoute();
         else window.location.assign(`/jobs/${data.job.id}`);
       } catch (error) {

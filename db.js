@@ -38,7 +38,26 @@ if (usePostgres) {
       sqlite.exec(sql);
       return Promise.resolve();
     },
-    transaction: (fn) => sqlite.transaction(fn),
+    // Execute a real transaction. The callback receives an executor with the
+    // same get/all/run/exec API so callers can write driver-neutral code.
+    transaction: async (fn) => {
+      sqlite.exec('BEGIN IMMEDIATE');
+      try {
+        const result = await fn(adapter);
+        sqlite.exec('COMMIT');
+        return result;
+      } catch (error) {
+        try {
+          sqlite.exec('ROLLBACK');
+        } catch {
+          /* ignore rollback failure */
+        }
+        throw error;
+      }
+    },
+    dialect: 'sqlite',
+    isUniqueViolation: (error) => String(error?.code || '').startsWith('SQLITE_CONSTRAINT'),
+    close: async () => {},
     databaseFile: sqlite.databaseFile
   };
 

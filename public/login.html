@@ -102,10 +102,10 @@
           </div>
 
           <form class="auth-form" id="loginForm" novalidate>
-            <div class="field" data-field="email">
-              <label class="field-label" for="email">Email address</label>
-              <input id="email" name="email" type="email" autocomplete="email" maxlength="254" placeholder="you@example.com" required aria-describedby="email-error">
-              <p class="field-error" id="email-error" data-error-for="email" role="alert" hidden></p>
+            <div class="field" data-field="identifier">
+              <label class="field-label" for="identifier">Email or mobile number</label>
+              <input id="identifier" name="identifier" type="text" autocomplete="username" maxlength="254" placeholder="you@example.com or +91 98765 43210" required aria-describedby="identifier-error">
+              <p class="field-error" id="identifier-error" data-error-for="identifier" role="alert" hidden></p>
             </div>
 
             <div class="field" data-field="password">
@@ -137,6 +137,12 @@
 
           <p class="auth-switch">New to Optical Community? <a href="/register">Create an account</a></p>
           <p class="auth-legal">Trouble signing in? Contact your community administrator for help with account access.</p>
+
+          <div class="demo-entry">
+            <span class="demo-chip">Demo mode</span>
+            <p>Exploring the design before signing up? Preview all eight optical roles with sample data. No account is needed and nothing is saved.</p>
+            <a class="btn btn-secondary btn-block" href="/demo.html">Open Demo Mode</a>
+          </div>
         </section>
       </div>
     </div>

@@ -1,6 +1,12 @@
 # Render blueprint for Optical Community.
-# In Render: New → Blueprint → connect this repository.
-# The disk keeps the SQLite database and uploaded images across deploys.
+#
+# Production uses Supabase PostgreSQL for data and Supabase Storage for
+# uploads, because the Render free tier has no persistent disk. SQLite remains
+# available for local development and rollback.
+#
+# Set all secret values in the Render dashboard (sync: false). Do not commit
+# them. APP_ENCRYPTION_KEY must be the SAME key already used by the existing
+# deployment; do not let Render generate a new one during migration.
 services:
   - type: web
     name: optical-community
@@ -17,19 +23,24 @@ services:
         value: "22"
       - key: BCRYPT_ROUNDS
         value: "12"
-      # Render sets RENDER_EXTERNAL_URL automatically and the app uses it when
-      # APP_ORIGIN is not provided. Set APP_ORIGIN for a custom domain.
+      - key: APP_ORIGIN
+        sync: false
       - key: APP_ENCRYPTION_KEY
-        generateValue: true
+        sync: false
       - key: ADMIN_EMAIL
         sync: false
       - key: ADMIN_PASSWORD
         sync: false
-      - key: DB_FILE
-        value: /var/data/optical.db
-      - key: UPLOAD_DIR
-        value: /var/data/uploads
-    disk:
-      name: optical-data
-      mountPath: /var/data
-      sizeGB: 1
+      # Supabase Session Pooler URL (port 5432), including ?sslmode=require.
+      - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_SSL_CA_FILE
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: SUPABASE_STORAGE_BUCKET
+        value: optical-uploads
+      - key: DB_POOL_MAX
+        value: "5"

@@ -314,7 +314,34 @@ ensureColumn('users', 'organization_name', 'TEXT');
 ensureColumn('users', 'company_size', 'TEXT');
 ensureColumn('users', 'founded', 'TEXT');
 
+// EyeConnect registration and professional profile fields. Additive only.
+ensureColumn('users', 'eyeconnect_profession', 'TEXT');
+ensureColumn('users', 'eyeconnect_profession_other', 'TEXT');
+ensureColumn('users', 'eyeconnect_qualifications', 'TEXT');
+ensureColumn('users', 'eyeconnect_qualification_other', 'TEXT');
+ensureColumn('users', 'eyeconnect_workplace_type', 'TEXT');
+ensureColumn('users', 'eyeconnect_workplace_other', 'TEXT');
+ensureColumn('users', 'eyeconnect_work_name', 'TEXT');
+ensureColumn('users', 'eyeconnect_work_state', 'TEXT');
+ensureColumn('users', 'eyeconnect_work_district', 'TEXT');
+ensureColumn('users', 'eyeconnect_work_city', 'TEXT');
+ensureColumn('users', 'eyeconnect_study_college', 'TEXT');
+ensureColumn('users', 'eyeconnect_study_state', 'TEXT');
+ensureColumn('users', 'eyeconnect_study_district', 'TEXT');
+ensureColumn('users', 'eyeconnect_study_city', 'TEXT');
+ensureColumn('users', 'eyeconnect_state', 'TEXT');
+ensureColumn('users', 'eyeconnect_district', 'TEXT');
+ensureColumn('users', 'eyeconnect_city', 'TEXT');
+ensureColumn('users', 'eyeconnect_experience', 'TEXT');
+ensureColumn('users', 'eyeconnect_about', 'TEXT');
+ensureColumn('users', 'profile_completed', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('users', 'phone_hash', 'TEXT');
+
 db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_users_phone_hash ON users(phone_hash);
+  CREATE INDEX IF NOT EXISTS idx_users_eyeconnect_profession ON users(eyeconnect_profession);
+  CREATE INDEX IF NOT EXISTS idx_users_eyeconnect_workplace ON users(eyeconnect_workplace_type);
+  CREATE INDEX IF NOT EXISTS idx_users_eyeconnect_state ON users(eyeconnect_state, eyeconnect_district, eyeconnect_city);
   CREATE INDEX IF NOT EXISTS idx_users_role ON users(role);
   CREATE INDEX IF NOT EXISTS idx_users_is_admin ON users(is_admin);
   CREATE INDEX IF NOT EXISTS idx_jobs_deadline ON jobs(deadline);

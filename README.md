@@ -15,10 +15,12 @@ build.
 
 - **Runtime:** Node.js 20.19+ (tested on Node 24)
 - **Backend:** Express 4
-- **Database:** SQLite via `better-sqlite3` (file-backed, persistent)
+- **Database:** SQLite via `better-sqlite3` for local development/tests and rollback;
+  **Supabase PostgreSQL** via `pg` in production
+- **Uploads:** local disk in development; **private Supabase Storage** in production
 - **Passwords:** `bcryptjs`, cost factor 12 (configurable)
 - **Sessions:** opaque 256-bit random tokens in persistent `HttpOnly` cookies (30 days, 90 with
-  remember me), stored as SHA-256 hashes in SQLite so restarts keep users signed in
+  remember me), stored as SHA-256 hashes in the database so restarts keep users signed in
 - **Frontend:** semantic HTML, shared CSS and vanilla JavaScript modules (no build step)
 
 ## Features
@@ -58,14 +60,18 @@ role labels are only presentation.
 
 ### Jobs and publishers
 
-- Users with the `company`, `trainer` or `recruiter` role can publish jobs straight
-  away. Other roles cannot publish.
-- Publishers can request a verified badge, which an administrator reviews. Approved
-  publishers show as verified employers; unverified listings stay publicly visible
-  with an "Awaiting verification" badge.
+- Only users with the `company`, `trainer` or `recruiter` role can request job
+  publishing access. Other roles cannot publish.
+- Eligible organizations must be **approved by an administrator** before publishing.
+  Approval is request-based; the server returns `403` for unapproved organizations.
+- New job posts from approved organizations enter a **pending review queue** and become
+  public only after an administrator approves them. Publishers cannot self-activate
+  a pending job.
 - Admins can approve, reject, revoke or suspend publishing access and set a per-user
   active job limit (`null` = unlimited). Limits are enforced on the server when a job
   is created or reopened.
+- The integrated Admin → Organizations screen lists companies, recruiters and
+  training institutes with their details, approval status and active jobs.
 - Revoking/suspending closes that publisher's active jobs and pauses new posts.
 - Public listings show only active, non-expired jobs from non-blocked publishers.
   Jobs are never fabricated; an empty result is a real empty state.
@@ -82,12 +88,15 @@ read; unread counts are available in the app shell.
 
 Server-protected pages and APIs only (`users.is_admin`), with:
 
-- Real database statistics (users, posts, jobs, permissions, reports, connections).
+- Overview with real database statistics: users, companies, recruiters, training
+  institutes, jobs, pending approvals, posts and recent activity.
 - User search and filter, block/unblock/suspend, grant/revoke admin.
-- Publisher approval and job-limit management.
-- Job and comment moderation.
-- Report queue and resolution.
+- Organizations review for companies, recruiters and training institutes, including
+  approval/revocation, job limits and block/unblock.
+- Job approval queue plus close/remove/restore moderation.
+- Community and report moderation.
 - Audit log of administrative actions.
+- Credential management (change the administrator email/password).
 
 Self-lockout guards prevent an admin from blocking, suspending or revoking their own
 admin access. Non-admin page visits redirect to `/home`; non-admin API calls return
@@ -101,9 +110,10 @@ three-column layout on desktop. Admin uses a sidebar and tables on wide screens.
 
 ### Android and iOS apps (Expo)
 
-The `mobile/` folder is the Expo app for Android and iOS. Login and the home feed
-are native React Native screens that call the same API and reuse the site's theme;
-the remaining features open in an in-app browser until they are converted too. Set
+The `mobile/` folder is the Expo app for Android and iOS. Native screens cover
+login, the five-step registration wizard, the home feed, the professional
+directory, connections and professional profile view/edit. They call the same API
+and reuse the site's theme; the remaining features open in an in-app browser. Set
 the public HTTPS URL in `mobile/app.json`, then follow `mobile/README.md` to produce
 an Android APK (`npm run build:apk`), Android AAB (`npm run build:aab`) or iOS IPA
 (`npm run build:ipa`) with EAS.
@@ -142,13 +152,29 @@ Copy-Item .env.example .env
 | `DB_FILE` | SQLite database path | `./optical.db` |
 | `BCRYPT_ROUNDS` | Password hashing cost (10–14) | `12` |
 | `APP_ORIGIN` | Exact allowed browser origin | `http://localhost:3000` |
+| `APP_MOBILE_ORIGINS` | Comma-separated extra origins for the Expo browser build only | empty |
 | `ADMIN_EMAIL` | Optional: seed this account as an admin on first start | empty |
 | `ADMIN_PASSWORD` | Password for the seeded admin (only used with `ADMIN_EMAIL`) | empty |
-| `UPLOAD_DIR` | Persistent directory for uploaded images | `./public/uploads` |
+| `UPLOAD_DIR` | Local upload directory (ignored when Supabase Storage is configured) | `./public/uploads` |
 | `APP_ENCRYPTION_KEY` | 64-hex/base64 32-byte key for AES-256-GCM field encryption | generated |
+| `DATABASE_URL` | PostgreSQL/Supabase Session Pooler URL (switches off SQLite) | empty |
+| `DATABASE_MIGRATION_URL` | Owner/migration URL for `db:migrate`, `db:import`, `db:verify` | empty |
+| `SUPABASE_URL` | Supabase project URL for Storage | empty |
+| `SUPABASE_SERVICE_ROLE_KEY` | Server-only Storage key (never sent to clients) | empty |
+| `SUPABASE_STORAGE_BUCKET` | Private bucket name | `optical-uploads` |
 
 No JWT signing secret is required. The session cookie contains a random, unguessable
 token, and only its SHA-256 hash is stored in the database.
+
+### Mobile app sign-in
+
+The Expo app uses the same sessions table and token as the website, sent as
+`Authorization: Bearer <token>` instead of a cookie. It asks for the token by
+sending `X-Client-Type: mobile` (or `{ "client": "mobile" }` in the login body);
+then `/api/login` adds `token` and `expiresAt` to the reply. Browsers get the
+cookie only, so the web login reply is unchanged. `/api/logout` ends the session
+for either method. Cross-origin browser calls are allowed only for the origins in
+`APP_MOBILE_ORIGINS`, and only when the request carries a bearer token.
 
 ## Changing the admin login and encryption
 
@@ -194,6 +220,26 @@ The migration runs in place on startup and never deletes user rows:
 If the database file does not exist, it is created automatically on first start.
 Always back up the database file before deploying a schema change.
 
+### Supabase PostgreSQL and Storage
+
+Setting `DATABASE_URL` (or `SUPABASE_DB_URL`) switches the app to PostgreSQL.
+Schema creation is **not** run on startup; apply versioned migrations first:
+
+```bash
+npm run db:migrate                 # migrations/*.sql, tracked in schema_migrations
+npm run db:import -- backup.db     # one-time SQLite import (skips sessions)
+npm run db:verify -- backup.db     # counts, IDs, hashes, ciphertext, sequences
+npm run storage:sync               # copy local uploads to Supabase Storage
+```
+
+The importer preserves explicit IDs, bcrypt password hashes, `enc:v1:` ciphertext,
+TEXT timestamps and all foreign-key relationships. It resets every sequence to
+`MAX(id) + 1`. Existing sessions are deliberately not imported.
+
+Runtime connection: use the Supabase **Session Pooler** on port `5432` (not the
+transaction pooler on `6543`). Keep `DATABASE_MIGRATION_URL` off the production
+service. See `DEPLOYMENT.md` for the full cutover checklist and rollback path.
+
 ## Routes
 
 Public pages: `/`, `/register`, `/login`.
@@ -211,7 +257,10 @@ Public pages: `/`, `/register`, `/login`.
 | `GET` | `/settings` | Authenticated app shell |
 | `GET` | `/admin`, `/admin/:tab` | Admin only (redirects non-admins to `/home`) |
 | `POST` | `/api/register` | Public, validated and rate limited |
-| `POST` | `/api/login` | Public, rate limited |
+| `GET` | `/api/registration/options` | Public; EyeConnect profession/qualification data |
+| `POST` | `/api/login` | Public, rate limited; accepts email or mobile number |
+| `GET` | `/directory` | Authenticated professionals directory |
+| `GET` | `/api/directory` | Authenticated; filters by profession, qualification, workplace, state, district, city |
 | `GET` | `/api/me` | Authenticated |
 | `POST` | `/api/logout` | Clears session |
 | `GET` | `/api/health` | Health check |
@@ -225,9 +274,44 @@ Public pages: `/`, `/register`, `/login`.
 All state-changing API requests require JSON (when a body is present), pass a
 same-origin check and are rate limited.
 
+### EyeConnect registration
+
+`/register` is a five-step wizard: account, profession, qualification, current
+work, and profile. It posts once to `/api/register` when the last step is
+complete. That request also starts the session, so a new member goes straight
+to the user panel (`/dashboard`) with a completed profile. No second login step
+is needed.
+
+- Profession and qualification options live in `config/registration-options.js`
+  and reach the browser through `GET /api/registration/options`. Admin editing
+  means changing that file, with no page or API changes.
+- Wholesaler / Distributor allows several business types. Other professions
+  allow one. "Other" answers are saved as text.
+- The work step is shown for every profession. Student accounts get college and
+  study location fields; "Not Currently Working" makes the organization name
+  optional.
+- Professional data is stored in `eyeconnect_*` columns on `users`
+  (`migrations/003_eyeconnect_registration.sql` for PostgreSQL, automatic
+  columns for SQLite). Organization, college, "Other" answers and About me are
+  encrypted with `APP_ENCRYPTION_KEY`. The phone number stays encrypted; sign-in
+  by phone matches a one-way `phone_hash`.
+- Mobile-only sign-ups get an internal placeholder email address that is never
+  shown. Sign in with the mobile number instead. `/api/login` accepts an email
+  address or a mobile number; the number matches with or without the country
+  code or a leading zero.
+- `PATCH /api/profile` accepts the same professional fields. Members edit them
+  in **Settings → Professional profile** after registration. The profession
+  select does not change the account role; the role stays under its own field.
+- Directory results show name, profession, qualification, city and organization.
+  Email and phone are never returned.
+
+PostgreSQL and Neon use the same `DATABASE_URL` path. Run
+`npm run db:migrate` (with `DATABASE_MIGRATION_URL` set) before starting the app
+so migration `003` adds the new columns.
+
 ## Tests
 
-`npm test` starts the real server against throwaway SQLite databases and runs two
+`npm test` starts the real server against throwaway SQLite databases and runs three
 suites:
 
 - `test/auth.test.js` — the original 13 authentication/persistence checks (bcrypt,
@@ -236,8 +320,17 @@ suites:
 - `test/features.test.js` — social/recruitment coverage: all eight roles, invalid and
   duplicate registration, session and admin-route protection, posts/likes/comments/
   replies/shares, notifications, connections, role-gated job publishing, admin
-  approval, enforced active-job limits, job moderation, block/unblock, audit trail,
-  SQL-injection-safe search and authenticated page routes.
+  approval, enforced active-job limits, pending-job review, organization review,
+  block/unblock, audit trail, admin-only static panel, SQL-injection-safe search and
+  authenticated page routes.
+- `test/postgres.test.js` — placeholder/parameter compiler unit tests plus an
+  optional live PostgreSQL migration test, enabled by setting `TEST_DATABASE_URL`
+  to a disposable database. Without it the live test is skipped.
+
+Tests always force SQLite and local uploads by clearing `DATABASE_URL`,
+`DATABASE_MIGRATION_URL`, `SUPABASE_URL` and the Supabase keys in the spawned
+server environment, so a developer shell configured for production can never
+write to Supabase during `npm test`.
 
 The original smoke-tested flows also cover the public marketing pages and static
 assets. Responsive layout has been checked at phone, tablet and desktop widths with
@@ -248,7 +341,13 @@ no horizontal overflow.
 ```
 optical-community-app/
 ├─ server.js              Express app, auth, RBAC, social/jobs/admin APIs, page routes
-├─ db.js                  SQLite connection, schema and in-place migration
+├─ db.js                  Database driver selection (SQLite or PostgreSQL)
+├─ db.sqlite.js           SQLite schema and additive migrations (local/rollback)
+├─ db.postgres.js         PostgreSQL pool, adapter, transactions and admin seed
+├─ db.postgres.sql.js     SQLite -> PostgreSQL placeholder compiler
+├─ storage.js             Local / Supabase Storage upload adapter
+├─ migrations/            Versioned PostgreSQL SQL schema and indexes
+├─ scripts/               migrate, import-sqlite, verify-migration, migrate-uploads
 ├─ views/
 │  ├─ app.html            Community app shell (served only after session check)
 │  └─ dashboard.html      Original signed-in dashboard, preserved
@@ -275,8 +374,9 @@ optical-community-app/
 │  └─ uploads/            Validated post/avatar images (runtime)
 ├─ test/
 │  ├─ auth.test.js        Authentication/persistence suite
-│  └─ features.test.js    Social/recruitment/admin suite
-├─ mobile/                Expo app: native login/feed screens + website fallback
+│  ├─ features.test.js    Social/recruitment/admin suite
+│  └─ mobile.test.js      Expo API, token storage, wizard and directory suite
+├─ mobile/                Expo app: native login, wizard, feed, directory, network, profile
 ├─ .env.example           Safe environment template
 └─ DEPLOYMENT.md          Production deployment guide
 ```
@@ -294,3 +394,64 @@ optical-community-app/
   path on persistent storage in production.
 - SQLite is ideal for this single-instance deployment and persists on a mounted disk.
   See `DEPLOYMENT.md`.
+
+## Role experiences, Demo Mode and the standalone Admin Panel
+
+The community is one shared professional network. Each of the eight roles
+(optical student, optometrist, optician, optical technician, optical shop owner,
+optical company, trainer/educator and recruiter) now gets a role-shaped
+workspace on `/home`, role-specific shortcuts and role profile fields. These sit
+on top of the existing feed, network, jobs, learning, messaging and
+notifications modules — no existing screen or API was replaced.
+
+### Demo Mode (frontend only)
+
+Open **`/demo.html`** (also linked from the login screen and the account menu).
+
+- Pick any of the eight roles, then switch role at any time from the demo bar.
+- Content comes from `public/js/mock-data.js` and is served by an in-memory
+  client in `public/js/demo-api.js`. **No demo users, posts, jobs, courses or
+  payments are written to `optical.db` or PostgreSQL.**
+- The demo page never calls the API: no session is created, and every write
+  (post, comment, like, connect, apply, enrol, message) is simulated in the
+  browser and reports that nothing was saved.
+- Sample figures are labelled "Sample figure" / "Sample" throughout, and the
+  demo bar stays visible at the top of every screen.
+
+Real authentication is unchanged: `/login`, `/register`, sessions and every
+signed-in route behave exactly as before.
+
+### Standalone Admin Panel
+
+Open **`/admin-panel/`**.
+
+- A completely separate static front end (`public/admin-panel/`) with its own
+  login screen, navigation, styles and sample data. It does not import the
+  community app's styles or scripts.
+- Mock sign in (credentials are pre-filled), 12 sections: dashboard, members,
+  organizations, jobs, live classes, courses, payments, subscriptions,
+  moderation, reports, activity log and settings.
+- All changes are stored in `localStorage`; nothing reaches the server. Use
+  "Reset sample data" in Settings to restore the original dataset.
+- It can be deployed on its own as a static site (see
+  `public/admin-panel/README.md`), or served by the main app at `/admin-panel/`.
+
+### Running both locally
+
+```bash
+npm install
+npm start                 # http://localhost:3000
+# community app + demo:  http://localhost:3000/demo.html
+# admin panel:           http://localhost:3000/admin-panel/
+```
+
+The admin panel needs no build step and no server of its own when hosted under
+the app. To run it separately, serve `public/admin-panel/` with any static file
+server, for example `npx --yes serve public/admin-panel`.
+
+### Tests
+
+`npm test` covers authentication, social/recruitment/admin behaviour and the
+PostgreSQL placeholder compiler. Demo Mode and the admin panel are static front
+ends, so they do not change those results. The live PostgreSQL test stays
+skipped until `TEST_DATABASE_URL` is provided.

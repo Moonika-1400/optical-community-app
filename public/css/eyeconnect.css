@@ -1,0 +1,449 @@
+/* EyeConnect registration and directory styles.
+ * Scoped to .ec-* so the existing Optical Community styles are untouched.
+ */
+
+.ec-page {
+  background: #eef3f9;
+  color: #0d2036;
+}
+
+.ec-header-actions {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.ec-main {
+  padding: 32px 0 64px;
+}
+
+.ec-shell {
+  max-width: 820px;
+  margin: 0 auto;
+  background: #ffffff;
+  border-radius: 22px;
+  box-shadow: 0 24px 60px rgba(8, 31, 59, 0.12);
+  padding: 32px clamp(18px, 4vw, 44px) 28px;
+}
+
+.ec-intro {
+  text-align: center;
+  margin-bottom: 20px;
+}
+
+.ec-kicker {
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  font-size: 11px;
+  font-weight: 700;
+  color: #2a6fb4;
+  margin: 0 0 8px;
+}
+
+.ec-intro h1 {
+  font-family: 'Sora', 'Plus Jakarta Sans', sans-serif;
+  font-size: clamp(22px, 3vw, 30px);
+  line-height: 1.2;
+  margin: 0 0 8px;
+  color: #081f3b;
+}
+
+.ec-intro-text {
+  margin: 0;
+  color: #4b5f74;
+  font-size: 15px;
+}
+
+/* Progress ---------------------------------------------------------------- */
+
+.ec-progress {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin: 18px 0 26px;
+  padding: 0;
+  list-style: none;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.ec-progress::-webkit-scrollbar { display: none; }
+
+.ec-progress-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #7d8da0;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.ec-progress-dot {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #e6edf6;
+  color: #5c7086;
+  font-size: 12px;
+  font-weight: 700;
+  flex: 0 0 auto;
+}
+
+.ec-progress-item.is-done,
+.ec-progress-item.is-current { color: #081f3b; }
+
+.ec-progress-item.is-done .ec-progress-dot,
+.ec-progress-item.is-current .ec-progress-dot {
+  background: #0b5fa5;
+  color: #ffffff;
+}
+
+.ec-progress-item.is-done .ec-progress-dot {
+  background: #cfe3f5;
+  color: #0b5fa5;
+}
+
+@media (max-width: 640px) {
+  .ec-progress-item span:last-child { display: none; }
+  .ec-progress { justify-content: space-between; gap: 4px; }
+}
+
+/* Steps ------------------------------------------------------------------- */
+
+.ec-step-head {
+  margin-bottom: 18px;
+}
+
+.ec-step-head h2 {
+  font-family: 'Sora', 'Plus Jakarta Sans', sans-serif;
+  font-size: 20px;
+  margin: 0 0 6px;
+  color: #081f3b;
+}
+
+.ec-step-head p {
+  margin: 0;
+  color: #55697f;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.ec-step-count {
+  font-size: 11px !important;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  font-weight: 700;
+  color: #2a6fb4 !important;
+  margin-bottom: 4px !important;
+}
+
+.ec-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 16px;
+}
+
+.ec-span-2 { grid-column: 1 / -1; }
+
+@media (max-width: 560px) {
+  .ec-grid { grid-template-columns: 1fr; }
+  .ec-span-2 { grid-column: auto; }
+}
+
+.ec-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ec-field label {
+  font-size: 13px;
+  font-weight: 600;
+  color: #17324f;
+}
+
+.ec-field input,
+.ec-field select,
+.ec-field textarea {
+  width: 100%;
+  border: 1px solid #cfdbe8;
+  border-radius: 10px;
+  padding: 11px 12px;
+  font: inherit;
+  font-size: 14px;
+  color: #0d2036;
+  background: #fbfdff;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.ec-field input:focus,
+.ec-field select:focus,
+.ec-field textarea:focus {
+  outline: none;
+  border-color: #2a6fb4;
+  box-shadow: 0 0 0 3px rgba(42, 111, 180, 0.16);
+  background: #ffffff;
+}
+
+.ec-field textarea { resize: vertical; min-height: 96px; }
+
+.ec-field.has-error input,
+.ec-field.has-error select,
+.ec-field.has-error textarea {
+  border-color: #c0392b;
+  background: #fff8f7;
+}
+
+.ec-error {
+  margin: 0;
+  font-size: 12px;
+  color: #b03024;
+  font-weight: 500;
+}
+
+.ec-optional {
+  font-weight: 500;
+  color: #7d8da0;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.ec-note {
+  margin: 0;
+  font-size: 12px;
+  color: #6a7c90;
+}
+
+.ec-field-other { margin-top: 12px; }
+
+/* Option cards ------------------------------------------------------------ */
+
+.ec-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 10px;
+}
+
+.ec-option {
+  position: relative;
+  display: block;
+  cursor: pointer;
+}
+
+.ec-option input {
+  position: absolute;
+  opacity: 0;
+  inset: 0;
+  cursor: pointer;
+}
+
+.ec-option-body {
+  display: flex;
+  align-items: center;
+  min-height: 52px;
+  padding: 12px 14px;
+  border: 1px solid #d6e1ec;
+  border-radius: 12px;
+  background: #fbfdff;
+  font-size: 14px;
+  color: #17324f;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+}
+
+.ec-option-body strong { font-weight: 600; }
+
+.ec-option input:checked + .ec-option-body {
+  border-color: #0b5fa5;
+  background: #eef6fd;
+  box-shadow: inset 0 0 0 1px #0b5fa5;
+}
+
+.ec-option input:focus-visible + .ec-option-body {
+  box-shadow: 0 0 0 3px rgba(42, 111, 180, 0.2);
+}
+
+.ec-option-compact .ec-option-body { min-height: 44px; padding: 10px 13px; }
+
+/* Photo ------------------------------------------------------------------- */
+
+.ec-photo {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.ec-photo-preview {
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #e6edf6 center/cover no-repeat;
+  color: #6a7c90;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  border: 1px solid #d6e1ec;
+}
+
+.ec-photo input[type='file'] {
+  font-size: 13px;
+  max-width: 100%;
+}
+
+/* Actions ----------------------------------------------------------------- */
+
+.ec-step-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 24px;
+  padding-top: 18px;
+  border-top: 1px solid #e8eef5;
+}
+
+.ec-step-actions .btn { min-width: 130px; }
+
+.ec-switch {
+  text-align: center;
+  margin: 22px 0 0;
+  font-size: 13px;
+  color: #55697f;
+}
+
+.ec-switch a { color: #0b5fa5; font-weight: 600; }
+
+.ec-form .form-alert { margin-bottom: 18px; }
+
+/* Directory --------------------------------------------------------------- */
+
+.ec-directory-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 14px;
+  margin-bottom: 18px;
+}
+
+.ec-directory-head h1 {
+  font-family: 'Sora', 'Plus Jakarta Sans', sans-serif;
+  font-size: clamp(22px, 3vw, 28px);
+  margin: 0 0 4px;
+  color: #081f3b;
+}
+
+.ec-directory-head p {
+  margin: 0;
+  color: #55697f;
+  font-size: 14px;
+}
+
+.ec-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 12px;
+  background: #f7fafd;
+  border: 1px solid #e2eaf3;
+  border-radius: 14px;
+  padding: 14px;
+  margin-bottom: 20px;
+}
+
+.ec-results {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  gap: 14px;
+}
+
+.ec-card {
+  border: 1px solid #e0e9f2;
+  border-radius: 14px;
+  padding: 16px;
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ec-card-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.ec-avatar {
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #e6edf6 center/cover no-repeat;
+  color: #0b5fa5;
+  font-weight: 700;
+  font-size: 14px;
+}
+
+.ec-card h3 {
+  margin: 0;
+  font-size: 15px;
+  color: #081f3b;
+}
+
+.ec-card .ec-role {
+  margin: 0;
+  font-size: 12.5px;
+  color: #2a6fb4;
+  font-weight: 600;
+}
+
+.ec-card .ec-meta {
+  margin: 0;
+  font-size: 12.5px;
+  color: #55697f;
+  line-height: 1.5;
+}
+
+.ec-card-actions {
+  margin-top: auto;
+  display: flex;
+  gap: 8px;
+}
+
+.ec-card-actions .btn { font-size: 13px; padding: 8px 12px; }
+
+.ec-empty {
+  grid-column: 1 / -1;
+  text-align: center;
+  padding: 40px 16px;
+  color: #55697f;
+  border: 1px dashed #cfdbe8;
+  border-radius: 14px;
+  background: #fbfdff;
+}
+
+.ec-count {
+  font-size: 13px;
+  color: #55697f;
+  margin: 0 0 12px;
+}
+
+@media (max-width: 640px) {
+  .ec-shell { border-radius: 16px; padding: 22px 16px; }
+  .ec-main { padding: 18px 0 40px; }
+  .ec-step-actions .btn { flex: 1; }
+}

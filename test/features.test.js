@@ -75,6 +75,16 @@ async function startServer() {
       ...process.env,
       PORT: String(port),
       NODE_ENV: 'test',
+      // Tests always run against a throwaway SQLite file, even when the
+      // developer shell has a Supabase URL configured.
+      DATABASE_URL: '',
+      SUPABASE_DB_URL: '',
+      DATABASE_MIGRATION_URL: '',
+      // Never write test uploads to a real Supabase bucket.
+      SUPABASE_URL: '',
+      SUPABASE_SERVICE_ROLE_KEY: '',
+      SUPABASE_SERVICE_KEY: '',
+      UPLOAD_DIR: path.join(TEST_DIR, 'uploads'),
       DB_FILE,
       APP_ORIGIN: baseUrl,
       BCRYPT_ROUNDS: '10',
@@ -264,6 +274,63 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
     assert.equal(stats.status, 200);
     assert.ok(stats.json.stats.users >= NEW_ROLES.length);
     assert.ok(Array.isArray(stats.json.roles));
+    assert.equal(typeof stats.json.stats.companies, 'number');
+    assert.equal(typeof stats.json.stats.recruiters, 'number');
+    assert.equal(typeof stats.json.stats.trainingInstitutes, 'number');
+    assert.equal(typeof stats.json.stats.pendingApprovals, 'number');
+
+    const organizations = await api('/api/admin/organizations', { cookie: cookies.admin });
+    assert.equal(organizations.status, 200);
+    assert.ok(Array.isArray(organizations.json.organizations));
+    assert.ok(organizations.json.organizations.some((org) => org.role === 'company'));
+    const studentOrganizations = await api('/api/admin/organizations', {
+      cookie: cookies.student
+    });
+    assert.equal(studentOrganizations.status, 403);
+  });
+
+  await t.test('professional profile can be edited from settings', async () => {
+    const saved = await api('/api/profile', {
+      method: 'PATCH',
+      cookie: cookies.student,
+      body: {
+        profession: 'optometrist',
+        qualifications: ['Bachelor of Optometry'],
+        workplaceType: 'eye_hospital',
+        organizationName: 'Feature Eye Hospital',
+        workState: 'Maharashtra',
+        workDistrict: 'Pune',
+        workCity: 'Pune',
+        state: 'Maharashtra',
+        district: 'Pune',
+        city: 'Pune',
+        experienceLevel: '1–2 years',
+        about: 'Community optometry and contact lens fitting.'
+      }
+    });
+    assert.equal(saved.status, 200, saved.text);
+    assert.equal(saved.json.user.professional.profession, 'optometrist');
+    assert.deepEqual(saved.json.user.professional.qualifications, ['Bachelor of Optometry']);
+    assert.equal(saved.json.user.professional.organizationName, 'Feature Eye Hospital');
+    assert.equal(saved.json.user.professional.workCity, 'Pune');
+    assert.equal(saved.json.user.professional.about, 'Community optometry and contact lens fitting.');
+    assert.equal(saved.json.user.profileCompleted, true);
+    assert.doesNotMatch(saved.text, /enc:v1:/);
+
+    const invalid = await api('/api/profile', {
+      method: 'PATCH',
+      cookie: cookies.student,
+      body: {
+        profession: 'optometrist',
+        qualifications: ['Made-up qualification'],
+        workplaceType: 'eye_hospital',
+        organizationName: 'Feature Eye Hospital',
+        workState: 'Maharashtra',
+        workCity: 'Pune'
+      }
+    });
+    assert.equal(invalid.status, 400);
+    assert.ok(invalid.json.fields && invalid.json.fields.qualifications);
   });
 
   await t.test('posts support create, edit, likes, comments, replies and delete', async () => {
@@ -434,24 +501,15 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
     });
     assert.equal(studentAttempt.status, 403);
 
-    // Companies, trainers and recruiters can publish immediately as unverified employers.
-    const unverified = await api('/api/jobs', {
+    // An eligible role still needs administrator approval before publishing.
+    const unapproved = await api('/api/jobs', {
       method: 'POST',
       cookie: cookies.company,
       body: jobBody({ title: 'Locum Optometrist' })
     });
-    assert.equal(unverified.status, 201);
-    assert.equal(unverified.json.job.isVerified, false);
-    const unverifiedJobId = unverified.json.job.id;
+    assert.equal(unapproved.status, 403);
+    assert.match(unapproved.json.error, /approved by an administrator/i);
 
-    const closeUnverified = await api(`/api/jobs/${unverifiedJobId}`, {
-      method: 'PATCH',
-      cookie: cookies.company,
-      body: { status: 'closed' }
-    });
-    assert.equal(closeUnverified.status, 200);
-
-    // Verification is requested separately and still needs administrator review.
     const request = await api('/api/jobs/permission/request', {
       method: 'POST',
       cookie: cookies.company,
@@ -460,18 +518,14 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
     assert.equal(request.status, 201);
     assert.equal(request.json.status, 'pending');
 
+    // Pending approval does not grant publishing access.
     const pendingPost = await api('/api/jobs', {
       method: 'POST',
       cookie: cookies.company,
       body: jobBody({ title: 'Optical Assistant' })
     });
-    assert.equal(pendingPost.status, 201);
-    assert.equal(pendingPost.json.job.isVerified, false);
-    await api(`/api/jobs/${pendingPost.json.job.id}`, {
-      method: 'PATCH',
-      cookie: cookies.company,
-      body: { status: 'closed' }
-    });
+    assert.equal(pendingPost.status, 403);
+    assert.match(pendingPost.json.error, /approved by an administrator/i);
 
     const approve = await api(`/api/admin/job-permissions/${ids.company}`, {
       method: 'PATCH',
@@ -489,7 +543,24 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
     });
     assert.equal(firstJob.status, 201);
     assert.equal(firstJob.json.job.isVerified, true);
+    assert.equal(firstJob.json.job.status, 'pending');
     const firstJobId = firstJob.json.job.id;
+
+    // The publisher cannot bypass administrator review.
+    const selfActivate = await api(`/api/jobs/${firstJobId}`, {
+      method: 'PATCH',
+      cookie: cookies.company,
+      body: { status: 'active' }
+    });
+    assert.equal(selfActivate.status, 403);
+
+    const approveFirst = await api(`/api/admin/jobs/${firstJobId}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'approve' }
+    });
+    assert.equal(approveFirst.status, 200);
+    assert.equal(approveFirst.json.job.status, 'active');
 
     const limited = await api('/api/jobs', {
       method: 'POST',
@@ -513,7 +584,16 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
       body: jobBody({ title: 'Optical Lab Technician' })
     });
     assert.equal(secondJob.status, 201);
+    assert.equal(secondJob.json.job.status, 'pending');
     const secondJobId = secondJob.json.job.id;
+
+    const approveSecond = await api(`/api/admin/jobs/${secondJobId}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'approve' }
+    });
+    assert.equal(approveSecond.status, 200);
+    assert.equal(approveSecond.json.job.status, 'active');
 
     const publicList = await api('/api/jobs', { cookie: cookies.student });
     assert.equal(publicList.status, 200);
@@ -583,6 +663,34 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
     const actions = await api('/api/admin/actions', { cookie: cookies.admin });
     assert.equal(actions.status, 200);
     assert.ok(actions.json.actions.length >= 1);
+  });
+
+  await t.test('admin organization review and static panel are admin-only', async () => {
+    const forbidden = await api('/api/admin/organizations', { cookie: cookies.student });
+    assert.equal(forbidden.status, 403);
+
+    const organizations = await api('/api/admin/organizations', { cookie: cookies.admin });
+    assert.equal(organizations.status, 200);
+    const company = organizations.json.organizations.find((item) => item.id === ids.company);
+    assert.ok(company);
+    assert.equal(company.role, 'company');
+    assert.equal(company.permissionStatus, 'approved');
+    assert.ok(company.totalJobs >= 2);
+
+    const filtered = await api('/api/admin/organizations?role=trainer', {
+      cookie: cookies.admin
+    });
+    assert.equal(filtered.status, 200);
+    assert.ok(filtered.json.organizations.every((item) => item.role === 'trainer'));
+
+    // The standalone design panel must never be reachable by the public or by
+    // normal members, and the real /admin app stays protected.
+    const anonymousPanel = await api('/admin-panel/');
+    assert.equal(anonymousPanel.status, 302);
+    const memberPanel = await api('/admin-panel/', { cookie: cookies.student });
+    assert.equal(memberPanel.status, 302);
+    const adminPanel = await api('/admin-panel/', { cookie: cookies.admin });
+    assert.equal(adminPanel.status, 200);
   });
 
   await t.test('admin can change login credentials securely', async () => {

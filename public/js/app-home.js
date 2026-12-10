@@ -146,6 +146,7 @@
           <h1>Welcome back, ${App.esc(window.OC.firstName(user.name))}</h1>
           <p>Your professional home for optometry, opticianry, optical retail and recruitment.</p>
         </div>
+        ${window.OCRole ? window.OCRole.dashboard(user, { counts }) : ''}
         ${composerCard(user)}
         <div class="feed" data-feed>
           <div class="app-loading"><span class="spinner spinner-dark" aria-hidden="true"></span><span>Loading community posts…</span></div>

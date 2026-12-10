@@ -60,6 +60,7 @@ function readArg(name) {
     console.log(`Admin account created for ${email}`);
   }
 
+  await db.close?.();
   process.exit(0);
 })().catch((error) => {
   console.error(error && error.message ? error.message : error);

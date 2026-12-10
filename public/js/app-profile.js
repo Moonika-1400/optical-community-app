@@ -271,6 +271,7 @@
       <div class="profile-layout">
         <div class="profile-main">
           ${profileDetails(profile, isOrganization)}
+          ${window.OCRole ? window.OCRole.profilePanel(profile, { demo: false }) : ''}
           ${isOrganization ? orgJobsSection(jobs, isSelf) : ''}
           <section class="feed-card profile-posts">
             <div class="section-head-row"><h2>${isOrganization ? 'Updates' : 'Activity'}</h2>${isSelf ? '<a href="/create">New post</a>' : ''}</div>
@@ -340,9 +341,143 @@
     </label>`;
   }
 
+  function settingsSelect(name, label, items, current, { placeholder = '', required = false } = {}) {
+    return `<label class="field">
+      <span class="field-label">${App.esc(label)}</span>
+      <select name="${name}"${required ? ' required' : ''}>
+        ${placeholder ? `<option value="">${App.esc(placeholder)}</option>` : ''}
+        ${items
+          .map(
+            (item) =>
+              `<option value="${App.escAttr(item.value)}"${item.value === current ? ' selected' : ''}>${App.esc(item.label)}</option>`
+          )
+          .join('')}
+      </select>
+    </label>`;
+  }
+
+  function stateField(name, label, value, attributes = '') {
+    return `<label class="field"${attributes}>
+      <span class="field-label">${App.esc(label)}</span>
+      <input type="text" name="${name}" list="professionalStates" maxlength="80" value="${App.escAttr(value || '')}">
+    </label>`;
+  }
+
+  // Edits the EyeConnect professional fields collected by the registration
+  // wizard. The save goes through the same validation and encryption rules.
+  function professionalCard(user, options) {
+    if (!options) {
+      return `<section class="feed-card settings-card settings-card-wide">
+        <div class="settings-card-head"><h2>Professional profile</h2></div>
+        <p class="form-help">The professional options could not load. Reload the page to edit them.</p>
+      </section>`;
+    }
+
+    const pro = user.professional || {};
+    return `<section class="feed-card settings-card settings-card-wide">
+      <div class="settings-card-head">
+        <h2>Professional profile</h2>
+        <span>Shown in the directory</span>
+      </div>
+      <p class="form-help settings-note">Change your profession, qualification or workplace at any time. Your phone number and free-text answers stay encrypted.</p>
+      <form data-professional-form>
+        <div class="form-grid">
+          ${settingsSelect(
+            'profession',
+            'Profession',
+            options.professions.map((item) => ({ value: item.id, label: item.label })),
+            pro.profession,
+            { placeholder: 'Select your profession', required: true }
+          )}
+          <label class="field" data-profession-other hidden>
+            <span class="field-label">Please specify your profession</span>
+            <input type="text" name="professionOther" maxlength="120" value="${App.escAttr(pro.professionOther || '')}">
+          </label>
+          <div class="field field-full" data-qualification-field hidden>
+            <span class="field-label">Qualification / subcategory</span>
+            <p class="form-help" data-qualification-hint></p>
+            <div class="settings-choices" data-qualification-choices></div>
+          </div>
+          <label class="field" data-qualification-other hidden>
+            <span class="field-label">Please specify your qualification</span>
+            <input type="text" name="qualificationOther" maxlength="120" value="${App.escAttr(pro.qualificationOther || '')}">
+          </label>
+          ${settingsSelect(
+            'workplaceType',
+            'Where are you currently working?',
+            options.workplaceTypes.map((item) => ({ value: item.id, label: item.label })),
+            pro.workplaceType,
+            { placeholder: 'Select a workplace type', required: true }
+          )}
+          <label class="field" data-workplace-other hidden>
+            <span class="field-label">Please specify your workplace type</span>
+            <input type="text" name="workplaceOther" maxlength="120" value="${App.escAttr(pro.workplaceOther || '')}">
+          </label>
+          <label class="field field-full" data-work-organization hidden>
+            <span class="field-label">Organization / hospital / shop name</span>
+            <input type="text" name="organizationName" maxlength="140" value="${App.escAttr(pro.organizationName || '')}">
+          </label>
+          ${stateField('workState', 'Work state', pro.workState, ' data-work-location hidden')}
+          <label class="field" data-work-location hidden>
+            <span class="field-label">Work district</span>
+            <input type="text" name="workDistrict" maxlength="80" value="${App.escAttr(pro.workDistrict || '')}">
+          </label>
+          <label class="field" data-work-location hidden>
+            <span class="field-label">Work city or town</span>
+            <input type="text" name="workCity" maxlength="80" value="${App.escAttr(pro.workCity || '')}">
+          </label>
+          <label class="field field-full" data-study hidden>
+            <span class="field-label">College / institution name</span>
+            <input type="text" name="studyCollege" maxlength="140" value="${App.escAttr(pro.studyCollege || '')}">
+          </label>
+          ${stateField('studyState', 'Study state', pro.studyState, ' data-study hidden')}
+          <label class="field" data-study hidden>
+            <span class="field-label">Study district</span>
+            <input type="text" name="studyDistrict" maxlength="80" value="${App.escAttr(pro.studyDistrict || '')}">
+          </label>
+          <label class="field" data-study hidden>
+            <span class="field-label">Study city or town</span>
+            <input type="text" name="studyCity" maxlength="80" value="${App.escAttr(pro.studyCity || '')}">
+          </label>
+          <div class="field field-full"><span class="field-label">Current location</span></div>
+          ${stateField('state', 'Current state', pro.state)}
+          <label class="field">
+            <span class="field-label">Current district</span>
+            <input type="text" name="district" maxlength="80" value="${App.escAttr(pro.district || '')}">
+          </label>
+          <label class="field">
+            <span class="field-label">Current city or town</span>
+            <input type="text" name="city" maxlength="80" value="${App.escAttr(pro.city || '')}">
+          </label>
+          ${settingsSelect(
+            'experienceLevel',
+            'Experience',
+            options.experienceLevels.map((label) => ({ value: label, label })),
+            pro.experienceLevel,
+            { placeholder: 'Select experience' }
+          )}
+          ${settingsTextarea('about', 'About your professional work', pro.about, { rows: 3, maxlength: 1000 })}
+        </div>
+        <p class="form-alert form-alert-error" data-professional-error hidden></p>
+        <div class="settings-actions">
+          <button type="submit" class="btn btn-primary">Save professional details</button>
+        </div>
+      </form>
+      <datalist id="professionalStates">
+        ${options.states.map((state) => `<option value="${App.escAttr(state)}"></option>`).join('')}
+      </datalist>
+    </section>`;
+  }
+
   App.pages.settings = async function settings() {
     const user = App.state.user;
     const isOrg = ORG_ROLES.includes(user.role);
+    let professionalOptions = null;
+    try {
+      professionalOptions = await App.api('/api/registration/options');
+    } catch {
+      professionalOptions = null;
+    }
 
     App.render(`<div class="settings-layout">
       <div class="page-head">
@@ -437,12 +572,165 @@
             <button type="button" class="btn btn-ghost btn-sm danger-text" data-logout-all>Log out everywhere</button>
           </section>
         </aside>
+
+        ${professionalCard(user, professionalOptions)}
       </div>
     </div>`);
     document.title = 'Settings — Optical Community';
 
     setupSettingsForm(user);
+    if (professionalOptions) setupProfessionalForm(user, professionalOptions);
   };
+
+  function setupProfessionalForm(user, options) {
+    const form = document.querySelector('[data-professional-form]');
+    if (!form) return;
+
+    const pro = user.professional || {};
+    const errorBox = form.querySelector('[data-professional-error]');
+    const professionSelect = form.elements.profession;
+    const workplaceSelect = form.elements.workplaceType;
+    const professionOther = form.querySelector('[data-profession-other]');
+    const qualificationField = form.querySelector('[data-qualification-field]');
+    const qualificationList = form.querySelector('[data-qualification-choices]');
+    const qualificationHint = form.querySelector('[data-qualification-hint]');
+    const qualificationOther = form.querySelector('[data-qualification-other]');
+    const workplaceOther = form.querySelector('[data-workplace-other]');
+    const organization = form.querySelector('[data-work-organization]');
+    const workLocations = Array.from(form.querySelectorAll('[data-work-location]'));
+    const studyFields = Array.from(form.querySelectorAll('[data-study]'));
+    const savedQualifications = new Set(pro.qualifications || []);
+
+    function valueOf(name) {
+      const field = form.elements[name];
+      return field && typeof field.value === 'string' ? field.value.trim() : '';
+    }
+
+    function selectedProfession() {
+      return options.professions.find((item) => item.id === professionSelect.value) || null;
+    }
+
+    function checkedQualifications() {
+      return Array.from(qualificationList.querySelectorAll('input:checked')).map(
+        (input) => input.value
+      );
+    }
+
+    function updateQualificationOther() {
+      const isOther = checkedQualifications().includes('Other');
+      qualificationOther.hidden = !isOther;
+      if (!isOther) {
+        const input = form.elements.qualificationOther;
+        if (input) input.value = '';
+      }
+    }
+
+    function renderQualifications(keepSaved) {
+      const profession = selectedProfession();
+      const items = profession ? profession.qualifications : [];
+      if (items.length === 0) {
+        qualificationField.hidden = true;
+        qualificationList.innerHTML = '';
+        qualificationOther.hidden = true;
+        return;
+      }
+      qualificationField.hidden = false;
+      qualificationHint.textContent = profession.multi
+        ? 'Choose one or more business types.'
+        : 'Choose the qualification that matches your profession.';
+      const type = profession.multi ? 'checkbox' : 'radio';
+      qualificationList.innerHTML = items
+        .map(
+          (label) => `<label class="settings-choice">
+            <input type="${type}" name="qualifications" value="${App.escAttr(label)}"${
+              keepSaved && savedQualifications.has(label) ? ' checked' : ''
+            }>
+            <span>${App.esc(label)}</span>
+          </label>`
+        )
+        .join('');
+      updateQualificationOther();
+    }
+
+    function updateVisibility() {
+      const profession = selectedProfession();
+      professionOther.hidden = !(profession && profession.manual);
+
+      const workplace = workplaceSelect.value;
+      workplaceOther.hidden = workplace !== 'other';
+      organization.hidden = !workplace || ['not_working', 'student', 'self_employed', 'other'].includes(workplace);
+      const showLocation = Boolean(workplace) && workplace !== 'not_working';
+      workLocations.forEach((field) => {
+        field.hidden = !showLocation;
+      });
+      const isStudent = workplace === 'student';
+      studyFields.forEach((field) => {
+        field.hidden = !isStudent;
+      });
+    }
+
+    function buildBody() {
+      const workVisible = workLocations.some((field) => !field.hidden);
+      const studyVisible = studyFields.some((field) => !field.hidden);
+      return {
+        profession: valueOf('profession'),
+        professionOther: professionOther.hidden ? '' : valueOf('professionOther'),
+        qualifications: checkedQualifications(),
+        qualificationOther: qualificationOther.hidden ? '' : valueOf('qualificationOther'),
+        workplaceType: valueOf('workplaceType'),
+        workplaceOther: workplaceOther.hidden ? '' : valueOf('workplaceOther'),
+        organizationName: organization.hidden ? '' : valueOf('organizationName'),
+        workState: workVisible ? valueOf('workState') : '',
+        workDistrict: workVisible ? valueOf('workDistrict') : '',
+        workCity: workVisible ? valueOf('workCity') : '',
+        studyCollege: studyVisible ? valueOf('studyCollege') : '',
+        studyState: studyVisible ? valueOf('studyState') : '',
+        studyDistrict: studyVisible ? valueOf('studyDistrict') : '',
+        studyCity: studyVisible ? valueOf('studyCity') : '',
+        state: valueOf('state'),
+        district: valueOf('district'),
+        city: valueOf('city'),
+        experienceLevel: valueOf('experienceLevel'),
+        about: valueOf('about')
+      };
+    }
+
+    professionSelect.addEventListener('change', () => {
+      renderQualifications(false);
+      updateVisibility();
+    });
+    workplaceSelect.addEventListener('change', updateVisibility);
+    qualificationList.addEventListener('change', (event) => {
+      if (event.target.name === 'qualifications') updateQualificationOther();
+    });
+
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const submit = form.querySelector('[type="submit"]');
+      submit.disabled = true;
+      errorBox.hidden = true;
+      try {
+        const data = await App.api('/api/profile', { method: 'PATCH', body: buildBody() });
+        App.state.user = data.user;
+        await window.OC.refreshAuthNav();
+        App.toast('Your professional details have been saved.');
+        if (data.user.professional) {
+          savedQualifications.clear();
+          data.user.professional.qualifications.forEach((item) => savedQualifications.add(item));
+        }
+      } catch (error) {
+        const message = Object.values(error.fields || {})[0] || error.message;
+        errorBox.textContent = message;
+        errorBox.hidden = false;
+        errorBox.scrollIntoView({ block: 'center' });
+      } finally {
+        submit.disabled = false;
+      }
+    });
+
+    renderQualifications(true);
+    updateVisibility();
+  }
 
   function setupSettingsForm(user) {
     const form = document.querySelector('[data-profile-form]');

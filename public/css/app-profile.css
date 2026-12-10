@@ -312,6 +312,49 @@
   justify-content: flex-end;
 }
 
+.settings-card-wide {
+  grid-column: 1 / -1;
+}
+
+.settings-note {
+  margin: -6px 0 16px;
+}
+
+.settings-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.settings-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 12px;
+  color: #40566d;
+  background: #f7fbff;
+  border: 1px solid #d4e2f0;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.settings-choice input {
+  accent-color: var(--blue-600);
+  cursor: pointer;
+}
+
+.settings-choice input:checked + span {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+@media (max-width: 900px) {
+  .settings-card-wide {
+    grid-column: auto;
+  }
+}
+
 .settings-side {
   position: sticky;
   top: 84px;

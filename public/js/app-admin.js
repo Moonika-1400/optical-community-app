@@ -9,6 +9,7 @@
   const TABS = [
     { id: 'overview', label: 'Overview' },
     { id: 'users', label: 'People' },
+    { id: 'organizations', label: 'Organizations' },
     { id: 'access', label: 'Publisher access' },
     { id: 'jobs', label: 'Jobs' },
     { id: 'courses', label: 'Courses' },
@@ -104,6 +105,10 @@
       `${pageHead('Platform overview', 'Live statistics from the Optical Community database.')}
       <div class="stat-grid">
         ${statCard('Members', stats.users, `${stats.activeUsers} active · ${stats.blockedUsers} blocked`)}
+        ${statCard('Companies', stats.companies)}
+        ${statCard('Recruiters', stats.recruiters)}
+        ${statCard('Training institutes', stats.trainingInstitutes)}
+        ${statCard('Pending approvals', stats.pendingApprovals, `${stats.pendingPermissions} publisher · ${stats.pendingJobs} job · ${stats.openReports} report`)}
         ${statCard('New members (7 days)', stats.newUsers7d)}
         ${statCard('Posts', stats.posts, `${stats.posts7d} in the last 7 days`)}
         ${statCard('Comments', stats.comments)}
@@ -154,6 +159,7 @@
       </div>
       <div class="admin-quick">
         <a href="/admin?tab=users">Manage people</a>
+        <a href="/admin?tab=organizations">Review organizations</a>
         <a href="/admin?tab=access">Review publisher access</a>
         <a href="/admin?tab=jobs">Moderate jobs</a>
         <a href="/admin?tab=courses">Manage courses</a>
@@ -273,6 +279,85 @@
   }
 
   // ---------------------------------------------------------------------------
+  // Organizations (companies, recruiters and training institutes)
+  // ---------------------------------------------------------------------------
+
+  function organizationRows(organizations) {
+    return organizations
+      .map(
+        (org) => `<tr data-access-row>
+          <td>
+            <div class="admin-person">
+              ${App.avatar(org, 'app-avatar-sm')}
+              <span>
+                <strong>${App.esc(org.organizationName || org.name)}</strong>
+                <small>${App.esc(org.name)} · ${App.esc(org.location || 'Location not set')}</small>
+              </span>
+            </div>
+          </td>
+          <td>${App.esc(org.roleLabel)}</td>
+          <td>
+            <a href="mailto:${App.escAttr(org.email)}">${App.esc(org.email)}</a>
+            ${org.website ? `<small><a href="${App.escAttr(org.website)}" target="_blank" rel="noopener noreferrer">Website</a></small>` : ''}
+          </td>
+          <td>
+            ${statusBadge(org.isBlocked ? 'blocked' : org.permissionStatus)}
+            ${org.companySize ? `<small>${App.esc(org.companySize)}</small>` : ''}
+          </td>
+          <td class="num">${org.activeJobs}<small>${org.totalJobs} total</small></td>
+          <td class="admin-actions-cell">
+            ${org.permissionStatus === 'approved'
+              ? `<button class="btn btn-ghost btn-xs danger-text" data-access-action="revoke" data-id="${org.id}">Revoke access</button>`
+              : `<button class="btn btn-ghost btn-xs" data-access-action="approve" data-id="${org.id}">Approve publishing</button>`}
+            ${org.permissionStatus === 'pending'
+              ? `<button class="btn btn-ghost btn-xs danger-text" data-access-action="reject" data-id="${org.id}">Reject</button>`
+              : ''}
+            ${org.isBlocked
+              ? `<button class="btn btn-ghost btn-xs" data-admin-user="unblock" data-id="${org.id}">Unblock</button>`
+              : `<button class="btn btn-ghost btn-xs danger-text" data-admin-user="block" data-id="${org.id}">Block</button>`}
+          </td>
+        </tr>`
+      )
+      .join('');
+  }
+
+  async function renderOrganizations(query) {
+    const search = query.get('search') || '';
+    const role = query.get('role') || '';
+    const params = new URLSearchParams();
+    if (search) params.set('search', search);
+    if (role) params.set('role', role);
+    const data = await App.api(`/api/admin/organizations?${params}`);
+    const organizations = data.organizations || [];
+
+    return adminShell(
+      'organizations',
+      `${pageHead('Organizations', `${organizations.length} compan${organizations.length === 1 ? 'y' : 'ies'}, recruiter or training institute account${organizations.length === 1 ? '' : 's'} shown. Review details and manage publishing approval.`)}
+      <section class="admin-card">
+        <form class="admin-filters" method="get" action="/admin">
+          <input type="hidden" name="tab" value="organizations">
+          <input type="search" name="search" value="${App.escAttr(search)}" placeholder="Search name, email or organization" aria-label="Search organizations">
+          <select name="role" aria-label="Filter by organization type">
+            <option value="">All organizations</option>
+            <option value="company"${role === 'company' ? ' selected' : ''}>Companies</option>
+            <option value="recruiter"${role === 'recruiter' ? ' selected' : ''}>Recruiters</option>
+            <option value="trainer"${role === 'trainer' ? ' selected' : ''}>Training institutes</option>
+          </select>
+          <button class="btn btn-primary btn-sm" type="submit">Filter</button>
+        </form>
+        <div class="admin-table-wrap">
+          <table class="admin-table">
+            <thead><tr><th>Organization</th><th>Type</th><th>Contact</th><th>Status</th><th class="num">Jobs</th><th>Actions</th></tr></thead>
+            <tbody>
+              ${organizations.length ? organizationRows(organizations) : '<tr><td colspan="6" class="admin-empty">No organizations match these filters.</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </section>`
+    );
+  }
+
+  // ---------------------------------------------------------------------------
   // Publisher access
   // ---------------------------------------------------------------------------
 
@@ -339,8 +424,8 @@
     let jobLimit;
     if (action === 'approve') {
       const row = button.closest('[data-access-row]');
-      const input = row.querySelector('[data-limit-input]');
-      const raw = input.value.trim();
+      const input = row ? row.querySelector('[data-limit-input]') : null;
+      const raw = input ? input.value.trim() : '';
       if (raw !== '') {
         const parsed = Number.parseInt(raw, 10);
         if (!Number.isFinite(parsed) || parsed < 0) {
@@ -392,14 +477,14 @@
 
     return adminShell(
       'jobs',
-      `${pageHead('Job moderation', `${jobs.length} listing${jobs.length === 1 ? '' : 's'} shown. Close, remove or restore any job.`)}
+      `${pageHead('Job moderation', `${jobs.length} listing${jobs.length === 1 ? '' : 's'} shown. Approve pending posts, close, remove or restore any job.`)}
       <section class="admin-card">
         <form class="admin-filters" method="get" action="/admin">
           <input type="hidden" name="tab" value="jobs">
           <input type="search" name="search" value="${App.escAttr(search)}" placeholder="Search job title or organization" aria-label="Search jobs">
           <select name="status" aria-label="Filter job status">
             <option value="">Any status</option>
-            ${['active', 'closed', 'removed']
+            ${['pending', 'active', 'closed', 'removed']
               .map(
                 (value) =>
                   `<option value="${value}"${status === value ? ' selected' : ''}>${value[0].toUpperCase() + value.slice(1)}</option>`
@@ -421,8 +506,13 @@
                         <td>${statusBadge(job.effectiveStatus || job.status)}${job.isVerified ? '' : ' <span class="status-badge status-pending">Unverified</span>'}</td>
                         <td>${App.esc(App.fullDate(job.createdAt))}</td>
                         <td class="admin-actions-cell">
-                          ${job.status === 'removed' ? `<button class="btn btn-ghost btn-xs" data-admin-job="restore" data-id="${job.id}">Restore</button>` : `<button class="btn btn-ghost btn-xs" data-admin-job="close" data-id="${job.id}">Close</button>`}
-                          ${job.status === 'removed' ? '' : `<button class="btn btn-ghost btn-xs danger-text" data-admin-job="remove" data-id="${job.id}">Remove</button>`}
+                          ${job.status === 'pending'
+                            ? `<button class="btn btn-primary btn-xs" data-admin-job="approve" data-id="${job.id}">Approve</button>
+                               <button class="btn btn-ghost btn-xs danger-text" data-admin-job="reject" data-id="${job.id}">Reject</button>`
+                            : job.status === 'removed'
+                              ? `<button class="btn btn-ghost btn-xs" data-admin-job="restore" data-id="${job.id}">Restore</button>`
+                              : `<button class="btn btn-ghost btn-xs" data-admin-job="close" data-id="${job.id}">Close</button>`}
+                          ${job.status === 'removed' || job.status === 'pending' ? '' : `<button class="btn btn-ghost btn-xs danger-text" data-admin-job="remove" data-id="${job.id}">Remove</button>`}
                         </td>
                       </tr>`
                     )
@@ -770,6 +860,7 @@
     let html;
     try {
       if (tab === 'users') html = await renderUsers(query);
+      else if (tab === 'organizations') html = await renderOrganizations(query);
       else if (tab === 'access') html = await renderAccess(query);
       else if (tab === 'jobs') html = await renderJobs(query);
       else if (tab === 'courses') html = await renderCourses(query);
@@ -807,7 +898,9 @@
       const labels = {
         close: 'Close this job listing? It will stop accepting applications.',
         remove: 'Remove this job listing from the platform?',
-        restore: 'Restore this job listing as active?'
+        restore: 'Restore this job listing as active?',
+        approve: 'Approve this job listing? It will become publicly visible.',
+        reject: 'Reject this job listing? The publisher will be notified.'
       };
       const confirmed = await App.confirm(labels[action], {
         title: 'Moderate job',

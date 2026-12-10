@@ -65,13 +65,13 @@
   }
 
   function clearAllErrors() {
-    clearFieldError('email');
+    clearFieldError('identifier');
     clearFieldError('password');
     clearAlert();
   }
 
   function focusFirstError(errors) {
-    const first = ['email', 'password'].find((name) => errors[name]);
+    const first = ['identifier', 'password'].find((name) => errors[name]);
     if (!first) return;
     form.querySelector(`[data-field="${first}"] input`)?.focus();
   }
@@ -92,17 +92,25 @@
     clearAllErrors();
 
     const formData = new FormData(form);
-    const email = String(formData.get('email') || '').trim();
+    const identifier = String(formData.get('identifier') || '').trim();
     const password = String(formData.get('password') || '');
     const remember = formData.get('remember') === 'on';
+    const isEmail = identifier.includes('@');
+    const phoneDigits = identifier.replace(/\D/g, '');
     const errors = {};
 
-    if (!emailPattern.test(email)) errors.email = 'Enter a valid email address.';
+    if (!identifier) {
+      errors.identifier = 'Enter your email or mobile number.';
+    } else if (isEmail && !emailPattern.test(identifier)) {
+      errors.identifier = 'Enter a valid email address.';
+    } else if (!isEmail && phoneDigits.length < 6) {
+      errors.identifier = 'Enter a valid mobile number.';
+    }
     if (!password) errors.password = 'Enter your password.';
 
     if (Object.keys(errors).length > 0) {
       Object.entries(errors).forEach(([name, message]) => setFieldError(name, message));
-      showAlert('Enter your email address and password to continue.');
+      showAlert('Enter your email or mobile number and password to continue.');
       focusFirstError(errors);
       return;
     }
@@ -112,14 +120,15 @@
     try {
       const data = await window.OC.api('/api/login', {
         method: 'POST',
-        body: { email, password, remember }
+        body: { identifier, password, remember }
       });
       const nextPath = params.get('next') ? safeNextPath() : (data?.user?.isAdmin ? '/admin' : '/dashboard');
       window.location.replace(nextPath);
     } catch (error) {
       if (error.fields) {
         Object.entries(error.fields).forEach(([name, message]) => {
-          if (name === 'email' || name === 'password') setFieldError(name, message);
+          if (name === 'email' || name === 'identifier') setFieldError('identifier', message);
+          else if (name === 'password') setFieldError(name, message);
         });
       }
       showAlert(error.message || 'We could not log you in. Please try again.');
@@ -129,7 +138,7 @@
   });
 
   form.addEventListener('input', (event) => {
-    if (event.target.name === 'email' || event.target.name === 'password') {
+    if (event.target.name === 'identifier' || event.target.name === 'password') {
       clearFieldError(event.target.name);
     }
     clearAlert();
