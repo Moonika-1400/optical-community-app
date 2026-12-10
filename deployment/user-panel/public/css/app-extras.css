@@ -1,0 +1,726 @@
+/* =========================================================
+   Optical Community — messaging, learning and live classes
+   Additive components built on the shared design tokens.
+   ========================================================= */
+
+/* ---------------------------------------------------------
+   Chat
+   --------------------------------------------------------- */
+
+.chat-layout {
+  display: grid;
+  grid-template-columns: 320px minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.chat-panel {
+  overflow: hidden;
+  background: var(--white);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-xs);
+}
+
+.chat-panel-head {
+  display: flex;
+  padding: 14px 16px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.chat-panel-head h1,
+.chat-panel-head h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.02rem;
+}
+
+.chat-list {
+  max-height: calc(100vh - 250px);
+  overflow-y: auto;
+}
+
+.chat-list-item {
+  display: flex;
+  padding: 12px 14px;
+  align-items: center;
+  gap: 10px;
+  color: inherit;
+  border-bottom: 1px solid var(--line);
+  text-decoration: none;
+}
+
+.chat-list-item:hover,
+.chat-list-item.is-active {
+  background: var(--sky-50);
+}
+
+.chat-list-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.chat-list-copy strong {
+  display: block;
+  font-size: 0.88rem;
+}
+
+.chat-list-copy span {
+  display: block;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 0.76rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-unread {
+  display: grid;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  place-items: center;
+  color: #fff;
+  background: var(--blue-600);
+  border-radius: 10px;
+  font-size: 0.68rem;
+  font-weight: 700;
+}
+
+.chat-thread {
+  display: flex;
+  min-height: 540px;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--white);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-xs);
+}
+
+.chat-thread-head {
+  display: flex;
+  padding: 12px 16px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.chat-thread-head strong {
+  display: block;
+  font-size: 0.94rem;
+}
+
+.chat-thread-head span {
+  color: var(--muted);
+  font-size: 0.76rem;
+}
+
+.chat-messages {
+  display: flex;
+  max-height: 52vh;
+  min-height: 300px;
+  padding: 16px;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  background: #f7fafd;
+}
+
+.chat-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.chat-row.is-mine {
+  justify-content: flex-end;
+}
+
+.chat-bubble {
+  max-width: min(420px, 80%);
+  padding: 9px 12px;
+  background: var(--white);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  font-size: 0.87rem;
+  overflow-wrap: anywhere;
+}
+
+.chat-row.is-mine .chat-bubble {
+  color: #fff;
+  background: var(--blue-600);
+  border-color: transparent;
+}
+
+.chat-bubble img,
+.chat-bubble video {
+  display: block;
+  max-width: 100%;
+  margin-top: 6px;
+  border-radius: 8px;
+}
+
+.chat-file {
+  display: flex;
+  margin-top: 4px;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.chat-meta {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 0.68rem;
+}
+
+.chat-row.is-mine .chat-meta {
+  color: rgba(255, 255, 255, 0.78);
+  text-align: right;
+}
+
+.chat-composer {
+  display: flex;
+  padding: 10px;
+  align-items: center;
+  gap: 8px;
+  background: var(--white);
+  border-top: 1px solid var(--line);
+}
+
+.chat-composer input[type="text"] {
+  min-width: 0;
+  height: 42px;
+  padding: 0 14px;
+  flex: 1;
+  color: var(--ink);
+  background: #eef4fb;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  font: inherit;
+  font-size: 0.88rem;
+}
+
+.chat-composer input[type="text"]:focus {
+  background: var(--white);
+  border-color: var(--blue-500);
+  outline: 0;
+}
+
+.chat-attach {
+  display: inline-grid;
+  width: 42px;
+  height: 42px;
+  place-items: center;
+  color: var(--muted);
+  background: #eef4fb;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.chat-attach:hover {
+  color: var(--blue-600);
+}
+
+.chat-attach svg {
+  width: 20px;
+  height: 20px;
+}
+
+.chat-pending {
+  padding: 0 14px 8px;
+  color: var(--muted);
+  font-size: 0.74rem;
+}
+
+.chat-picker-list {
+  max-height: 230px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.chat-picker-row {
+  display: flex;
+  padding: 9px 11px;
+  align-items: center;
+  gap: 10px;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+  font-size: 0.86rem;
+}
+
+.chat-picker-row:last-child {
+  border-bottom: 0;
+}
+
+.chat-empty {
+  padding: 32px 16px;
+  color: var(--muted);
+  font-size: 0.86rem;
+  text-align: center;
+}
+
+/* ---------------------------------------------------------
+   Learning
+   --------------------------------------------------------- */
+
+.learning-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 16px;
+}
+
+.learning-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(255px, 1fr));
+  gap: 14px;
+}
+
+.course-card {
+  display: flex;
+  padding: 16px;
+  flex-direction: column;
+  gap: 9px;
+  background: var(--white);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: var(--shadow-xs);
+}
+
+.course-card h3 {
+  margin: 0;
+  font-size: 1rem;
+  line-height: 1.35;
+}
+
+.course-card h3 a {
+  color: var(--navy-900);
+  text-decoration: none;
+}
+
+.course-card .btn {
+  margin-top: auto;
+}
+
+.course-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.course-badge {
+  padding: 3px 9px;
+  color: var(--navy-700);
+  background: var(--sky-100);
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+}
+
+.course-badge.is-price {
+  color: var(--success);
+  background: var(--success-bg);
+}
+
+.course-instructor {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.course-summary {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.82rem;
+  line-height: 1.5;
+}
+
+.course-progress-block {
+  display: flex;
+  margin: 14px 0;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.progress-track {
+  height: 7px;
+  overflow: hidden;
+  background: #e8eff8;
+  border-radius: 999px;
+}
+
+.progress-track i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, var(--blue-500), var(--blue-600));
+}
+
+.lesson-video {
+  width: 100%;
+  border-radius: 12px;
+}
+
+.lesson-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lesson-row {
+  display: flex;
+  padding: 10px 12px;
+  align-items: center;
+  gap: 10px;
+  background: var(--white);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.lesson-row.is-done {
+  background: #f4fbf7;
+  border-color: #bfe6cf;
+}
+
+.lesson-kind {
+  padding: 3px 8px;
+  color: var(--navy-700);
+  background: var(--sky-100);
+  border-radius: 999px;
+  font-size: 0.66rem;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.lesson-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.lesson-copy strong {
+  display: block;
+  font-size: 0.87rem;
+}
+
+.lesson-copy span {
+  color: var(--muted);
+  font-size: 0.74rem;
+}
+
+.lesson-extra {
+  margin: 14px 0;
+}
+
+.lesson-extra video {
+  max-width: 100%;
+}
+
+.pre-wrap {
+  white-space: pre-wrap;
+}
+
+.section-title {
+  margin: 22px 0 12px;
+  color: var(--navy-900);
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+}
+
+/* ---------------------------------------------------------
+   Live classes
+   --------------------------------------------------------- */
+
+.live-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.live-card {
+  display: flex;
+  padding: 16px;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  background: var(--white);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: var(--shadow-xs);
+}
+
+.live-card-main {
+  min-width: 0;
+}
+
+.live-card h3 {
+  margin: 0 0 4px;
+  font-size: 1rem;
+}
+
+.live-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.live-flag {
+  display: inline-flex;
+  padding: 3px 9px;
+  align-items: center;
+  gap: 5px;
+  color: var(--danger);
+  background: var(--danger-bg);
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.live-flag i {
+  width: 7px;
+  height: 7px;
+  background: currentColor;
+  border-radius: 50%;
+}
+
+.live-room {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 330px;
+  gap: 16px;
+  align-items: start;
+}
+
+.live-stage {
+  display: flex;
+  padding: 20px;
+  flex-direction: column;
+  gap: 12px;
+  color: #fff;
+  background: linear-gradient(160deg, var(--navy-900), var(--navy-700));
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
+}
+
+.live-stage h1 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.25rem;
+}
+
+.live-stage p {
+  margin: 0;
+  color: rgba(255, 255, 255, 0.75);
+  font-size: 0.84rem;
+}
+
+.live-stage .btn-secondary {
+  color: var(--navy-900);
+  background: #fff;
+  border-color: #fff;
+}
+
+.live-stage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.live-chat-list {
+  display: flex;
+  max-height: 300px;
+  padding: 12px;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  background: #f7fafd;
+}
+
+.live-chat-item {
+  padding: 7px 10px;
+  background: var(--white);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 0.82rem;
+}
+
+.live-chat-item strong {
+  display: block;
+  color: var(--navy-700);
+  font-size: 0.74rem;
+}
+
+.qa-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.qa-item {
+  padding: 12px 14px;
+  background: var(--white);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.qa-item p {
+  margin: 0 0 6px;
+  font-size: 0.86rem;
+}
+
+.qa-answer {
+  padding: 9px 11px;
+  margin-top: 8px;
+  background: var(--sky-50);
+  border-left: 3px solid var(--blue-500);
+  border-radius: 0 8px 8px 0;
+  font-size: 0.82rem;
+}
+
+.qa-answer form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.qa-answer input {
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px;
+  flex: 1;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  font: inherit;
+  font-size: 0.82rem;
+}
+
+.qa-meta {
+  color: var(--muted);
+  font-size: 0.72rem;
+}
+
+/* ---------------------------------------------------------
+   Certificates
+   --------------------------------------------------------- */
+
+.certificate-card {
+  padding: 36px 28px;
+  text-align: center;
+  background: linear-gradient(160deg, #ffffff, #eef6ff);
+  border: 2px solid var(--navy-800);
+  border-radius: 18px;
+  box-shadow: var(--shadow-sm);
+}
+
+.certificate-seal {
+  display: grid;
+  width: 64px;
+  height: 64px;
+  margin: 0 auto 14px;
+  place-items: center;
+  color: #fff;
+  background: linear-gradient(135deg, var(--blue-500), var(--navy-800));
+  border-radius: 50%;
+  font-family: var(--font-display);
+  font-size: 1.1rem;
+}
+
+.certificate-card h1 {
+  margin: 0 0 6px;
+  font-family: var(--font-display);
+  font-size: 1.5rem;
+}
+
+.certificate-card .certificate-name {
+  margin: 14px 0;
+  color: var(--blue-600);
+  font-family: var(--font-display);
+  font-size: 1.3rem;
+}
+
+.certificate-code {
+  display: inline-block;
+  padding: 6px 12px;
+  margin-top: 14px;
+  color: var(--navy-800);
+  background: var(--sky-100);
+  border-radius: 8px;
+  font-family: monospace;
+  font-size: 0.9rem;
+  letter-spacing: 0.06em;
+}
+
+/* Status colours used by the new application, live class and payment rows. */
+.status-live,
+.status-paid,
+.status-accepted,
+.status-shortlisted {
+  color: var(--success);
+  background: var(--success-bg);
+}
+
+.status-submitted,
+.status-cancelled,
+.status-ended {
+  color: var(--warning);
+  background: #fdf3e3;
+}
+
+.status-refunded,
+.status-failed {
+  color: var(--danger);
+  background: var(--danger-bg);
+}
+
+/* Keep the header comfortable now that Learning and Messages are present. */
+@media (max-width: 1180px) {
+  .app-search {
+    width: min(220px, 20vw);
+  }
+
+  .app-nav > a {
+    min-width: 56px;
+    padding: 0 6px;
+  }
+}
+
+@media (max-width: 980px) {
+  .chat-layout,
+  .live-room {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .chat-list {
+    max-height: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .chat-thread {
+    min-height: 460px;
+  }
+
+  .chat-messages {
+    max-height: 48vh;
+  }
+
+  .live-card {
+    flex-direction: column;
+  }
+
+  .live-stage-actions .btn {
+    width: 100%;
+  }
+}

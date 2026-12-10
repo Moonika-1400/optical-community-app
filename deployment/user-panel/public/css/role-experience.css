@@ -1,0 +1,1221 @@
+/* Optical Community — role experience and Demo Mode
+   Loaded after app.css / app-extras.css so it can build on the existing
+   tokens, cards and buttons without redefining the design system. */
+
+/* ---------------------------------------------------------------------------
+   Demo mode banner
+   --------------------------------------------------------------------------- */
+
+.demo-bar {
+  position: sticky;
+  top: 0;
+  z-index: 60;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 20px;
+  background: #0b1220;
+  color: #e6edf7;
+  font-size: 0.82rem;
+  line-height: 1.35;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.demo-bar strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  font-size: 0.72rem;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #facc15;
+  color: #3f2d00;
+}
+
+.demo-bar p {
+  margin: 0;
+  flex: 1 1 320px;
+  color: #c7d2e4;
+}
+
+.demo-bar-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+}
+
+.demo-bar label {
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #94a6c2;
+}
+
+.demo-bar select {
+  font: inherit;
+  font-size: 0.82rem;
+  padding: 6px 30px 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: #16233a;
+  color: #f1f5fb;
+  max-width: 220px;
+  cursor: pointer;
+}
+
+.demo-bar select:focus-visible {
+  outline: 2px solid #facc15;
+  outline-offset: 2px;
+}
+
+.demo-bar-exit {
+  font-size: 0.8rem;
+  color: #cbd5e1;
+  text-decoration: none;
+  border-bottom: 1px solid rgba(203, 213, 225, 0.4);
+  padding-bottom: 1px;
+}
+
+.demo-bar-exit:hover {
+  color: #fff;
+}
+
+/* Sample / demo chips used anywhere mock content appears. */
+.demo-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  background: #fef3c7;
+  color: #7c4a03;
+  border: 1px solid #fcd34d;
+  white-space: nowrap;
+}
+
+.demo-chip-inline {
+  margin-left: 8px;
+  vertical-align: middle;
+}
+
+.demo-note {
+  margin: 10px 0 0;
+  font-size: 0.78rem;
+  color: var(--ink-500, #64748b);
+}
+
+/* ---------------------------------------------------------------------------
+   Role workspace (shown above the feed for every role)
+   --------------------------------------------------------------------------- */
+
+.role-workspace {
+  --role-accent: #0f766e;
+  border: 1px solid var(--line, #e2e8f0);
+  border-radius: 16px;
+  background: #fff;
+  overflow: hidden;
+  margin-bottom: 16px;
+}
+
+/* Per-role accents. Kept in CSS so the markup needs no inline styles. */
+.role-workspace[data-role="student"],
+.role-card[data-role="student"] { --role-accent: #2563eb; }
+.role-workspace[data-role="optometrist"],
+.role-card[data-role="optometrist"] { --role-accent: #0f766e; }
+.role-workspace[data-role="optician"],
+.role-card[data-role="optician"] { --role-accent: #7c3aed; }
+.role-workspace[data-role="optical_technician"],
+.role-card[data-role="optical_technician"] { --role-accent: #b45309; }
+.role-workspace[data-role="shop_owner"],
+.role-card[data-role="shop_owner"] { --role-accent: #be123c; }
+.role-workspace[data-role="company"],
+.role-card[data-role="company"] { --role-accent: #0e7490; }
+.role-workspace[data-role="trainer"],
+.role-card[data-role="trainer"] { --role-accent: #4f46e5; }
+.role-workspace[data-role="recruiter"],
+.role-card[data-role="recruiter"] { --role-accent: #0369a1; }
+
+.role-workspace-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 18px 20px 16px;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--role-accent) 10%, #fff), #fff 70%);
+  border-bottom: 1px solid var(--line, #e2e8f0);
+}
+
+.role-workspace-eyebrow {
+  display: block;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--role-accent);
+  margin-bottom: 4px;
+}
+
+.role-workspace-head h2 {
+  margin: 0;
+  font-size: 1.1rem;
+  line-height: 1.3;
+}
+
+.role-workspace-head p {
+  margin: 5px 0 0;
+  font-size: 0.87rem;
+  color: var(--ink-600, #475569);
+  max-width: 56ch;
+}
+
+.role-workspace-head .role-workspace-badge {
+  margin-left: auto;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--role-accent);
+  background: color-mix(in srgb, var(--role-accent) 12%, #fff);
+  border: 1px solid color-mix(in srgb, var(--role-accent) 30%, #fff);
+  padding: 4px 10px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.role-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--line, #e2e8f0);
+  border-bottom: 1px solid var(--line, #e2e8f0);
+}
+
+.role-kpi {
+  background: #fff;
+  padding: 14px 16px;
+  min-width: 0;
+}
+
+.role-kpi dt {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--ink-500, #64748b);
+  margin: 0;
+}
+
+.role-kpi dd {
+  margin: 6px 0 0;
+  font-family: var(--font-display, 'Sora', sans-serif);
+  font-size: 1.25rem;
+  font-weight: 700;
+  color: var(--navy, #081f3b);
+  line-height: 1.2;
+}
+
+.role-kpi small {
+  display: block;
+  margin-top: 3px;
+  font-size: 0.7rem;
+  color: var(--ink-400, #94a3b8);
+}
+
+.role-workspace-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 18px;
+  padding: 18px 20px 20px;
+}
+
+.role-block h3 {
+  margin: 0 0 10px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-500, #64748b);
+}
+
+.role-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.role-actions a {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 11px 12px;
+  border: 1px solid var(--line, #e2e8f0);
+  border-radius: 11px;
+  background: #fff;
+  text-decoration: none;
+  color: inherit;
+  transition: border-color 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
+  min-width: 0;
+}
+
+.role-actions a:hover {
+  border-color: var(--role-accent);
+  box-shadow: 0 6px 16px rgba(8, 31, 59, 0.08);
+  transform: translateY(-1px);
+}
+
+.role-actions a strong {
+  font-size: 0.87rem;
+  font-weight: 650;
+  color: var(--navy, #081f3b);
+}
+
+.role-actions a span {
+  font-size: 0.76rem;
+  color: var(--ink-500, #64748b);
+  line-height: 1.35;
+}
+
+.role-focus {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.role-focus li {
+  display: flex;
+  gap: 9px;
+  align-items: flex-start;
+  font-size: 0.85rem;
+  color: var(--ink-700, #334155);
+  line-height: 1.4;
+}
+
+.role-focus li::before {
+  content: '';
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
+  border-radius: 50%;
+  border: 1.5px solid color-mix(in srgb, var(--role-accent) 55%, #fff);
+  background: color-mix(in srgb, var(--role-accent) 10%, #fff);
+}
+
+/* Panels below the workspace (role-matched lists) */
+.role-panels {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 16px;
+}
+
+.role-panel {
+  border: 1px solid var(--line, #e2e8f0);
+  border-radius: 14px;
+  background: #fff;
+  padding: 16px 18px;
+  min-width: 0;
+}
+
+.role-panel h3 {
+  margin: 0;
+  font-size: 0.98rem;
+}
+
+.role-panel .role-panel-sub {
+  display: block;
+  margin: 3px 0 12px;
+  font-size: 0.76rem;
+  color: var(--ink-400, #94a3b8);
+}
+
+.role-panel ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.role-panel li a {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 8px;
+  margin: 0 -8px;
+  border-radius: 9px;
+  text-decoration: none;
+  color: inherit;
+}
+
+.role-panel li a:hover {
+  background: var(--surface-2, #f6f8fb);
+}
+
+.role-panel li strong {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--navy, #081f3b);
+  flex: 1 1 60%;
+  min-width: 0;
+}
+
+.role-panel li small {
+  display: block;
+  flex: 1 1 100%;
+  font-size: 0.76rem;
+  color: var(--ink-500, #64748b);
+}
+
+.role-tag {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--surface-2, #eef2f7);
+  color: var(--ink-600, #475569);
+  white-space: nowrap;
+}
+
+/* ---------------------------------------------------------------------------
+   Role picker page (/demo)
+   --------------------------------------------------------------------------- */
+
+.role-picker-page {
+  min-height: 100vh;
+  background:
+    radial-gradient(1100px 480px at 12% -10%, rgba(14, 116, 144, 0.14), transparent 60%),
+    radial-gradient(900px 420px at 100% 0%, rgba(79, 70, 229, 0.12), transparent 55%),
+    #f5f7fb;
+  padding: 32px 20px 56px;
+}
+
+.role-picker-wrap {
+  max-width: 1080px;
+  margin: 0 auto;
+}
+
+.role-picker-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 26px;
+}
+
+.role-picker-top .brand {
+  text-decoration: none;
+}
+
+.role-picker-top-right {
+  margin-left: auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.role-picker-head h1 {
+  margin: 0 0 8px;
+  font-family: var(--font-display, 'Sora', sans-serif);
+  font-size: clamp(1.6rem, 3vw, 2.2rem);
+  letter-spacing: -0.02em;
+}
+
+.role-picker-head p {
+  margin: 0 0 6px;
+  max-width: 68ch;
+  color: var(--ink-600, #475569);
+  font-size: 0.95rem;
+  line-height: 1.55;
+}
+
+.role-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 14px;
+  margin-top: 24px;
+}
+
+.role-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 18px;
+  border-radius: 14px;
+  border: 1px solid var(--line, #e2e8f0);
+  background: #fff;
+  text-decoration: none;
+  color: inherit;
+  transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+  min-width: 0;
+}
+
+.role-card:hover,
+.role-card:focus-visible {
+  transform: translateY(-2px);
+  border-color: var(--role-accent, #0f766e);
+  box-shadow: 0 10px 26px rgba(8, 31, 59, 0.1);
+  outline: none;
+}
+
+.role-card-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  display: grid;
+  place-items: center;
+  font-weight: 800;
+  font-size: 0.85rem;
+  background: color-mix(in srgb, var(--role-accent, #0f766e) 14%, #fff);
+  color: var(--role-accent, #0f766e);
+}
+
+.role-card h2 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.role-card p {
+  margin: 0;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  color: var(--ink-600, #475569);
+  flex: 1;
+}
+
+button.role-card.is-picker-card {
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.role-card span.role-card-cta {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--role-accent, #0f766e);
+}
+
+/* Demo entry block on the login screen */
+.demo-entry {
+  margin-top: 18px;
+  padding: 16px;
+  border-radius: 12px;
+  border: 1px dashed #cbd5e1;
+  background: #f8fafc;
+}
+
+.demo-entry p {
+  margin: 8px 0 12px;
+  font-size: 0.82rem;
+  line-height: 1.5;
+  color: var(--ink-600, #475569);
+}
+
+.role-picker-note {
+  margin-top: 28px;
+  padding: 16px 18px;
+  border-radius: 12px;
+  border: 1px dashed #cbd5e1;
+  background: #fff;
+  font-size: 0.85rem;
+  color: var(--ink-600, #475569);
+  line-height: 1.55;
+}
+
+/* ---------------------------------------------------------------------------
+   Demo app pages
+   --------------------------------------------------------------------------- */
+
+.demo-page-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.demo-page-head h1 {
+  margin: 0;
+  font-size: 1.45rem;
+  letter-spacing: -0.01em;
+}
+
+.demo-page-head p {
+  margin: 4px 0 0;
+  font-size: 0.86rem;
+  color: var(--ink-500, #64748b);
+}
+
+.demo-page-head .demo-page-actions {
+  margin-left: auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.demo-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.demo-toolbar input,
+.demo-toolbar select {
+  font: inherit;
+  font-size: 0.86rem;
+  padding: 8px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--line, #d8e0ea);
+  background: #fff;
+  color: inherit;
+  min-width: 0;
+}
+
+.demo-toolbar input {
+  flex: 1 1 220px;
+}
+
+.demo-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.demo-stack {
+  display: grid;
+  gap: 14px;
+}
+
+.demo-card {
+  border: 1px solid var(--line, #e2e8f0);
+  border-radius: 14px;
+  background: #fff;
+  padding: 16px 18px;
+  min-width: 0;
+}
+
+.demo-card h2,
+.demo-card h3 {
+  margin: 0 0 4px;
+  font-size: 1rem;
+}
+
+.demo-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.demo-card-head > div {
+  min-width: 0;
+  flex: 1 1 200px;
+}
+
+.demo-card-head h2,
+.demo-card-head h3 {
+  margin: 0;
+}
+
+.demo-card-head small {
+  display: block;
+  font-size: 0.76rem;
+  color: var(--ink-500, #64748b);
+}
+
+.demo-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+
+.demo-list > li {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line-soft, #eef2f7);
+  min-width: 0;
+}
+
+.demo-list > li:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+
+.demo-list strong {
+  font-size: 0.9rem;
+}
+
+.demo-list small {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.78rem;
+  color: var(--ink-500, #64748b);
+}
+
+.demo-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.demo-row .demo-row-actions {
+  margin-left: auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.demo-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0;
+}
+
+.demo-meta span {
+  font-size: 0.72rem;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--surface-2, #eef2f7);
+  color: var(--ink-600, #475569);
+}
+
+.demo-prose p {
+  font-size: 0.88rem;
+  line-height: 1.55;
+  color: var(--ink-700, #334155);
+}
+
+.demo-video {
+  position: relative;
+  border-radius: 12px;
+  overflow: hidden;
+  background: linear-gradient(135deg, #0b1b33, #14314f 60%, #0d2a44);
+  aspect-ratio: 16 / 9;
+  display: grid;
+  place-items: center;
+  color: #cfe0f2;
+  text-align: center;
+  padding: 20px;
+}
+
+.demo-video::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(420px 220px at 50% 40%, rgba(56, 189, 248, 0.18), transparent 70%);
+}
+
+.demo-video-inner {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  gap: 6px;
+  justify-items: center;
+}
+
+.demo-video-play {
+  width: 54px;
+  height: 54px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.5);
+  display: grid;
+  place-items: center;
+  font-size: 1.1rem;
+  margin-bottom: 4px;
+}
+
+.demo-video small {
+  font-size: 0.76rem;
+  color: #a9c2da;
+}
+
+.demo-progress {
+  display: block;
+  width: 100%;
+  height: 7px;
+  border: 0;
+  border-radius: 999px;
+  background: #e6edf5;
+  overflow: hidden;
+  margin: 10px 0 6px;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+progress.demo-progress::-webkit-progress-bar {
+  background: #e6edf5;
+  border-radius: 999px;
+}
+
+progress.demo-progress::-webkit-progress-value {
+  background: linear-gradient(90deg, #0f766e, #22a06b);
+  border-radius: 999px;
+}
+
+progress.demo-progress::-moz-progress-bar {
+  background: #0f766e;
+  border-radius: 999px;
+}
+
+/* Small spacing typography helpers (CSP-safe replacements for inline styles) */
+.side-link-static { cursor: default; }
+.demo-note.is-tight { margin: 0; }
+.demo-note.is-lead { margin: 0 0 10px; }
+.demo-note.is-summary { margin: 0 0 8px; }
+.demo-h1 { font-size: 1.3rem; margin: 0; }
+.demo-h1.is-sm { font-size: 1.25rem; }
+.demo-h1.is-picker { margin: 10px 0 8px; }
+.demo-h3 { font-size: 0.95rem; margin: 14px 0 6px; }
+.demo-mt { margin-top: 14px; }
+.demo-mt-sm { margin-top: 10px; }
+.demo-mt-lg { margin-top: 16px; }
+.demo-grid-start { align-items: start; }
+
+.demo-progress > i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #0f766e, #22a06b);
+}
+
+.demo-lessons {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.demo-lessons li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--line-soft, #eef2f7);
+  font-size: 0.86rem;
+}
+
+.demo-lessons li.is-done {
+  background: #f3faf6;
+  border-color: #d6ecdd;
+}
+
+.demo-lessons li .lesson-title {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.demo-lessons li small {
+  color: var(--ink-500, #64748b);
+  font-size: 0.76rem;
+}
+
+.demo-chat {
+  display: grid;
+  gap: 12px;
+}
+
+.demo-bubble {
+  max-width: 78%;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: var(--surface-2, #eef2f7);
+  font-size: 0.86rem;
+  line-height: 1.45;
+}
+
+.demo-bubble.is-mine {
+  margin-left: auto;
+  background: #0f766e;
+  color: #f0fdfa;
+}
+
+.demo-bubble small {
+  display: block;
+  margin-top: 4px;
+  font-size: 0.7rem;
+  opacity: 0.75;
+}
+
+.demo-composer {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.demo-composer input {
+  flex: 1;
+  font: inherit;
+  font-size: 0.86rem;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--line, #d8e0ea);
+  min-width: 0;
+}
+
+.demo-profile-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  align-items: flex-start;
+}
+
+.demo-profile-head .demo-profile-copy {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.demo-profile-head h1 {
+  margin: 0 0 4px;
+  font-size: 1.5rem;
+}
+
+.role-profile-panel {
+  border: 1px solid var(--line, #e2e8f0);
+  border-radius: 14px;
+  background: #fff;
+  padding: 16px 18px;
+  min-width: 0;
+}
+
+.role-profile-panel h2 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.role-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 12px;
+  margin: 14px 0 0;
+}
+
+.role-fields div {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface-2, #f5f8fb);
+  min-width: 0;
+}
+
+.role-fields dt {
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--ink-500, #64748b);
+}
+
+.role-fields dd {
+  margin: 4px 0 0;
+  font-size: 0.86rem;
+  color: var(--navy, #081f3b);
+  overflow-wrap: anywhere;
+}
+
+/* ---------------------------------------------------------------------------
+   Responsive
+   --------------------------------------------------------------------------- */
+
+@media (max-width: 1024px) {
+  .role-workspace-body {
+    grid-template-columns: 1fr;
+  }
+
+  .role-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 860px) {
+  .role-panels,
+  .demo-grid-2 {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 620px) {
+  .demo-bar {
+    padding: 9px 14px;
+    font-size: 0.78rem;
+  }
+
+  .demo-bar-controls {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .demo-bar select {
+    flex: 1;
+    max-width: none;
+  }
+
+  .role-workspace-head {
+    padding: 15px 16px 13px;
+  }
+
+  .role-workspace-head .role-workspace-badge {
+    margin-left: 0;
+  }
+
+  .role-workspace-body {
+    padding: 15px 16px 17px;
+  }
+
+  .role-actions {
+    grid-template-columns: 1fr;
+  }
+
+  .role-kpi {
+    padding: 12px 13px;
+  }
+
+  .role-kpi dd {
+    font-size: 1.1rem;
+  }
+
+  .role-picker-page {
+    padding: 22px 14px 40px;
+  }
+
+  .role-picker-top-right {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .demo-page-head .demo-page-actions {
+    margin-left: 0;
+    width: 100%;
+  }
+
+  .demo-bubble {
+    max-width: 88%;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   Demo attachments, certificates, recordings and group picker
+   --------------------------------------------------------------------------- */
+
+.demo-composer-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 12px;
+}
+
+.demo-composer-tools .demo-note {
+  margin: 0;
+}
+
+.demo-attach-preview {
+  position: relative;
+  max-width: 320px;
+  margin: 10px 0 4px;
+}
+
+.demo-attach-preview img {
+  display: block;
+  width: 100%;
+  border-radius: 10px;
+  border: 1px solid var(--line, #d8e0ea);
+}
+
+.demo-attach-preview button {
+  margin-top: 6px;
+}
+
+.demo-attachment-image {
+  display: block;
+  width: 100%;
+  max-width: 240px;
+  margin-top: 6px;
+  border-radius: 8px;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+}
+
+.demo-bubble .demo-attachment-image + .demo-note {
+  display: block;
+  margin-top: 4px;
+  font-size: 0.66rem;
+  opacity: 0.8;
+}
+
+.demo-file {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  margin-top: 7px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: rgba(15, 23, 42, 0.06);
+  text-align: left;
+}
+
+.demo-bubble.is-mine .demo-file {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.demo-file-icon {
+  font-size: 1.05rem;
+  line-height: 1;
+}
+
+.demo-file-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.demo-file-copy strong {
+  font-size: 0.8rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.demo-file-copy small {
+  font-size: 0.68rem;
+  opacity: 0.8;
+}
+
+.demo-cert-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 14px;
+}
+
+.demo-certificate {
+  display: flex;
+  gap: 16px;
+  padding: 18px;
+  border: 1px solid var(--line, #d8e0ea);
+  border-radius: 14px;
+  background: linear-gradient(135deg, #ffffff 0%, #f8fbfa 100%);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+}
+
+.demo-cert-seal {
+  flex: 0 0 54px;
+  width: 54px;
+  height: 54px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: #0f766e;
+  background: #ccfbf1;
+  border: 2px solid #5eead4;
+}
+
+.demo-cert-body {
+  min-width: 0;
+}
+
+.demo-cert-body h2 {
+  margin: 6px 0 4px;
+  font-size: 1rem;
+}
+
+.demo-cert-course {
+  margin: 0 0 6px;
+  font-weight: 600;
+  color: var(--ink-700, #334155);
+}
+
+.demo-cert-body .demo-note {
+  margin: 0 0 4px;
+}
+
+.demo-chapters {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.demo-chapter {
+  width: 100%;
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  padding: 9px 10px;
+  border: 1px solid var(--line, #e2e8f0);
+  border-radius: 9px;
+  background: #fff;
+  font: inherit;
+  font-size: 0.85rem;
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+}
+
+.demo-chapter:hover {
+  background: var(--surface-2, #eef2f7);
+}
+
+.demo-chapter strong {
+  color: #0f766e;
+  font-variant-numeric: tabular-nums;
+}
+
+.demo-chapter span {
+  min-width: 0;
+}
+
+.demo-check-list {
+  border: 0;
+  margin: 0 0 12px;
+  padding: 0;
+}
+
+.demo-check-list legend {
+  margin-bottom: 6px;
+}
+
+.demo-check {
+  display: flex;
+  gap: 9px;
+  align-items: flex-start;
+  padding: 7px 8px;
+  border: 1px solid var(--line, #e2e8f0);
+  border-radius: 8px;
+  margin-bottom: 6px;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.demo-check input {
+  margin-top: 2px;
+}
+
+.demo-check small {
+  display: block;
+  color: var(--ink-500, #64748b);
+  font-size: 0.72rem;
+}

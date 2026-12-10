@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Log in — Optical Community</title>
+  <meta name="description" content="Log in to your Optical Community account.">
+  <meta name="theme-color" content="#081f3b">
+  <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Sora:wght@600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/styles.css">
+  <script src="/js/common.js" defer></script>
+  <script src="/js/login.js" defer></script>
+</head>
+<body class="auth-page">
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="/" aria-label="Optical Community home">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-text"><span>Optical</span> <span>Community</span></span>
+      </a>
+      <button class="nav-toggle" type="button" data-nav-toggle aria-controls="primary-nav" aria-expanded="false" aria-label="Open navigation">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+      </button>
+      <nav class="primary-nav" id="primary-nav" data-primary-nav aria-label="Primary navigation">
+        <div class="nav-links">
+          <a href="/#why">Why join</a>
+          <a href="/#roles">For you</a>
+          <a href="/#community">Community</a>
+        </div>
+        <div class="nav-actions">
+          <a class="btn btn-ghost" href="/login" data-guest aria-current="page">Log in</a>
+          <a class="btn btn-primary" href="/register" data-guest>Get started</a>
+          <a class="nav-user" href="/dashboard" data-auth hidden>
+            <span class="nav-avatar" data-user-initials>OC</span>
+            <span data-user-first-name>Dashboard</span>
+          </a>
+          <button class="btn btn-ghost" type="button" data-auth data-logout hidden>Log out</button>
+        </div>
+      </nav>
+    </div>
+  </header>
+
+  <main class="auth-main" id="main">
+    <div class="container">
+      <div class="auth-layout">
+        <aside class="auth-aside">
+          <a class="brand" href="/" aria-label="Optical Community home">
+            <span class="brand-mark" aria-hidden="true"></span>
+            <span class="brand-text"><span>Optical</span> <span>Community</span></span>
+          </a>
+
+          <div class="auth-aside-copy">
+            <h2>Welcome back to your professional community.</h2>
+            <p>
+              Pick up where you left off. Your account keeps your role, profile and
+              place in the optical community close at hand.
+            </p>
+            <ul class="auth-benefits">
+              <li>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
+                Stay signed in after a page refresh
+              </li>
+              <li>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
+                Choose whether to be remembered on this device
+              </li>
+              <li>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
+                Sign out securely whenever you need to
+              </li>
+            </ul>
+          </div>
+
+          <div class="auth-aside-footer">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 4 6v6c0 5 3.4 8.4 8 10 4.6-1.6 8-5 8-10V6l-8-4Z"/><path d="m9 12 2 2 4-4"/></svg>
+            Secure HttpOnly session cookie. Password hashes never leave the server.
+          </div>
+        </aside>
+
+        <section class="auth-card" aria-labelledby="login-title">
+          <div class="auth-card-head">
+            <div class="auth-kicker">Welcome back</div>
+            <h1 id="login-title">Log in to your account</h1>
+            <p class="auth-card-sub">Enter the details you used when you registered.</p>
+          </div>
+
+          <div class="form-alert form-alert-success" id="successAlert" role="status" hidden>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12 2.5 2.5 4.5-5"/></svg>
+            <span>Your account was created successfully. Log in to continue.</span>
+          </div>
+
+          <div class="form-alert form-alert-error" id="formAlert" role="alert" hidden>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg>
+            <span data-alert-text></span>
+          </div>
+
+          <form class="auth-form" id="loginForm" novalidate>
+            <div class="field" data-field="email">
+              <label class="field-label" for="email">Email address</label>
+              <input id="email" name="email" type="email" autocomplete="email" maxlength="254" placeholder="you@example.com" required aria-describedby="email-error">
+              <p class="field-error" id="email-error" data-error-for="email" role="alert" hidden></p>
+            </div>
+
+            <div class="field" data-field="password">
+              <label class="field-label" for="password">Password</label>
+              <div class="password-wrap">
+                <input id="password" name="password" type="password" autocomplete="current-password" maxlength="200" placeholder="Enter your password" required aria-describedby="password-error">
+                <button class="password-toggle" type="button" data-password-toggle="password" aria-label="Show password" aria-pressed="false">
+                  <svg class="icon-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"/><circle cx="12" cy="12" r="2.8"/></svg>
+                  <svg class="icon-eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 3 18 18"/><path d="M10.6 6.2A10.8 10.8 0 0 1 12 6c6 0 9.5 6 9.5 6a17.7 17.7 0 0 1-2.1 2.8M6.6 6.7C4 8.5 2.5 12 2.5 12s3.5 6 9.5 6a10 10 0 0 0 3.4-.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>
+                </button>
+              </div>
+              <p class="field-error" id="password-error" data-error-for="password" role="alert" hidden></p>
+            </div>
+
+            <div class="checkbox-row">
+              <label class="checkbox-label">
+                <input type="checkbox" name="remember" id="remember">
+                <span>Keep me signed in on this device</span>
+              </label>
+            </div>
+
+            <p class="form-help">You stay signed in for 30 days, or 90 days with this checked. Closing the browser does not sign you out.</p>
+
+            <button class="btn btn-primary btn-block auth-submit" type="submit" id="loginSubmit">
+              <span class="spinner" data-spinner hidden aria-hidden="true"></span>
+              <span data-submit-label>Log in</span>
+            </button>
+          </form>
+
+          <p class="auth-switch">New to Optical Community? <a href="/register">Create an account</a></p>
+          <p class="auth-legal">Trouble signing in? Contact your community administrator for help with account access.</p>
+
+          <div class="demo-entry">
+            <span class="demo-chip">Demo mode</span>
+            <p>Exploring the design before signing up? Preview all eight optical roles with sample data. No account is needed and nothing is saved.</p>
+            <a class="btn btn-secondary btn-block" href="/demo.html">Open Demo Mode</a>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <div class="role-strip role-strip-page" role="group" aria-label="All community roles">
+    <span class="role-strip-label">All roles in the community</span>
+    <ul class="role-strip-list">
+      <li>Optical Student</li>
+      <li>Optometrist</li>
+      <li>Optician</li>
+      <li>Optical Technician</li>
+      <li>Optical Shop Owner</li>
+      <li>Optical Company</li>
+      <li>Trainer</li>
+      <li>Recruiter</li>
+    </ul>
+  </div>
+</body>
+</html>

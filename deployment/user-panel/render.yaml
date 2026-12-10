@@ -1,0 +1,35 @@
+# Render blueprint for Optical Community.
+# In Render: New → Blueprint → connect this repository.
+# The disk keeps the SQLite database and uploaded images across deploys.
+services:
+  - type: web
+    name: optical-community
+    runtime: node
+    plan: starter
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      - key: BCRYPT_ROUNDS
+        value: "12"
+      # Render sets RENDER_EXTERNAL_URL automatically and the app uses it when
+      # APP_ORIGIN is not provided. Set APP_ORIGIN for a custom domain.
+      - key: APP_ENCRYPTION_KEY
+        generateValue: true
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: DB_FILE
+        value: /var/data/optical.db
+      - key: UPLOAD_DIR
+        value: /var/data/uploads
+    disk:
+      name: optical-data
+      mountPath: /var/data
+      sizeGB: 1

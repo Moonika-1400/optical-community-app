@@ -1,0 +1,15 @@
+node_modules/
+.env
+.env.*
+.dev.vars
+!.env.example
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+coverage/
+backups/
+.DS_Store
+Thumbs.db
+npm-debug.log*
