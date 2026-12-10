@@ -4789,7 +4789,10 @@ function sendAppShell(req, res) {
   return res.sendFile(appShellFile);
 }
 
-app.get('/dashboard', requireAuthPage, sendDashboard);
+// The community home is the dashboard: every signed-in user lands on the
+// feed with the post composer and floating create-post button. /dashboard
+// keeps its URL (bookmarks, old links, login redirect) but serves the shell.
+app.get('/dashboard', requireAuthPage, sendAppShell);
 
 // EyeConnect professionals directory (members only).
 app.get('/directory', requireAuthPage, (req, res) => {

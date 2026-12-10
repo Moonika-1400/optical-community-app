@@ -806,8 +806,8 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
 
     const dashboard = await api('/dashboard', { cookie: cookies.student });
     assert.equal(dashboard.status, 200);
-    assert.match(dashboard.text, /dash-card-profile/);
-    assert.doesNotMatch(dashboard.text, /appView/);
+    assert.match(dashboard.text, /appView/);
+    assert.doesNotMatch(dashboard.text, /dash-card-profile/);
 
     const anonymous = await api('/home');
     assert.equal(anonymous.status, 302);

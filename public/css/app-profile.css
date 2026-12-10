@@ -861,7 +861,7 @@
     left: 0;
     display: grid;
     padding: 4px 6px calc(4px + env(safe-area-inset-bottom, 0px));
-    grid-template-columns: repeat(7, 1fr);
+    grid-template-columns: repeat(8, 1fr);
     background: rgba(255, 255, 255, 0.97);
     border-top: 1px solid var(--line);
     box-shadow: 0 -6px 24px rgba(8, 31, 59, 0.07);
