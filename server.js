@@ -1443,7 +1443,7 @@ app.post('/api/register', registerLimiter, async (req, res, next) => {
     const payload = {
       ok: true,
       message: 'Your account is ready.',
-      redirect: '/dashboard',
+      redirect: '/home',
       user: {
         id: result.lastInsertRowid,
         name: data.name,

@@ -430,8 +430,8 @@
     try {
       const data = await window.OC.api('/api/register', { method: 'POST', body: buildPayload() });
       // The server starts the session, so the profile is complete and the
-      // member goes to the user panel directly.
-      window.location.assign(data?.redirect || '/dashboard');
+      // member goes to the community feed directly.
+      window.location.assign(data?.redirect || '/home');
     } catch (error) {
       const errors = error.fields || {};
       Object.entries(errors).forEach(([name, message]) => {
