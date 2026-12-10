@@ -522,11 +522,8 @@
                   }
                 </select>
               </label>
-              ${settingsField('location', 'Location', user.location, { maxlength: 120, optional: true, placeholder: 'City, country' })}
               ${settingsField('headline', 'Headline', user.headline, { maxlength: 120, optional: true, placeholder: 'e.g. Paediatric optometrist and clinical trainer', full: true })}
-              ${settingsTextarea('bio', 'About you', user.bio, { rows: 4, maxlength: 1000 })}
               ${settingsField('skills', 'Skills & qualifications', user.skills, { maxlength: 500, optional: true, placeholder: 'Comma-separated, e.g. Fundoscopy, contact lens fitting', full: true })}
-              ${settingsTextarea('experience', 'Experience', user.experience, { rows: 4, maxlength: 2000 })}
               ${settingsTextarea('education', 'Education & training', user.education, { rows: 3, maxlength: 500 })}
               ${settingsField('website', 'Website', user.website, { type: 'url', maxlength: 500, optional: true, placeholder: 'https://…', full: true })}
               ${
@@ -770,7 +767,7 @@
       submit.disabled = true;
       errorBox.hidden = true;
       const body = {};
-      ['name', 'phone', 'role', 'location', 'headline', 'bio', 'skills', 'experience', 'education', 'website', 'organizationName', 'companySize', 'founded'].forEach(
+      ['name', 'phone', 'role', 'headline', 'skills', 'education', 'website', 'organizationName', 'companySize', 'founded'].forEach(
         (key) => {
           const field = form.elements[key];
           if (field) body[key] = field.value;

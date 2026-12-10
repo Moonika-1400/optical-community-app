@@ -113,6 +113,12 @@ const PROFESSIONS = [
     ]
   },
   {
+    id: 'student',
+    label: 'Student',
+    role: 'student',
+    qualifications: ['Student']
+  },
+  {
     id: 'other',
     label: 'Other',
     role: 'professional',
