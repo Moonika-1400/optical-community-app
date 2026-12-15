@@ -549,7 +549,15 @@
               ${detailRow('◆', 'Role', App.esc(user.roleLabel))}
               ${detailRow('◷', 'Joined', App.esc(App.fullDate(user.createdAt)))}
             </ul>
+            <a class="rail-link" href="/dashboard">My Dashboard</a>
             ${user.isAdmin ? '<a class="rail-link" href="/admin">Open Admin Dashboard</a>' : ''}
+            <label class="field" style="margin-top:8px"><span class="field-label">Account privacy</span>
+              <select data-privacy-select>
+                <option value="0" ${!user.isPrivate ? 'selected' : ''}>Public</option>
+                <option value="1" ${user.isPrivate ? 'selected' : ''}>Private</option>
+              </select>
+            </label>
+            <p class="form-help">Private accounts show full details only to connections.</p>
           </section>
 
           <section class="side-card rail-card">
@@ -819,6 +827,21 @@
         submit.disabled = false;
       }
     });
+
+    const privacySelect = document.querySelector('[data-privacy-select]');
+    if (privacySelect) {
+      privacySelect.addEventListener('change', async () => {
+        try {
+          await App.api('/api/profile/privacy', {
+            method: 'PATCH',
+            body: { isPrivate: privacySelect.value === '1' }
+          });
+          App.toast('Privacy updated.');
+        } catch (error) {
+          App.toast(error.message || 'Could not update privacy.');
+        }
+      });
+    }
 
     document.querySelector('[data-logout-all]').addEventListener('click', async () => {
       const ok = await App.confirm('Log out of every device?', {

@@ -127,7 +127,11 @@
           <h1>Welcome back, ${App.esc(window.OC.firstName(user.name))}</h1>
           <p>Your professional home for optometry, opticianry, optical retail and recruitment.</p>
         </div>
-        ${window.OCRole ? window.OCRole.dashboard(user, { counts }) : ''}
+        <section class="stories-bar" data-stories-bar>
+          <button type="button" class="story-add" data-story-add title="Add story">+ Your story</button>
+          <div class="stories-list" data-stories-list></div>
+        </section>
+        <input type="file" data-story-file accept="image/*,video/*" hidden>
         ${composerCard(user)}
         <div class="feed" data-feed>
           <div class="app-loading"><span class="spinner spinner-dark" aria-hidden="true"></span><span>Loading community posts…</span></div>
@@ -274,6 +278,89 @@
     });
   }
 
+  async function loadStories() {
+    const list = document.querySelector('[data-stories-list]');
+    if (!list) return;
+    try {
+      const data = await App.api('/api/stories');
+      const stories = data.stories || [];
+      list.innerHTML = stories.map((s) => `
+        <button type="button" class="story-thumb" data-story-view="${s.id}" title="${App.esc(s.authorName)}">
+          ${s.mediaType === 'video' ? '<video src="' + App.esc(s.mediaPath) + '" muted></video>' : '<img src="' + App.esc(s.mediaPath) + '" alt="">'}
+          <span>${App.esc(s.authorName)}</span>
+        </button>
+      `).join('');
+    } catch (error) {
+      list.innerHTML = '';
+    }
+  }
+
+  function setupStories() {
+    const addBtn = document.querySelector('[data-story-add]');
+    const fileInput = document.querySelector('[data-story-file]');
+    if (addBtn && fileInput) {
+      addBtn.addEventListener('click', () => fileInput.click());
+      fileInput.addEventListener('change', async () => {
+        const file = fileInput.files && fileInput.files[0];
+        if (!file) return;
+        try {
+          const dataUrl = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result);
+            reader.onerror = () => reject(new Error('Could not read file.'));
+            reader.readAsDataURL(file);
+          });
+          await App.api('/api/stories', { method: 'POST', body: { media: dataUrl, name: file.name } });
+          App.toast('Story added.');
+          await loadStories();
+        } catch (error) {
+          App.toast(error.message || 'Could not add story.', 'error');
+        } finally {
+          fileInput.value = '';
+        }
+      });
+    }
+    const list = document.querySelector('[data-stories-list]');
+    if (list) {
+      list.addEventListener('click', async (event) => {
+        const btn = event.target.closest('[data-story-view]');
+        if (!btn) return;
+        const id = btn.dataset.storyView;
+        try {
+          await App.api(`/api/stories/${id}/view`, { method: 'POST' });
+          const data = await App.api('/api/stories');
+          const story = (data.stories || []).find((s) => String(s.id) === String(id));
+          if (story) {
+            const modal = document.createElement('div');
+            modal.className = 'story-viewer';
+            modal.innerHTML = `
+              <div class="story-viewer-card">
+                <button type="button" class="story-close" data-story-close>×</button>
+                ${story.mediaType === 'video' ? '<video src="' + App.esc(story.mediaPath) + '" controls autoplay></video>' : '<img src="' + App.esc(story.mediaPath) + '" alt="">'}
+                <p>${App.esc(story.caption || '')}</p>
+                <small>${App.esc(story.authorName)} · ${App.esc(App.fullDate(story.createdAt))}</small>
+                ${story.userId === (App.state.user && App.state.user.id) ? '<button type="button" class="btn btn-secondary btn-sm" data-story-delete="' + story.id + '">Delete</button>' : ''}
+              </div>`;
+            document.body.appendChild(modal);
+            modal.querySelector('[data-story-close]').addEventListener('click', () => modal.remove());
+            const del = modal.querySelector('[data-story-delete]');
+            if (del) {
+              del.addEventListener('click', async () => {
+                await App.api(`/api/stories/${del.dataset.storyDelete}`, { method: 'DELETE' });
+                modal.remove();
+                App.toast('Story deleted.');
+                loadStories();
+              });
+            }
+          }
+        } catch (error) {
+          App.toast(error.message || 'Could not open story.', 'error');
+        }
+      });
+    }
+    loadStories();
+  }
+
   async function loadSidebarData() {
     const [network, jobs] = await Promise.allSettled([
       App.api('/api/network'),
@@ -301,6 +388,7 @@
     App.render(feedShell(user, counts, people));
     document.title = 'Home — Optical Community';
     setupComposer();
+    setupStories();
     try {
       await loadFeed(document.querySelector('[data-feed]'));
     } catch (error) {

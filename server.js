@@ -292,6 +292,15 @@ function parseOriginList(value) {
 }
 
 const MOBILE_ORIGINS = parseOriginList(process.env.APP_MOBILE_ORIGINS);
+// Separate browser origins allowed to call the admin APIs with a session cookie.
+// Configure with ADMIN_PANEL_ORIGINS (comma-separated). The main app origin is
+// always allowed so the in-app /admin console keeps working.
+const ADMIN_PANEL_ORIGINS = parseOriginList(process.env.ADMIN_PANEL_ORIGINS);
+const ADMIN_ORIGINS = new Set([
+  ...ADMIN_PANEL_ORIGINS,
+  ...parseOriginList(process.env.APP_ORIGIN),
+  ...parseOriginList(process.env.RENDER_EXTERNAL_URL)
+]);
 
 // Read a bearer token from the Authorization header. The token format is the
 // same opaque base64url value stored in the session cookie, so both methods
@@ -312,7 +321,9 @@ app.use((req, res, next) => {
   } catch {
     return next();
   }
-  if (!MOBILE_ORIGINS.has(parsedOrigin)) return next();
+  const isAdminOrigin = ADMIN_ORIGINS.has(parsedOrigin);
+  const isMobileOrigin = MOBILE_ORIGINS.has(parsedOrigin);
+  if (!isAdminOrigin && !isMobileOrigin) return next();
 
   res.set('Access-Control-Allow-Origin', parsedOrigin);
   res.set('Vary', 'Origin');
@@ -788,6 +799,7 @@ function publicUser(row) {
     profilePicture: row.profile_picture || '',
     isAdmin: Boolean(row.is_admin),
     isBlocked: Boolean(row.is_blocked),
+    isPrivate: Boolean(row.is_private),
     isOrganization: ORG_ROLES.has(row.role),
     // Profession and role verification are administrator-controlled. They are
     // read-only here and are never accepted from a member profile request.
@@ -850,17 +862,45 @@ function professionalProfile(row) {
 
 // Profiles shown to other members never expose email or phone unless the
 // viewer is the owner or an administrator.
-function publicProfile(row, viewer) {
+async function isConnected(viewerId, targetId) {
+  if (!viewerId || !targetId || viewerId === targetId) return false;
+  const row = await db
+    .prepare("SELECT status FROM connections WHERE (requester_id = ? AND receiver_id = ?) OR (requester_id = ? AND receiver_id = ?)")
+    .get(viewerId, targetId, targetId, viewerId);
+  return Boolean(row && row.status === 'accepted');
+}
+
+async function publicProfile(row, viewer) {
   const base = publicUser(row);
   const isSelf = Boolean(viewer && viewer.id === row.id);
   const isAdmin = Boolean(viewer && viewer.isAdmin);
+  const connected = isSelf || isAdmin ? true : await isConnected(viewer && viewer.id, row.id);
+  const isPrivate = Boolean(row.is_private);
+  const canViewFull = isSelf || isAdmin || !isPrivate || connected;
   const profile = {
     ...base,
     email: isSelf || isAdmin ? base.email : '',
     phone: isSelf || isAdmin ? base.phone : '',
     connectionCount: Number(row.connection_count || 0),
-    postCount: Number(row.post_count || 0)
+    postCount: Number(row.post_count || 0),
+    isPrivate,
+    canViewFull,
+    connectionStatus: connected ? 'connected' : (viewer ? 'none' : 'none')
   };
+  if (!canViewFull) {
+    // Hide detailed fields for private accounts from non-connections.
+    profile.bio = '';
+    profile.headline = '';
+    profile.skills = '';
+    profile.experience = '';
+    profile.location = '';
+    profile.education = '';
+    profile.website = '';
+    profile.organizationName = '';
+    profile.companySize = '';
+    profile.founded = '';
+    profile.professional = null;
+  }
   delete profile.isBlocked;
   return profile;
 }
@@ -1585,14 +1625,20 @@ async function relationStatus(viewerId, otherId) {
 function postSelect(viewerId) {
   return `SELECT p.*, u.name AS author_name, u.role AS author_role,
       u.profile_picture AS author_picture, u.headline AS author_headline,
-      u.is_admin AS author_is_admin,
+      u.is_admin AS author_is_admin, u.is_private AS author_is_private,
       (SELECT COUNT(*) FROM post_likes l WHERE l.post_id = p.id) AS like_count,
       (SELECT COUNT(*) FROM post_comments c WHERE c.post_id = p.id) AS comment_count,
       (SELECT COUNT(*) FROM post_shares s WHERE s.post_id = p.id) AS share_count,
       EXISTS(SELECT 1 FROM post_likes l WHERE l.post_id = p.id AND l.user_id = ?) AS liked_by_me
     FROM posts p
     JOIN users u ON u.id = p.user_id
-    WHERE u.is_blocked = 0`;
+    WHERE u.is_blocked = 0
+      AND (u.is_private = 0 OR u.id = ? OR ? = 1 OR EXISTS (
+        SELECT 1 FROM connections c WHERE c.status = 'accepted' AND (
+          (c.requester_id = u.id AND c.receiver_id = ?) OR
+          (c.requester_id = ? AND c.receiver_id = u.id)
+        )
+      ))`;
 }
 
 function publicPost(row, viewer) {
@@ -2257,6 +2303,16 @@ app.post('/api/profile/password', requireAuth, async (req, res, next) => {
   }
 });
 
+app.patch('/api/profile/privacy', requireAuth, async (req, res) => {
+  const isPrivate = Boolean(req.body?.isPrivate);
+  await db.prepare('UPDATE users SET is_private = ?, updated_at = ? WHERE id = ?').run(
+    isPrivate ? 1 : 0,
+    new Date().toISOString(),
+    req.user.id
+  );
+  return res.json({ ok: true, isPrivate });
+});
+
 app.post('/api/profile/logout-all', requireAuth, async (req, res, next) => {
   try {
     await db.prepare('DELETE FROM sessions WHERE user_id = ?').run(req.user.id);
@@ -2276,7 +2332,7 @@ app.get('/api/users/:id', requireAuth, async (req, res) => {
     return res.status(404).json({ error: 'Profile not found.' });
   }
   return res.json({
-    user: publicProfile(row, req.user),
+    user: await publicProfile(row, req.user),
     relation: await relationStatus(req.user.id, id),
     isSelf: id === req.user.id
   });
@@ -2292,7 +2348,7 @@ app.get('/api/posts', requireAuth, async (req, res) => {
   const author = Number.parseInt(req.query.author, 10);
   const search = optionalText(req.query.search, 120);
 
-  const params = [req.user.id];
+  const params = [req.user.id, req.user.id, req.user.isAdmin ? 1 : 0, req.user.id, req.user.id];
   let sql = postSelect(req.user.id);
   if (Number.isFinite(author)) {
     sql += ' AND p.user_id = ?';
@@ -2319,7 +2375,7 @@ app.get('/api/posts', requireAuth, async (req, res) => {
 app.get('/api/posts/:id', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
   if (!Number.isFinite(id)) return res.status(404).json({ error: 'Post not found.' });
-  const row = await db.prepare(`${postSelect(req.user.id)} AND p.id = ?`).get(req.user.id, id);
+  const row = await db.prepare(`${postSelect(req.user.id)} AND p.id = ?`).get(req.user.id, req.user.id, req.user.isAdmin ? 1 : 0, req.user.id, req.user.id, id);
   if (!row) return res.status(404).json({ error: 'Post not found.' });
   return res.json({ post: publicPost(row, req.user) });
 });
@@ -2345,7 +2401,7 @@ app.post('/api/posts', postLimiter, requireAuth, async (req, res, next) => {
     await logActivity(req.user.id, 'post.created', 'post', result.lastInsertRowid);
     const row = await db
       .prepare(`${postSelect(req.user.id)} AND p.id = ?`)
-      .get(req.user.id, result.lastInsertRowid);
+      .get(req.user.id, req.user.id, req.user.isAdmin ? 1 : 0, req.user.id, req.user.id, result.lastInsertRowid);
     return res.status(201).json({ ok: true, post: publicPost(row, req.user) });
   } catch (error) {
     return next(error);
@@ -2387,7 +2443,7 @@ app.patch('/api/posts/:id', requireAuth, async (req, res, next) => {
     );
     if (post.image_path && post.image_path !== imagePath) removeUpload(post.image_path);
 
-    const row = await db.prepare(`${postSelect(req.user.id)} AND p.id = ?`).get(req.user.id, id);
+    const row = await db.prepare(`${postSelect(req.user.id)} AND p.id = ?`).get(req.user.id, req.user.id, req.user.isAdmin ? 1 : 0, req.user.id, req.user.id, id);
     return res.json({ ok: true, post: publicPost(row, req.user) });
   } catch (error) {
     return next(error);
@@ -2677,15 +2733,17 @@ app.get('/api/network', requireAuth, async (req, res) => {
   sql += ' ORDER BY u.is_admin ASC, u.created_at DESC LIMIT 200';
 
   const rows = await db.prepare(sql).all(params);
-  const people = rows.map((row) => {
-    let connectionStatus = 'none';
-    if (row.conn_status === 'accepted') connectionStatus = 'connected';
-    else if (row.conn_status === 'pending') {
-      connectionStatus = row.conn_requester === req.user.id ? 'pending_out' : 'pending_in';
-    }
-    const profile = publicProfile(row, req.user);
-    return { ...profile, connectionStatus };
-  });
+  const people = await Promise.all(
+    rows.map(async (row) => {
+      let connectionStatus = 'none';
+      if (row.conn_status === 'accepted') connectionStatus = 'connected';
+      else if (row.conn_status === 'pending') {
+        connectionStatus = row.conn_requester === req.user.id ? 'pending_out' : 'pending_in';
+      }
+      const profile = await publicProfile(row, req.user);
+      return { ...profile, connectionStatus };
+    })
+  );
 
   const accepted = (await db
     .prepare(
@@ -5434,6 +5492,162 @@ app.patch('/api/live-classes/:id/questions/:questionId', requireAuth, async (req
     link: `/live/${id}`
   });
   return res.json({ ok: true });
+});
+
+// ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// Stories (24-hour photo/video)
+// ---------------------------------------------------------------------------
+
+const STORY_EXPIRY_MS = 24 * 60 * 60 * 1000;
+
+function storyExpired(expiresAt) {
+  if (!expiresAt) return true;
+  const t = Date.parse(expiresAt);
+  return !Number.isFinite(t) || t <= Date.now();
+}
+
+app.get('/api/stories', requireAuth, async (req, res) => {
+  const now = new Date().toISOString();
+  const rows = await db
+    .prepare(
+      `SELECT s.*, u.name AS author_name, u.profile_picture AS author_picture,
+              u.is_private AS author_is_private
+       FROM stories s JOIN users u ON u.id = s.user_id
+       WHERE u.is_blocked = 0 AND s.expires_at > ?
+       ORDER BY s.created_at DESC LIMIT 200`
+    )
+    .all(now);
+  const result = [];
+  for (const row of rows) {
+    const isSelf = row.user_id === req.user.id;
+    const isAdmin = req.user.isAdmin;
+    const connected = isSelf || isAdmin
+      ? true
+      : Boolean(
+          await db
+            .prepare(
+              "SELECT 1 FROM connections WHERE status = 'accepted' AND ((requester_id = ? AND receiver_id = ?) OR (requester_id = ? AND receiver_id = ?))"
+            )
+            .get(req.user.id, row.user_id, row.user_id, req.user.id)
+        );
+    if (row.author_is_private && !isSelf && !isAdmin && !connected) continue;
+    const viewed = await db
+      .prepare('SELECT 1 FROM story_views WHERE story_id = ? AND viewer_id = ?')
+      .get(row.id, req.user.id);
+    const viewCount = (
+      await db.prepare('SELECT COUNT(*) AS c FROM story_views WHERE story_id = ?').get(row.id)
+    ).c;
+    result.push({
+      id: row.id,
+      userId: row.user_id,
+      authorName: row.author_name,
+      authorPicture: row.author_picture || '',
+      mediaPath: row.media_path,
+      mediaType: row.media_type,
+      caption: row.caption || '',
+      createdAt: row.created_at,
+      expiresAt: row.expires_at,
+      viewed: Boolean(viewed),
+      viewCount: Number(viewCount || 0)
+    });
+  }
+  return res.json({ stories: result });
+});
+
+app.post('/api/stories', requireAuth, async (req, res, next) => {
+  try {
+    const mediaInput = req.body?.media;
+    if (typeof mediaInput !== 'string' || !mediaInput.startsWith('data:')) {
+      return res.status(400).json({ error: 'Add a photo or short video.' });
+    }
+    const attachment = await saveAttachmentDataUrl(mediaInput, { name: req.body?.name || '' });
+    if (attachment.type !== 'image' && attachment.type !== 'video') {
+      return res.status(400).json({ error: 'Stories support photos and short videos only.' });
+    }
+    const caption = optionalText(req.body?.caption, 300);
+    const now = new Date();
+    const expires = new Date(now.getTime() + STORY_EXPIRY_MS).toISOString();
+    const result = await db
+      .prepare(
+        'INSERT INTO stories (user_id, media_path, media_type, caption, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)'
+      )
+      .run(req.user.id, attachment.path, attachment.type, caption, now.toISOString(), expires);
+    return res.status(201).json({
+      ok: true,
+      story: {
+        id: result.lastInsertRowid,
+        userId: req.user.id,
+        mediaPath: attachment.path,
+        mediaType: attachment.type,
+        caption,
+        createdAt: now.toISOString(),
+        expiresAt: expires
+      }
+    });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+app.delete('/api/stories/:id', requireAuth, async (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  if (!Number.isFinite(id)) return res.status(404).json({ error: 'Story not found.' });
+  const row = await db.prepare('SELECT * FROM stories WHERE id = ?').get(id);
+  if (!row) return res.status(404).json({ error: 'Story not found.' });
+  if (row.user_id !== req.user.id && !req.user.isAdmin) {
+    return res.status(403).json({ error: 'You can only delete your own stories.' });
+  }
+  await db.prepare('DELETE FROM stories WHERE id = ?').run(id);
+  return res.json({ ok: true });
+});
+
+app.post('/api/stories/:id/view', requireAuth, async (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  if (!Number.isFinite(id)) return res.status(404).json({ error: 'Story not found.' });
+  const row = await db
+    .prepare('SELECT s.id, s.user_id, s.expires_at, u.is_private FROM stories s JOIN users u ON u.id = s.user_id WHERE s.id = ?')
+    .get(id);
+  if (!row || storyExpired(row.expires_at)) return res.status(404).json({ error: 'Story not found.' });
+  // Enforce audience: private accounts' stories are only viewable by connections.
+  if (row.is_private && row.user_id !== req.user.id && !req.user.isAdmin) {
+    const connected = await db
+      .prepare("SELECT 1 FROM connections WHERE status = 'accepted' AND ((requester_id = ? AND receiver_id = ?) OR (requester_id = ? AND receiver_id = ?))")
+      .get(req.user.id, row.user_id, row.user_id, req.user.id);
+    if (!connected) return res.status(404).json({ error: 'Story not found.' });
+  }
+  if (row.user_id === req.user.id) return res.json({ ok: true });
+  await db
+    .prepare(
+      'INSERT INTO story_views (story_id, viewer_id) VALUES (?, ?) ON CONFLICT(story_id, viewer_id) DO NOTHING'
+    )
+    .run(id, req.user.id);
+  return res.json({ ok: true });
+});
+
+app.get('/api/stories/:id/viewers', requireAuth, async (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  if (!Number.isFinite(id)) return res.status(404).json({ error: 'Story not found.' });
+  const row = await db.prepare('SELECT user_id FROM stories WHERE id = ?').get(id);
+  if (!row) return res.status(404).json({ error: 'Story not found.' });
+  if (row.user_id !== req.user.id && !req.user.isAdmin) {
+    return res.status(403).json({ error: 'Only the owner can see viewers.' });
+  }
+  const viewers = await db
+    .prepare(
+      `SELECT u.id, u.name, u.profile_picture, sv.viewed_at
+       FROM story_views sv JOIN users u ON u.id = sv.viewer_id
+       WHERE sv.story_id = ? ORDER BY sv.viewed_at DESC`
+    )
+    .all(id);
+  return res.json({
+    viewers: viewers.map((v) => ({
+      id: v.id,
+      name: v.name,
+      profilePicture: v.profile_picture || '',
+      viewedAt: v.viewed_at
+    }))
+  });
 });
 
 // ---------------------------------------------------------------------------

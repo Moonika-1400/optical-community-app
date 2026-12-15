@@ -345,6 +345,7 @@ ensureColumn('users', 'verified_profession_by', 'INTEGER');
 ensureColumn('users', 'trainer_approved', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('users', 'trainer_approved_at', 'TEXT');
 ensureColumn('users', 'trainer_approved_by', 'INTEGER');
+ensureColumn('users', 'is_private', 'INTEGER NOT NULL DEFAULT 0');
 
 db.exec(`
   CREATE INDEX IF NOT EXISTS idx_users_phone_hash ON users(phone_hash);
@@ -354,6 +355,36 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_users_eyeconnect_state ON users(eyeconnect_state, eyeconnect_district, eyeconnect_city);
   CREATE INDEX IF NOT EXISTS idx_users_role ON users(role);
   CREATE INDEX IF NOT EXISTS idx_users_is_admin ON users(is_admin);
+  CREATE INDEX IF NOT EXISTS idx_users_is_private ON users(is_private);
+`);
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS stories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    media_path TEXT NOT NULL,
+    media_type TEXT NOT NULL CHECK (media_type IN ('image','video')),
+    caption TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expires_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+  CREATE INDEX IF NOT EXISTS idx_stories_user ON stories(user_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_stories_expires ON stories(expires_at);
+
+  CREATE TABLE IF NOT EXISTS story_views (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    story_id INTEGER NOT NULL,
+    viewer_id INTEGER NOT NULL,
+    viewed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(story_id, viewer_id),
+    FOREIGN KEY (story_id) REFERENCES stories(id) ON DELETE CASCADE,
+    FOREIGN KEY (viewer_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+  CREATE INDEX IF NOT EXISTS idx_story_views_story ON story_views(story_id);
+`);
+
+db.exec(`
   CREATE INDEX IF NOT EXISTS idx_jobs_deadline ON jobs(deadline);
   CREATE INDEX IF NOT EXISTS idx_job_permissions_status ON job_permissions(status);
   CREATE INDEX IF NOT EXISTS idx_reports_status ON reports(status);
