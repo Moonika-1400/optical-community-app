@@ -156,7 +156,7 @@ Copy-Item .env.example .env
 | `ADMIN_EMAIL` | Optional: seed this account as an admin on first start | empty |
 | `ADMIN_PASSWORD` | Password for the seeded admin (only used with `ADMIN_EMAIL`) | empty |
 | `UPLOAD_DIR` | Local upload directory (ignored when Supabase Storage is configured) | `./public/uploads` |
-| `APP_ENCRYPTION_KEY` | 64-hex/base64 32-byte key for AES-256-GCM field encryption | generated |
+| `APP_ENCRYPTION_KEY` | 64-hex/base64 32-byte key for AES-256-GCM field encryption. Required in production; the server will not start without a valid key | generated |
 | `DATABASE_URL` | PostgreSQL/Supabase Session Pooler URL (switches off SQLite) | empty |
 | `DATABASE_MIGRATION_URL` | Owner/migration URL for `db:migrate`, `db:import`, `db:verify` | empty |
 | `SUPABASE_URL` | Supabase project URL for Storage | empty |
@@ -193,6 +193,53 @@ automatically on the next start. Keep the key secret and back it up — without 
 encrypted fields cannot be read. Email addresses remain readable because they are the
 login identifier; use database disk encryption (Supabase/Postgres provides this) to
 protect them at rest.
+
+A stored value counts as encrypted only when it matches the full `enc:v1:`
+structure (IV, authentication tag and ciphertext in hex). Ordinary text that
+merely starts with `enc:v1:` is treated as plain text and is encrypted normally
+when saved.
+
+In production, a missing or invalid `APP_ENCRYPTION_KEY` stops the server at startup.
+There is no fallback secret. A different but well-formed key also stops startup:
+the first start stores a fixed, non-sensitive check value encrypted in
+`app_metadata`, and every later start must decrypt it. Without that check, a
+wrong key would look healthy while encrypted fields stayed unreadable.
+
+For an older database that has no check value yet, the server first tries the
+key on up to 25 encrypted values in each known encrypted column. It also
+recomputes up to 25 stored `phone_hash` values from their phone numbers, which
+catches a wrong key even when the phone numbers are still plain text. The check
+value is created only when every examined value passes. If any fails, production
+refuses to start and no check value is written. Limit: values beyond the sample
+are not examined during this one-time bootstrap, and a `phone_hash` whose phone
+number is missing cannot be checked.
+
+Run `npm run encryption:check` to diagnose the key without changing data. It
+uses a separate read-only connection: no table is created, no migration runs and
+no row changes. It prints only table names, column names, checked counts and
+failed counts, then exits 1 when the key fails or the metadata table is missing.
+It never creates or repairs the check value.
+
+### Unreadable encrypted records
+
+If one stored message, notification or conversation preview cannot be decrypted,
+the list keeps returning every other record. The affected item has
+`unreadable: true` (messages and notifications) or
+`lastMessageUnreadable: true` (conversation previews), and its text field is
+empty. The web client shows "Message unavailable" for that item. No ciphertext,
+key, plaintext fragment or cryptographic error is returned or logged. A wrong key
+is still stopped at startup by the canary check; this per-record handling covers
+damaged or inconsistent rows with a correct key. In development and tests, the server creates a local key
+file (`.app-encryption-key`, next to the SQLite database) when no key is set. The file
+is ignored by git. Keep it if you want to read the development data after a restart.
+
+### Verified professions and trainer approval
+
+Job eligibility uses `verified_profession` only. A member edits their profession for
+display, but it does not count for a restricted job until an administrator verifies it
+in **Admin Dashboard → People**. Changing the declared profession removes the old
+verification. A member cannot change their own role. Trainer accounts also need
+administrator approval before they can create courses or live classes.
 
 ## Creating the first administrator
 
@@ -233,8 +280,16 @@ npm run storage:sync               # copy local uploads to Supabase Storage
 ```
 
 The importer preserves explicit IDs, bcrypt password hashes, `enc:v1:` ciphertext,
-TEXT timestamps and all foreign-key relationships. It resets every sequence to
-`MAX(id) + 1`. Existing sessions are deliberately not imported.
+TEXT timestamps and all foreign-key relationships, including activity events,
+job requirements and job application answers. It resets each sequence to
+`MAX(id) + 1` and skips tables whose `id` does not use a sequence. Existing
+sessions are deliberately not imported.
+
+A second `db:import` is safe only when the destination holds the same records.
+Identical rows are left unchanged. A row that exists only on the destination, or
+a row with the same id or unique key but different content, aborts the whole
+import before any change. The verifier compares counts, ids, relationships and
+the exact rows of the three mentor tables.
 
 Runtime connection: use the Supabase **Session Pooler** on port `5432` (not the
 transaction pooler on `6543`). Keep `DATABASE_MIGRATION_URL` off the production
@@ -308,6 +363,25 @@ is needed.
 PostgreSQL and Neon use the same `DATABASE_URL` path. Run
 `npm run db:migrate` (with `DATABASE_MIGRATION_URL` set) before starting the app
 so migration `003` adds the new columns.
+
+### Job application forms
+
+Recruiters, companies and approved administrators can add questions while they
+create or edit a job post. The form builder supports short text, long text,
+single choice, dropdown and Yes/No answers. Each question can be required or
+optional, and questions can be edited, removed and reordered.
+
+Applicants answer the questions for that job when they click **Apply now**. The
+server checks every answer against the stored question, not against client data.
+Answers are copied with the question label and type into
+`job_application_answers`, so an application keeps its answers after the
+employer changes or deletes a question. Applicants see their own answers under
+**My job applications**; only the job owner and administrators can see an
+applicant's answers on the job page.
+
+The tables come from migration `004`. Migration
+`006_job_application_forms.sql` adds the `dropdown` field type to PostgreSQL.
+SQLite adds it on startup without losing rows.
 
 ## Tests
 

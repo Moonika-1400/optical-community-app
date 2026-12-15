@@ -184,7 +184,11 @@
               <span><strong>${App.esc(user.name)}</strong><small>${App.esc(user.email)}</small></span>
             </div>
           </td>
-          <td><span class="role-chip">${App.esc(user.roleLabel)}</span></td>
+          <td>
+            <span class="role-chip">${App.esc(user.roleLabel)}</span>
+            ${user.verifiedProfession ? `<small class="admin-muted">Verified: ${App.esc(user.verifiedProfessionLabel)}</small>` : ''}
+            ${user.trainerApproved ? '<small class="admin-muted">Trainer approved</small>' : ''}
+          </td>
           <td><div class="admin-badges">
             ${statusBadge(user.isBlocked ? 'blocked' : 'active')}
             ${user.isAdmin ? '<span class="status-badge status-approved">Admin</span>' : ''}
@@ -197,6 +201,18 @@
               user.isBlocked
                 ? `<button class="btn btn-ghost btn-xs" data-admin-user="unblock" data-id="${user.id}">Unblock</button>`
                 : `<button class="btn btn-ghost btn-xs danger-text" data-admin-user="block" data-id="${user.id}">Block</button>`
+            }
+            ${
+              user.verifiedProfession
+                ? `<button class="btn btn-ghost btn-xs" data-admin-user="unverify_profession" data-id="${user.id}">Remove profession verification</button>`
+                : `<button class="btn btn-ghost btn-xs" data-admin-user="verify_profession" data-id="${user.id}">Verify profession</button>`
+            }
+            ${
+              user.role === 'trainer' || user.role === 'recruiter'
+                ? user.trainerApproved
+                  ? `<button class="btn btn-ghost btn-xs danger-text" data-admin-user="revoke_trainer" data-id="${user.id}">Revoke course and live-class access</button>`
+                  : `<button class="btn btn-ghost btn-xs" data-admin-user="approve_trainer" data-id="${user.id}">Approve course and live-class access</button>`
+                : ''
             }
             ${
               user.isAdmin
@@ -260,7 +276,13 @@
       block: 'Block this member? They will be signed out and unable to log in.',
       unblock: 'Restore this member’s access?',
       grant_admin: 'Give this member full administrator access? Administrators can manage every member and job.',
-      revoke_admin: 'Remove administrator access from this member?'
+      revoke_admin: 'Remove administrator access from this member?',
+      verify_profession:
+        'Verify this member’s profession? The verified profession is used for restricted job applications.',
+      unverify_profession: 'Remove this member’s profession verification?',
+      approve_trainer:
+        'Approve trainer privileges? This member can then create courses and live classes.',
+      revoke_trainer: 'Remove trainer privileges from this member?'
     };
     const confirmed = await App.confirm(labels[action] || 'Apply this action?', {
       title: 'Confirm action',

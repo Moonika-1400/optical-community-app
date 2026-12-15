@@ -6,52 +6,6 @@
   const App = window.OCApp;
   if (!App) return;
 
-  const SAMPLE_PEOPLE = [
-    {
-      initials: 'AO',
-      name: 'Amara Okafor',
-      role: 'Optometrist',
-      headline: 'Paediatric optometry · Community screening lead',
-      location: 'Nairobi, Kenya',
-      note: 'Example profile'
-    },
-    {
-      initials: 'JL',
-      name: 'Jonas Lindqvist',
-      role: 'Optical Technician',
-      headline: 'Freeform lens surfacing and lab quality control',
-      location: 'Stockholm, Sweden',
-      note: 'Example profile'
-    },
-    {
-      initials: 'PR',
-      name: 'Priya Raman',
-      role: 'Optical Shop Owner',
-      headline: 'Independent optical retail · Two practices',
-      location: 'Chennai, India',
-      note: 'Example profile'
-    }
-  ];
-
-  function sampleDirectory() {
-    return `<section class="sample-directory" aria-label="Example member profiles">
-      <div class="sample-label"><span>Sample</span> Example member profiles — illustrative only, not real accounts</div>
-      <div class="people-grid">
-        ${SAMPLE_PEOPLE.map(
-          (person) => `<article class="person-card is-sample">
-            <span class="app-avatar app-avatar-lg">${person.initials}</span>
-            <strong>${App.esc(person.name)}</strong>
-            <span class="person-role">${App.esc(person.role)}</span>
-            <p>${App.esc(person.headline)}</p>
-            <span class="person-location">${App.esc(person.location)}</span>
-            <span class="sample-pill">${person.note}</span>
-          </article>`
-        ).join('')}
-      </div>
-      <p class="sample-note">Invite colleagues to Optical Community to start building your real professional network.</p>
-    </section>`;
-  }
-
   function roleFilterOptions(selected) {
     return `<option value="">All roles</option>${App.ROLE_OPTIONS.map(
       (role) =>
@@ -123,10 +77,6 @@
       const list = peopleForTab();
       const grid = document.querySelector('[data-people-grid]');
       if (!list.length) {
-        if (activeTab === 'discover' && !search && !role && allPeople.length === 0) {
-          grid.outerHTML = `<div data-people-grid>${sampleDirectory()}</div>`;
-          return;
-        }
         grid.innerHTML = App.empty({
           icon: activeTab === 'invitations' ? '✉' : activeTab === 'connections' ? '🤝' : '🔎',
           title:

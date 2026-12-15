@@ -80,7 +80,17 @@
       <p class="ec-meta">${escapeHtml(place || 'Location not shared')}</p>
       <div class="ec-card-actions">
         <a class="btn btn-secondary" href="/profile/${item.id}">View profile</a>
-        ${item.isSelf ? '<span class="ec-meta">This is you</span>' : `<button class="btn btn-primary" type="button" data-connect="${item.id}">Connect</button>`}
+        ${
+          item.isSelf
+            ? '<span class="ec-meta">This is you</span>'
+            : item.relation === 'connected'
+              ? '<span class="ec-meta">Connected</span>'
+              : item.relation === 'pending_out'
+                ? '<span class="ec-meta">Request sent</span>'
+                : item.relation === 'pending_in'
+                  ? `<a class="btn btn-primary" href="/profile/${item.id}">Respond to request</a>`
+                  : `<button class="btn btn-primary" type="button" data-connect="${item.id}">Connect</button>`
+        }
       </div>
     </article>`;
   }

@@ -1634,7 +1634,7 @@ button {
   font-weight: 500;
 }
 
-.field input,
+.field input:not([type="radio"]):not([type="checkbox"]),
 .field select {
   width: 100%;
   min-height: 48px;
@@ -1654,25 +1654,37 @@ button {
   color: #a2b1c2;
 }
 
-.field input:hover,
+.field input:not([type="radio"]):not([type="checkbox"]):hover,
 .field select:hover {
   border-color: #a9c3dd;
 }
 
-.field input:focus,
+.field input:not([type="radio"]):not([type="checkbox"]):focus,
 .field select:focus {
   background: var(--white);
   border-color: var(--blue-500);
   box-shadow: 0 0 0 4px rgba(27, 118, 237, 0.1);
 }
 
-.field.has-error input,
+/* Radios and checkboxes keep their normal size and never stretch to full width. */
+.field input[type="radio"],
+.field input[type="checkbox"] {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--blue-500);
+}
+
+.field.has-error input:not([type="radio"]):not([type="checkbox"]),
 .field.has-error select {
   background: #fffafa;
   border-color: #df8c86;
 }
 
-.field.has-error input:focus {
+.field.has-error input:not([type="radio"]):not([type="checkbox"]):focus {
   box-shadow: 0 0 0 4px rgba(179, 38, 30, 0.08);
 }
 

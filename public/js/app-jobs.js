@@ -10,6 +10,23 @@
     return new Date().toISOString().slice(0, 10);
   }
 
+  // The applicant categories come from the same public registration config the
+  // sign-up page uses, so this list cannot drift from the stored professions.
+  let eligibilityCategories = null;
+  async function getEligibilityCategories() {
+    if (eligibilityCategories) return eligibilityCategories;
+    try {
+      const data = await App.api('/api/registration/options');
+      eligibilityCategories = (data.professions || []).map((item) => ({
+        value: item.id,
+        label: item.label
+      }));
+    } catch {
+      eligibilityCategories = [];
+    }
+    return eligibilityCategories;
+  }
+
   function jobStatusBadge(job) {
     const status = job.effectiveStatus || job.status;
     if (status === 'active') {
@@ -38,11 +55,24 @@
             <span>${App.esc(job.category)}</span>
             ${job.salary ? `<span>${App.esc(job.salary)}</span>` : ''}
             ${job.deadline ? `<span>Closes ${App.esc(App.fullDate(job.deadline))}</span>` : ''}
+            ${job.eligibility && job.eligibility.restricted ? '<span>Limited categories</span>' : ''}
           </div>
         </div>
       </div>
       ${job.description ? `<p class="job-snippet">${App.esc(job.description.slice(0, 190))}${job.description.length > 190 ? '…' : ''}</p>` : ''}
+      ${
+        manage && job.applicationStatusCounts
+          ? `<p class="job-application-summary">Applications: <strong>${job.applicationStatusCounts.total || 0}</strong> · Received ${job.applicationStatusCounts.received || 0} · Shortlisted ${job.applicationStatusCounts.shortlisted || 0} · Accepted ${job.applicationStatusCounts.accepted || 0} · Not selected ${job.applicationStatusCounts.notSelected || 0}</p>`
+          : ''
+      }
       <div class="job-card-actions">
+        ${
+          manage
+            ? `<a class="btn btn-ghost btn-sm" href="/jobs/${job.id}#applicants">Applicants${
+                Number.isFinite(job.applicationCount) ? ` (${job.applicationCount})` : ''
+              }</a>`
+            : ''
+        }
         <a class="btn btn-secondary btn-sm" href="/jobs/${job.id}">View role</a>
         ${
           manage
@@ -157,8 +187,55 @@
     </section>`;
   }
 
-  function jobForm(job = null) {
+  const QUESTION_TYPES = [
+    ['text', 'Short text'],
+    ['textarea', 'Long text'],
+    ['select', 'Single choice'],
+    ['dropdown', 'Dropdown'],
+    ['checkbox', 'Yes / No']
+  ];
+
+  function questionRow(question = {}) {
+    const type = question.fieldType || 'text';
+    const isChoice = type === 'select' || type === 'dropdown';
+    return `<div class="job-question-row" data-question-row${
+      question.id ? ` data-question-id="${question.id}"` : ''
+    }>
+      <div class="job-question-fields">
+        <label class="field"><span class="field-label">Question</span>
+          <input data-question-label maxlength="200" value="${App.escAttr(question.label || '')}" placeholder="e.g. Which contact lens brands do you fit?">
+        </label>
+        <label class="field job-question-type"><span class="field-label">Answer type</span>
+          <select data-question-type>
+            ${QUESTION_TYPES.map(
+              ([value, label]) =>
+                `<option value="${value}"${type === value ? ' selected' : ''}>${label}</option>`
+            ).join('')}
+          </select>
+        </label>
+      </div>
+      <label class="field job-question-options"${isChoice ? '' : ' hidden'}>
+        <span class="field-label">Options <span class="field-optional">one per line</span></span>
+        <textarea data-question-options rows="3" maxlength="1200" placeholder="Option one\nOption two">${App.esc(
+          (question.options || []).join('\n')
+        )}</textarea>
+      </label>
+      <div class="job-question-row-foot">
+        <label class="job-question-required"><input type="checkbox" data-question-required${
+          question.isRequired || question.required ? ' checked' : ''
+        }> Required</label>
+        <div class="job-question-actions">
+          <button type="button" class="btn btn-ghost btn-xs" data-question-up aria-label="Move question up">↑</button>
+          <button type="button" class="btn btn-ghost btn-xs" data-question-down aria-label="Move question down">↓</button>
+          <button type="button" class="btn btn-ghost btn-xs danger-text" data-question-remove>Remove</button>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  function jobForm(job = null, categories = []) {
     const value = (key, fallback = '') => App.escAttr(job ? job[key] || '' : fallback);
+    const selectedCategories = new Set((job && job.eligibleCategories) || []);
     return `<div class="oc-modal-head">
         <h2>${job ? 'Edit job post' : 'Post an optical job'}</h2>
         <button type="button" class="icon-btn" data-modal-close aria-label="Close">×</button>
@@ -202,6 +279,30 @@
           <label class="field field-full"><span class="field-label">Role description</span>
             <textarea name="description" rows="5" maxlength="5000" required placeholder="Describe the role, responsibilities and what makes it a great opportunity.">${job ? App.esc(job.description) : ''}</textarea>
           </label>
+          <fieldset class="field field-full job-eligibility-field">
+            <legend class="field-label">Who can apply</legend>
+            <p class="form-help">Select one or more applicant categories. Leave every box clear to open the role to everyone.</p>
+            <div class="job-eligibility-grid">
+              ${categories
+                .map(
+                  (category) => `<label class="job-eligibility-option">
+                    <input type="checkbox" name="eligibleCategories" value="${App.escAttr(category.value)}"${
+                      selectedCategories.has(category.value) ? ' checked' : ''
+                    }>
+                    <span>${App.esc(category.label)}</span>
+                  </label>`
+                )
+                .join('')}
+            </div>
+          </fieldset>
+          <fieldset class="field field-full job-questions-field">
+            <legend class="field-label">Application questions <span class="field-optional">optional</span></legend>
+            <p class="form-help">Applicants answer these when they apply. Add up to 20 questions, then use the arrows to reorder them.</p>
+            <div class="job-question-list" data-question-list>${(job && job.questions ? job.questions : [])
+              .map((question) => questionRow(question))
+              .join('')}</div>
+            <button type="button" class="btn btn-ghost btn-sm" data-add-question>Add question</button>
+          </fieldset>
           <label class="field field-full"><span class="field-label">Qualifications <span class="field-optional">optional</span></span>
             <textarea name="qualifications" rows="2" maxlength="1200">${job ? App.esc(job.qualifications || '') : ''}</textarea>
           </label>
@@ -233,16 +334,78 @@
   }
 
   function readJobForm(form) {
+    const formData = new FormData(form);
     const data = {};
-    new FormData(form).forEach((value, key) => {
+    formData.forEach((value, key) => {
+      if (key === 'eligibleCategories') return;
       data[key] = typeof value === 'string' ? value.trim() : value;
+    });
+    // Repeated checkbox names need getAll(); forEach keeps only the last value.
+    data.eligibleCategories = formData.getAll('eligibleCategories').map((value) => String(value));
+    // Questions are read from the builder rows, not named form fields, so the
+    // order on screen is the order that is saved.
+    data.questions = Array.from(form.querySelectorAll('[data-question-row]')).map((row) => {
+      const id = Number.parseInt(row.dataset.questionId, 10);
+      return {
+        ...(Number.isFinite(id) ? { id } : {}),
+        label: row.querySelector('[data-question-label]').value.trim(),
+        fieldType: row.querySelector('[data-question-type]').value,
+        options: row
+          .querySelector('[data-question-options]')
+          .value.split('\n')
+          .map((option) => option.trim())
+          .filter(Boolean),
+        required: row.querySelector('[data-question-required]').checked
+      };
     });
     return data;
   }
 
-  function openJobModal(job = null) {
-    const dialog = App.modal(jobForm(job));
+  async function openJobModal(job = null) {
+    const categories = await getEligibilityCategories();
+    const dialog = App.modal(jobForm(job, categories));
     const form = dialog.querySelector('[data-job-form]');
+
+    const questionList = form.querySelector('[data-question-list]');
+    const syncQuestionRow = (row) => {
+      if (!row) return;
+      const type = row.querySelector('[data-question-type]').value;
+      row.querySelector('[data-question-options]').hidden = !(
+        type === 'select' || type === 'dropdown'
+      );
+    };
+    const refreshQuestionButtons = () => {
+      const rows = Array.from(questionList.querySelectorAll('[data-question-row]'));
+      rows.forEach((row, index) => {
+        row.querySelector('[data-question-up]').disabled = index === 0;
+        row.querySelector('[data-question-down]').disabled = index === rows.length - 1;
+      });
+    };
+    questionList.addEventListener('change', (event) => {
+      syncQuestionRow(event.target.closest('[data-question-row]'));
+    });
+    questionList.addEventListener('click', (event) => {
+      const row = event.target.closest('[data-question-row]');
+      if (!row) return;
+      if (event.target.closest('[data-question-up]') && row.previousElementSibling) {
+        questionList.insertBefore(row, row.previousElementSibling);
+      } else if (event.target.closest('[data-question-down]') && row.nextElementSibling) {
+        questionList.insertBefore(row.nextElementSibling, row);
+      } else if (event.target.closest('[data-question-remove]')) {
+        row.remove();
+      } else {
+        return;
+      }
+      refreshQuestionButtons();
+    });
+    form.querySelector('[data-add-question]').addEventListener('click', () => {
+      questionList.insertAdjacentHTML('beforeend', questionRow());
+      syncQuestionRow(questionList.lastElementChild);
+      refreshQuestionButtons();
+    });
+    questionList.querySelectorAll('[data-question-row]').forEach(syncQuestionRow);
+    refreshQuestionButtons();
+
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       const submit = form.querySelector('[type="submit"]');
@@ -505,12 +668,30 @@
     const isOwner = item.isOwner;
     const canManage = item.canManage;
     const status = item.effectiveStatus || item.status;
+    const eligibility = item.eligibility || { restricted: false, categories: [], canApply: true };
+    const canApply = eligibility.canApply !== false;
     const applyButton =
       !item.isOwner && status === 'active'
         ? item.hasApplied
           ? '<button type="button" class="btn btn-primary" disabled>Application sent</button>'
-          : `<button type="button" class="btn btn-primary" data-apply-job="${item.id}">Apply now</button>`
+          : canApply
+            ? `<button type="button" class="btn btn-primary" data-apply-job="${item.id}">Apply now</button>`
+            : '<button type="button" class="btn btn-primary" disabled>Not eligible to apply</button>'
         : '';
+    const blockedNote = !canApply
+      ? '<p class="form-help job-eligibility-note">This role is limited to selected applicant categories. Your profile does not match them.</p>'
+      : '';
+    const eligibilitySection = `<section class="job-section job-eligibility">
+      <h2>Who can apply</h2>
+      ${
+        eligibility.restricted
+          ? `<p>This role is open only to: ${eligibility.categories
+              .map((category) => `<span class="job-eligibility-chip">${App.esc(category.label)}</span>`)
+              .join(' ')}</p>`
+          : '<p>This role is open to every member of the community.</p>'
+      }
+      ${!canApply ? '<p class="form-help job-eligibility-note">Your profile category does not match this role, so you cannot apply.</p>' : ''}
+    </section>`;
     const apply = item.applicationLink
       ? `<a class="btn btn-primary" href="${App.escAttr(item.applicationLink)}" target="_blank" rel="noopener noreferrer">Apply on organization site</a>`
       : '';
@@ -545,7 +726,11 @@
           </header>
 
           <div class="job-detail-actions">
-            ${status === 'active' ? applyButton + apply + email + phone : '<p class="form-help">This role is no longer accepting applications.</p>'}
+            ${
+              status === 'active'
+                ? applyButton + (canApply ? apply + email + phone : blockedNote)
+                : '<p class="form-help">This role is no longer accepting applications.</p>'
+            }
           </div>
 
           <section class="job-section">
@@ -573,10 +758,37 @@
               : ''
           }
 
+          ${eligibilitySection}
+
           ${
             canManage
-              ? `<section class="job-section" data-applicants-section>
+              ? `<section class="job-section" id="applicants" data-applicants-section>
                   <h2>Applicants <span class="qa-meta" data-applicant-count></span></h2>
+                  <div class="applicant-summary" data-applicant-summary></div>
+                  <div class="applicant-toolbar" data-applicant-toolbar>
+                    <div class="search-input">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                      <label class="sr-only" for="applicantSearch">Search applicants</label>
+                      <input id="applicantSearch" type="search" data-applicant-search placeholder="Search by applicant name">
+                    </div>
+                    <label class="sr-only" for="applicantStatus">Status</label>
+                    <select id="applicantStatus" data-applicant-status>
+                      <option value="">All statuses</option>
+                      <option value="submitted">Received</option>
+                      <option value="shortlisted">Shortlisted</option>
+                      <option value="accepted">Accepted</option>
+                      <option value="rejected">Not selected</option>
+                    </select>
+                    <label class="sr-only" for="applicantProfession">Profession</label>
+                    <select id="applicantProfession" data-applicant-profession>
+                      <option value="">All professions</option>
+                    </select>
+                    <label class="sr-only" for="applicantSort">Sort</label>
+                    <select id="applicantSort" data-applicant-sort>
+                      <option value="newest">Newest first</option>
+                      <option value="oldest">Oldest first</option>
+                    </select>
+                  </div>
                   <div class="lesson-list" data-applicants-list>
                     <p class="admin-muted">Loading applicants…</p>
                   </div>
@@ -619,7 +831,15 @@
       </aside>
     </div>`);
     document.title = `${item.title} — Optical Community`;
-    if (canManage) await loadApplicants(item.id);
+    if (canManage) {
+      await loadApplicants(item.id);
+      ['input', 'change'].forEach((eventName) => {
+        document.querySelector('[data-applicant-search]')?.addEventListener(eventName, renderApplicants);
+        document.querySelector('[data-applicant-status]')?.addEventListener(eventName, renderApplicants);
+        document.querySelector('[data-applicant-profession]')?.addEventListener(eventName, renderApplicants);
+        document.querySelector('[data-applicant-sort]')?.addEventListener(eventName, renderApplicants);
+      });
+    }
   };
 
   // ---------------------------------------------------------------------------
@@ -639,42 +859,288 @@
       application.status
     ];
     const applicant = application.applicant;
-    return `<div class="lesson-row" data-applicant-id="${application.id}">
-      ${App.avatar(applicant, 'app-avatar-sm')}
-      <div class="lesson-copy">
-        <strong><a href="/profile/${applicant.id}">${App.esc(applicant.name)}</a></strong>
-        <span>${App.esc(applicant.roleLabel)}${applicant.location ? ` · ${App.esc(applicant.location)}` : ''}</span>
-        ${applicant.headline ? `<span>${App.esc(applicant.headline)}</span>` : ''}
-        ${application.note ? `<span>“${App.esc(application.note)}”</span>` : ''}
-        ${applicant.email ? `<span>${App.esc(applicant.email)}</span>` : ''}
-        ${applicant.phone ? `<span>${App.esc(applicant.phone)}</span>` : ''}
+    const verifiedLine = applicant.professionVerified
+      ? `Verified: ${applicant.verifiedProfessionLabel}`
+      : 'Profession not verified';
+    return `<div class="applicant-row" data-applicant-id="${application.id}">
+      <div class="applicant-head">
+        ${App.avatar(applicant, 'app-avatar-sm')}
+        <div class="applicant-id">
+          <strong><a href="/profile/${applicant.id}">${App.esc(applicant.name)}</a></strong>
+          <span>${App.esc(applicant.roleLabel)}${applicant.location ? ` · ${App.esc(applicant.location)}` : ''}</span>
+          <span>${App.esc(verifiedLine)}</span>
+          ${applicant.headline ? `<span>${App.esc(applicant.headline)}</span>` : ''}
+          ${application.note ? `<span>“${App.esc(application.note)}”</span>` : ''}
+          ${applicant.email ? `<span>${App.esc(applicant.email)}</span>` : ''}
+          ${applicant.phone ? `<span>${App.esc(applicant.phone)}</span>` : ''}
+          <span>Applied ${App.esc(App.fullDate(application.createdAt))}</span>
+          <span class="resume-line">${
+            application.resume
+              ? `Resume: <a href="${App.escAttr(application.resume.url)}" download>${App.esc(
+                  application.resume.name
+                )}</a> (${formatFileSize(application.resume.size)})`
+              : 'No resume attached'
+          }</span>
+        </div>
+        <div class="applicant-actions">
+          <span class="status-badge ${badgeClass}">${App.esc(badgeLabel)}</span>
+          <button type="button" class="btn btn-ghost btn-xs" data-view-application="${application.id}">Details</button>
+          <button type="button" class="btn btn-ghost btn-xs" data-applicant-action="shortlisted" data-application-id="${application.id}">Shortlist</button>
+          <button type="button" class="btn btn-ghost btn-xs" data-applicant-action="accepted" data-application-id="${application.id}">Accept</button>
+          <button type="button" class="btn btn-ghost btn-xs danger-text" data-applicant-action="rejected" data-application-id="${application.id}">Reject</button>
+        </div>
       </div>
-      <div class="admin-actions-cell">
-        <span class="status-badge ${badgeClass}">${App.esc(badgeLabel)}</span>
-        <button type="button" class="btn btn-ghost btn-xs" data-applicant-action="shortlisted" data-application-id="${application.id}">Shortlist</button>
-        <button type="button" class="btn btn-ghost btn-xs" data-applicant-action="accepted" data-application-id="${application.id}">Accept</button>
-        <button type="button" class="btn btn-ghost btn-xs danger-text" data-applicant-action="rejected" data-application-id="${application.id}">Reject</button>
-      </div>
+      ${
+        (application.answers || []).length
+          ? `<div class="job-answer-list applicant-answers">${application.answers
+              .map(
+                (answer) =>
+                  `<div class="application-answer"><strong>${App.esc(answer.label)}</strong><p class="pre-wrap">${App.esc(answer.answer || '—')}</p></div>`
+              )
+              .join('')}</div>`
+          : ''
+      }
     </div>`;
+  }
+
+  let applicantApplications = [];
+  let applicantJobId = null;
+
+  function applicantProfessionValue(application) {
+    const applicant = application.applicant || {};
+    return applicant.verifiedProfession || applicant.role || '';
+  }
+
+  function applicantProfessionLabel(application) {
+    const applicant = application.applicant || {};
+    return applicant.professionVerified
+      ? applicant.verifiedProfessionLabel
+      : applicant.roleLabel || '';
+  }
+
+  function renderApplicantSummary() {
+    const summary = document.querySelector('[data-applicant-summary]');
+    if (!summary) return;
+    const counts = { submitted: 0, shortlisted: 0, accepted: 0, rejected: 0 };
+    applicantApplications.forEach((application) => {
+      if (counts[application.status] !== undefined) counts[application.status] += 1;
+    });
+    summary.innerHTML = `<span>Total: <strong>${applicantApplications.length}</strong></span>
+      <span>Received: <strong>${counts.submitted}</strong></span>
+      <span>Shortlisted: <strong>${counts.shortlisted}</strong></span>
+      <span>Accepted: <strong>${counts.accepted}</strong></span>
+      <span>Not selected: <strong>${counts.rejected}</strong></span>`;
+  }
+
+  function populateApplicantProfessions() {
+    const select = document.querySelector('[data-applicant-profession]');
+    if (!select) return;
+    const selected = select.value;
+    const values = [...new Set(applicantApplications.map((application) => applicantProfessionValue(application)).filter(Boolean))];
+    select.innerHTML = '<option value="">All professions</option>' + values
+      .map((value) => {
+        const label = applicantApplications.find((application) => applicantProfessionValue(application) === value);
+        return `<option value="${App.escAttr(value)}">${App.esc(label ? applicantProfessionLabel(label) : value)}</option>`;
+      })
+      .join('');
+    if (values.includes(selected)) select.value = selected;
+  }
+
+  function renderApplicants() {
+    const list = document.querySelector('[data-applicants-list]');
+    if (!list) return;
+    const search = (document.querySelector('[data-applicant-search]')?.value || '').trim().toLowerCase();
+    const status = document.querySelector('[data-applicant-status]')?.value || '';
+    const profession = document.querySelector('[data-applicant-profession]')?.value || '';
+    const sort = document.querySelector('[data-applicant-sort]')?.value || 'newest';
+
+    let filtered = applicantApplications.filter((application) => {
+      const applicant = application.applicant || {};
+      const name = String(applicant.name || '').toLowerCase();
+      if (search && !name.includes(search)) return false;
+      if (status && application.status !== status) return false;
+      if (profession && applicantProfessionValue(application) !== profession) return false;
+      return true;
+    });
+    filtered = filtered.sort((a, b) => {
+      const first = new Date(a.createdAt).getTime() || a.id;
+      const second = new Date(b.createdAt).getTime() || b.id;
+      return sort === 'oldest' ? first - second : second - first;
+    });
+
+    const count = document.querySelector('[data-applicant-count]');
+    if (count) count.textContent = `(${filtered.length} of ${applicantApplications.length})`;
+
+    if (!applicantApplications.length) {
+      list.innerHTML = '<p class="admin-muted">No applications yet. Share the role to reach more candidates.</p>';
+      return;
+    }
+    if (!filtered.length) {
+      list.innerHTML = '<p class="admin-muted">No applicants match these filters. Try a different search, status or profession.</p>';
+      return;
+    }
+    list.innerHTML = filtered.map(applicantRow).join('');
   }
 
   async function loadApplicants(jobId) {
     const list = document.querySelector('[data-applicants-list]');
     if (!list) return;
+    applicantJobId = jobId;
     try {
       const data = await App.api(`/api/jobs/${jobId}/applications`);
-      const applications = data.applications || [];
-      const count = document.querySelector('[data-applicant-count]');
-      if (count) count.textContent = `(${applications.length})`;
-      list.innerHTML = applications.length
-        ? applications.map(applicantRow).join('')
-        : '<p class="admin-muted">No applications yet. Share the role to reach more candidates.</p>';
+      applicantApplications = data.applications || [];
+      renderApplicantSummary();
+      populateApplicantProfessions();
+      renderApplicants();
     } catch (error) {
       list.innerHTML = `<p class="admin-muted">${App.esc(error.message)}</p>`;
     }
   }
 
+  async function openApplicationDetails(id) {
+    try {
+      const data = await App.api(`/api/applications/${id}`);
+      const application = data.application;
+      const applicant = application.applicant || {};
+      const answers = (application.answers || [])
+        .map(
+          (answer) =>
+            `<div class="application-answer">
+              <strong>${App.esc(answer.label)}</strong>
+              <p class="pre-wrap">${App.esc(answer.answer || '—')}</p>
+            </div>`
+        )
+        .join('');
+      const resume = application.resume
+        ? `<p class="resume-line">Resume: <a href="${App.escAttr(application.resume.url)}" download>${App.esc(
+            application.resume.name
+          )}</a> (${formatFileSize(application.resume.size)})</p>`
+        : '<p class="resume-line">No resume attached</p>';
+      App.modal(`
+        <div class="oc-modal-head">
+          <h2>Application details</h2>
+          <button type="button" class="icon-btn" data-modal-close aria-label="Close">×</button>
+        </div>
+        <div class="application-detail">
+          <div class="application-detail-head">
+            ${App.avatar(applicant, 'app-avatar-md')}
+            <div>
+              <strong><a href="/profile/${applicant.id}">${App.esc(applicant.name)}</a></strong>
+              <p>${App.esc(applicant.roleLabel)}${applicant.location ? ` · ${App.esc(applicant.location)}` : ''}</p>
+              <p>${App.esc(applicant.professionVerified ? applicant.verifiedProfessionLabel : 'Profession not verified')}</p>
+            </div>
+          </div>
+          <dl class="application-detail-meta">
+            <div><dt>Status</dt><dd>${App.esc(application.status)}</dd></div>
+            <div><dt>Applied</dt><dd>${App.esc(App.fullDate(application.createdAt))}</dd></div>
+            ${applicant.headline ? `<div><dt>Headline</dt><dd>${App.esc(applicant.headline)}</dd></div>` : ''}
+            ${applicant.skills ? `<div><dt>Skills</dt><dd>${App.esc(applicant.skills)}</dd></div>` : ''}
+            ${applicant.email ? `<div><dt>Email</dt><dd>${App.esc(applicant.email)}</dd></div>` : ''}
+            ${applicant.phone ? `<div><dt>Phone</dt><dd>${App.esc(applicant.phone)}</dd></div>` : ''}
+          </dl>
+          ${application.note ? `<div class="application-answer"><strong>Message to employer</strong><p class="pre-wrap">${App.esc(application.note)}</p></div>` : ''}
+          ${answers ? `<div class="application-answers">${answers}</div>` : ''}
+          ${resume}
+        </div>
+      `);
+    } catch (error) {
+      App.toast(error.message, 'error');
+    }
+  }
+
+  // Resume upload rules. The server repeats every check and trusts only the
+  // file signature, so a modified client cannot store a different file type.
+  const RESUME_MAX_BYTES = 5 * 1024 * 1024;
+  const RESUME_NAME_RE = /\.(pdf|doc|docx)$/i;
+  const RESUME_MIME_TYPES = {
+    'application/pdf': 'pdf',
+    'application/msword': 'doc',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx'
+  };
+
+  function formatFileSize(bytes) {
+    if (!Number.isFinite(bytes) || bytes <= 0) return '0 KB';
+    if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  }
+
+  function checkResumeFile(file) {
+    if (!file) throw new Error('Choose a resume file first.');
+    if (!RESUME_NAME_RE.test(file.name || '')) {
+      throw new Error('Choose a PDF, DOC or DOCX resume.');
+    }
+    if (file.type && !RESUME_MIME_TYPES[file.type]) {
+      throw new Error('Choose a PDF, DOC or DOCX resume.');
+    }
+    if (!file.size) throw new Error('The selected resume file is empty.');
+    if (file.size > RESUME_MAX_BYTES) {
+      throw new Error('This resume is too large. The limit is 5 MB.');
+    }
+  }
+
+  function readResumeFile(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('We could not read that file. Choose it again.'));
+      reader.onload = () => resolve({ name: file.name, data: String(reader.result) });
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function applyQuestionField(question) {
+    const name = `q-${question.id}`;
+    const label = App.esc(question.label);
+    const requiredAttr = question.isRequired ? ' required' : '';
+    const mark = question.isRequired
+      ? ' <span class="field-required">required</span>'
+      : ' <span class="field-optional">optional</span>';
+    if (question.fieldType === 'select') {
+      return `<fieldset class="field field-full apply-question">
+        <legend class="field-label">${label}${mark}</legend>
+        <div class="apply-choice-list">${(question.options || [])
+          .map(
+            (option) =>
+              `<label class="apply-choice"><input type="radio" name="${name}" value="${App.escAttr(
+                option
+              )}"${requiredAttr}> <span>${App.esc(option)}</span></label>`
+          )
+          .join('')}</div>
+      </fieldset>`;
+    }
+    if (question.fieldType === 'dropdown') {
+      return `<label class="field field-full apply-question">
+        <span class="field-label">${label}${mark}</span>
+        <select name="${name}"${requiredAttr}>
+          <option value="">Choose an answer</option>
+          ${(question.options || [])
+            .map((option) => `<option value="${App.escAttr(option)}">${App.esc(option)}</option>`)
+            .join('')}
+        </select>
+      </label>`;
+    }
+    if (question.fieldType === 'checkbox') {
+      return `<fieldset class="field field-full apply-question">
+        <legend class="field-label">${label}${mark}</legend>
+        <div class="apply-choice-list apply-choice-inline">
+          <label class="apply-choice"><input type="radio" name="${name}" value="Yes"${requiredAttr}> <span>Yes</span></label>
+          <label class="apply-choice"><input type="radio" name="${name}" value="No"${requiredAttr}> <span>No</span></label>
+        </div>
+      </fieldset>`;
+    }
+    if (question.fieldType === 'textarea') {
+      return `<label class="field field-full apply-question">
+        <span class="field-label">${label}${mark}</span>
+        <textarea name="${name}" rows="4" maxlength="5000"${requiredAttr}></textarea>
+      </label>`;
+    }
+    return `<label class="field field-full apply-question">
+      <span class="field-label">${label}${mark}</span>
+      <input name="${name}" maxlength="500"${requiredAttr}>
+    </label>`;
+  }
+
   function openApplyModal(job) {
+    const questions = Array.isArray(job.questions) ? job.questions : [];
     const dialog = App.modal(`
       <div class="oc-modal-head">
         <h2>Apply for ${App.esc(job.title)}</h2>
@@ -684,6 +1150,17 @@
         job.companyName
       )}.</p>
       <form data-apply-form>
+        ${
+          questions.length
+            ? `<div class="apply-question-list">${questions.map(applyQuestionField).join('')}</div>`
+            : ''
+        }
+        <div class="field field-full resume-field">
+          <span class="field-label">Resume <span class="field-optional">optional</span></span>
+          <input type="file" name="resume" accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document">
+          <p class="form-help">PDF, DOC or DOCX. Maximum 5 MB. Choose the file again to replace it.</p>
+          <p class="form-help resume-status" data-resume-status hidden></p>
+        </div>
         <label class="field">
           <span class="field-label">Message to the employer <span class="field-optional">optional</span></span>
           <textarea name="note" rows="4" maxlength="1500" placeholder="Why you are a good fit for this role"></textarea>
@@ -696,14 +1173,65 @@
       </form>`);
     if (!dialog) return;
     const form = dialog.querySelector('[data-apply-form]');
+    const resumeInput = form.querySelector('[name="resume"]');
+    const resumeStatus = form.querySelector('[data-resume-status]');
+
+    resumeInput.addEventListener('change', () => {
+      const file = resumeInput.files && resumeInput.files[0];
+      if (!file) {
+        resumeStatus.hidden = true;
+        resumeStatus.textContent = '';
+        return;
+      }
+      try {
+        checkResumeFile(file);
+        resumeStatus.textContent = `Selected: ${file.name} (${formatFileSize(file.size)})`;
+        resumeStatus.hidden = false;
+      } catch (error) {
+        resumeInput.value = '';
+        resumeStatus.textContent = '';
+        resumeStatus.hidden = true;
+        App.toast(error.message, 'error');
+      }
+    });
+
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       const button = form.querySelector('[type="submit"]');
       button.disabled = true;
+      let resume = null;
+      const resumeFile = resumeInput.files && resumeInput.files[0];
+      if (resumeFile) {
+        try {
+          checkResumeFile(resumeFile);
+          resume = await readResumeFile(resumeFile);
+        } catch (error) {
+          App.toast(error.message, 'error');
+          button.disabled = false;
+          return;
+        }
+      }
+      const answers = questions.map((question) => {
+        const name = `q-${question.id}`;
+        const checked = form.querySelector(`input[name="${name}"]:checked`);
+        const field = form.querySelector(`[name="${name}"]`);
+        return {
+          requirementId: question.id,
+          answer: checked ? checked.value : field ? field.value.trim() : ''
+        };
+      });
+      const missing = questions.find(
+        (question, index) => question.isRequired && !answers[index].answer
+      );
+      if (missing) {
+        App.toast(`Answer the required question “${missing.label}”.`, 'error');
+        button.disabled = false;
+        return;
+      }
       try {
         const data = await App.api(`/api/jobs/${job.id}/apply`, {
           method: 'POST',
-          body: { note: form.note.value.trim() }
+          body: { note: form.note.value.trim(), answers, ...(resume ? { resume } : {}) }
         });
         App.closeModal();
         App.toast(data.message || 'Application sent.');
@@ -732,6 +1260,12 @@
       } catch (error) {
         App.toast(error.message, 'error');
       }
+      return;
+    }
+
+    const viewApplication = event.target.closest('[data-view-application]');
+    if (viewApplication) {
+      openApplicationDetails(viewApplication.dataset.viewApplication);
       return;
     }
 

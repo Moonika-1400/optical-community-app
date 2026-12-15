@@ -741,24 +741,61 @@ window.OCApp = window.OCApp || { pages: {}, state: {} };
   // Notification badge
   // ---------------------------------------------------------------------------
 
+  function applyUnreadCounts(counts = {}) {
+    if (counts.notificationUnread !== undefined) {
+      const value = Math.max(0, Number(counts.notificationUnread) || 0);
+      App.state.unread = value;
+      document.querySelectorAll('[data-notif-badge]').forEach((badge) => {
+        badge.textContent = String(value);
+        badge.hidden = !value;
+      });
+    }
+    if (counts.chatUnread !== undefined) {
+      const value = Math.max(0, Number(counts.chatUnread) || 0);
+      App.state.chatUnread = value;
+      document.querySelectorAll('[data-chat-badge]').forEach((badge) => {
+        badge.textContent = String(value);
+        badge.hidden = !value;
+      });
+    }
+  }
+
+  document.addEventListener('oc:realtime-event', (event) => {
+    const detail = (event && event.detail) || {};
+    const type = detail.event;
+    const data = detail.data || {};
+    if (type === 'notification:new') {
+      applyUnreadCounts({ notificationUnread: data.notificationUnread });
+    } else if (type === 'notification:unread') {
+      applyUnreadCounts({ notificationUnread: data.count });
+    } else if (type === 'notification:read') {
+      applyUnreadCounts({ notificationUnread: data.count });
+      const markRead = (node) => {
+        if (!node) return;
+        node.classList.remove('is-unread');
+        const dot = node.querySelector('.notif-dot');
+        if (dot) dot.remove();
+      };
+      if (data.all) {
+        document.querySelectorAll('.notification.is-unread').forEach(markRead);
+      } else if (data.id) {
+        document
+          .querySelectorAll(`[data-notification-id="${Number(data.id)}"]`)
+          .forEach(markRead);
+      }
+    }
+  });
+
   async function refreshUnread() {
     try {
       const data = await api('/api/notifications/unread-count');
-      App.state.unread = data.count || 0;
-      document.querySelectorAll('[data-notif-badge]').forEach((badge) => {
-        badge.textContent = String(App.state.unread);
-        badge.hidden = !App.state.unread;
-      });
+      applyUnreadCounts({ notificationUnread: data.count || 0 });
     } catch {
       /* not critical */
     }
     try {
       const chat = await api('/api/chat/unread-count');
-      App.state.chatUnread = chat.count || 0;
-      document.querySelectorAll('[data-chat-badge]').forEach((badge) => {
-        badge.textContent = String(App.state.chatUnread);
-        badge.hidden = !App.state.chatUnread;
-      });
+      applyUnreadCounts({ chatUnread: chat.count || 0 });
     } catch {
       /* not critical */
     }
@@ -838,6 +875,7 @@ window.OCApp = window.OCApp || { pages: {}, state: {} };
   App.readImage = readImage;
   App.postCard = postCard;
   App.refreshUnread = refreshUnread;
+  App.applyUnreadCounts = applyUnreadCounts;
   App.setActiveNav = setActiveNav;
 
   let currentRoute = '';
@@ -906,6 +944,7 @@ window.OCApp = window.OCApp || { pages: {}, state: {} };
     App.state.user = user;
     window.OC.refreshAuthNav();
     refreshUnread();
+    if (window.OCRealtime) window.OCRealtime.start();
     window.setInterval(refreshUnread, 60000);
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) refreshUnread();

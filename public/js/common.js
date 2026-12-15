@@ -41,6 +41,9 @@
       const error = new Error(data.error || 'Something went wrong. Please try again.');
       error.status = response.status;
       error.fields = data.fields || null;
+      // Keep the parsed body so callers can read extra fields such as the
+      // delivery endpoint's `expectedMessageId`.
+      error.data = data;
       throw error;
     }
 

@@ -13,3 +13,5 @@ backups/
 .DS_Store
 Thumbs.db
 npm-debug.log*
+# Local development encryption key (created when APP_ENCRYPTION_KEY is not set)
+.app-encryption-key

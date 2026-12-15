@@ -337,8 +337,18 @@ ensureColumn('users', 'eyeconnect_about', 'TEXT');
 ensureColumn('users', 'profile_completed', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('users', 'phone_hash', 'TEXT');
 
+// Security fixes: administrator-controlled profession and trainer approval.
+// These values are never accepted from a member profile request.
+ensureColumn('users', 'verified_profession', 'TEXT');
+ensureColumn('users', 'verified_profession_at', 'TEXT');
+ensureColumn('users', 'verified_profession_by', 'INTEGER');
+ensureColumn('users', 'trainer_approved', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('users', 'trainer_approved_at', 'TEXT');
+ensureColumn('users', 'trainer_approved_by', 'INTEGER');
+
 db.exec(`
   CREATE INDEX IF NOT EXISTS idx_users_phone_hash ON users(phone_hash);
+  CREATE INDEX IF NOT EXISTS idx_users_verified_profession ON users(verified_profession);
   CREATE INDEX IF NOT EXISTS idx_users_eyeconnect_profession ON users(eyeconnect_profession);
   CREATE INDEX IF NOT EXISTS idx_users_eyeconnect_workplace ON users(eyeconnect_workplace_type);
   CREATE INDEX IF NOT EXISTS idx_users_eyeconnect_state ON users(eyeconnect_state, eyeconnect_district, eyeconnect_city);
@@ -387,6 +397,8 @@ db.exec(`
     user_id INTEGER NOT NULL,
     role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('member','admin')),
     last_read_at TEXT,
+    last_delivered_message_id INTEGER,
+    last_read_message_id INTEGER,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(conversation_id, user_id),
     FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE,
@@ -562,6 +574,137 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_payments_status ON payments(status, created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_payments_user ON payments(user_id);
   CREATE INDEX IF NOT EXISTS idx_certificates_code ON certificates(code);
+`);
+
+// ---------------------------------------------------------------------------
+// Mentor requirements foundation (mirrors migrations/004_mentor_requirements.sql).
+// Additive only: existing tables and rows are left untouched.
+// ---------------------------------------------------------------------------
+db.exec(`
+  CREATE TABLE IF NOT EXISTS activity_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER,
+    action TEXT NOT NULL,
+    target_type TEXT NOT NULL,
+    target_id INTEGER,
+    details TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+  CREATE INDEX IF NOT EXISTS idx_activity_events_user ON activity_events(user_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_activity_events_action ON activity_events(action, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_activity_events_target ON activity_events(target_type, target_id);
+  CREATE INDEX IF NOT EXISTS idx_activity_events_created_at ON activity_events(created_at DESC);
+
+  CREATE TABLE IF NOT EXISTS job_requirements (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id INTEGER NOT NULL,
+    label TEXT NOT NULL,
+    field_type TEXT NOT NULL CHECK (field_type IN ('text','textarea','select','dropdown','checkbox','number')),
+    options TEXT,
+    is_required INTEGER NOT NULL DEFAULT 0,
+    position INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (job_id) REFERENCES jobs(id) ON DELETE CASCADE
+  );
+  CREATE INDEX IF NOT EXISTS idx_job_requirements_job ON job_requirements(job_id, position);
+
+  CREATE TABLE IF NOT EXISTS job_application_answers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    application_id INTEGER NOT NULL,
+    requirement_id INTEGER,
+    label TEXT NOT NULL,
+    field_type TEXT NOT NULL,
+    answer TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (application_id) REFERENCES job_applications(id) ON DELETE CASCADE,
+    FOREIGN KEY (requirement_id) REFERENCES job_requirements(id) ON DELETE SET NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_job_application_answers_application
+    ON job_application_answers(application_id);
+`);
+
+// Older databases created job_requirements without the `dropdown` type. SQLite
+// cannot change a CHECK constraint in place, so rebuild the empty/early table
+// with foreign keys off. No row is lost and answers keep their copied labels.
+(function ensureRequirementTypes() {
+  const row = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'job_requirements'")
+    .get();
+  if (!row || row.sql.includes("'dropdown'")) return;
+  db.pragma('foreign_keys = OFF');
+  db.exec(`
+    CREATE TABLE job_requirements_new (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      job_id INTEGER NOT NULL,
+      label TEXT NOT NULL,
+      field_type TEXT NOT NULL CHECK (field_type IN ('text','textarea','select','dropdown','checkbox','number')),
+      options TEXT,
+      is_required INTEGER NOT NULL DEFAULT 0,
+      position INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (job_id) REFERENCES jobs(id) ON DELETE CASCADE
+    );
+    INSERT INTO job_requirements_new
+      (id, job_id, label, field_type, options, is_required, position, created_at)
+      SELECT id, job_id, label, field_type, options, is_required, position, created_at
+      FROM job_requirements;
+    DROP TABLE job_requirements;
+    ALTER TABLE job_requirements_new RENAME TO job_requirements;
+    CREATE INDEX IF NOT EXISTS idx_job_requirements_job ON job_requirements(job_id, position);
+  `);
+  db.pragma('foreign_keys = ON');
+})();
+
+// Columns added after the tables above were first created.
+ensureColumn('jobs', 'eligible_categories', 'TEXT');
+ensureColumn('job_applications', 'resume_path', 'TEXT');
+ensureColumn('job_applications', 'resume_name', 'TEXT');
+ensureColumn('job_applications', 'resume_mime', 'TEXT');
+ensureColumn('job_applications', 'resume_size', 'INTEGER');
+
+// P1 Stage 1: chat delivery and read receipts (mirrors
+// migrations/008_chat_receipts.sql). Additive only. The backfill runs once,
+// when the columns are first added, so later messages stay undelivered until
+// a recipient acknowledges them.
+(function ensureChatReceiptColumns() {
+  const existing = columnNames('conversation_members');
+  const firstRun =
+    !existing.has('last_delivered_message_id') || !existing.has('last_read_message_id');
+  db.exec('BEGIN');
+  try {
+    ensureColumn('conversation_members', 'last_delivered_message_id', 'INTEGER');
+    ensureColumn('conversation_members', 'last_read_message_id', 'INTEGER');
+    if (firstRun) {
+      db.exec(`
+        UPDATE conversation_members SET last_delivered_message_id = (
+          SELECT MAX(m.id) FROM messages m
+          WHERE m.conversation_id = conversation_members.conversation_id
+        ) WHERE last_delivered_message_id IS NULL;
+
+        UPDATE conversation_members SET last_read_message_id = (
+          SELECT MAX(m.id) FROM messages m
+          WHERE m.conversation_id = conversation_members.conversation_id
+            AND m.user_id <> conversation_members.user_id
+            AND conversation_members.last_read_at IS NOT NULL
+            AND datetime(m.created_at) < datetime(conversation_members.last_read_at)
+        ) WHERE last_read_message_id IS NULL;
+      `);
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+})();
+
+// Step 3, Stage 1: encrypted key-verification canary. Additive only.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS app_metadata (
+    name TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
 `);
 
 // Seed a minimal admin account only if no users exist at all and no admin exists.

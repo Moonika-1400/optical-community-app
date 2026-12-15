@@ -18,10 +18,25 @@ window.OCRole = (function () {
     return window.OCMock || null;
   }
 
+  // Static role configuration for the signed-in app. This is legitimate UI
+  // configuration (labels, accents and navigation shortcuts), not sample user
+  // data: no KPIs, members, posts or jobs are invented here. Demo Mode keeps
+  // using the richer sample configuration from mock-data.js instead.
+  const REAL_ROLES = {
+    student: { key: 'student', label: 'Optical Student', short: 'Student', accent: '#2563eb', tagline: 'Learn the craft, build a portfolio, and get your first clinical placement.', actions: [{ label: 'Find an internship', href: '/jobs?category=Clinical+Support', hint: 'Internships and student placements' }, { label: 'Continue learning', href: '/learning', hint: 'Pick up where you left off' }, { label: 'Meet a mentor', href: '/network', hint: 'Connect with practising optometrists' }, { label: 'Improve your profile', href: '/profile', hint: 'Students with skills get replies' }], focus: [] },
+    optometrist: { key: 'optometrist', label: 'Optometrist', short: 'Optometrist', accent: '#0f766e', tagline: 'Clinical peer network, continuing education and referrals you can trust.', actions: [{ label: 'Browse CET courses', href: '/learning', hint: 'Accredited continuing education' }, { label: 'Share a case', href: '/create', hint: 'Ask peers for a second opinion' }, { label: 'Find a referral partner', href: '/network', hint: 'Connect with specialists nearby' }, { label: 'Explore clinical roles', href: '/jobs', hint: 'Locum and permanent positions' }], focus: [] },
+    optician: { key: 'optician', label: 'Optician', short: 'Optician', accent: '#7c3aed', tagline: 'Dispensing craft, lens technology and the clients who come back.', actions: [{ label: 'Dispensing courses', href: '/learning', hint: 'Progressive lenses and lens design' }, { label: 'Post a fitting tip', href: '/create', hint: 'Help other dispensers' }, { label: 'Find optical shops hiring', href: '/jobs', hint: 'Dispensing and retail roles' }, { label: 'Update your skills', href: '/profile', hint: 'Certifications build trust' }], focus: [] },
+    optical_technician: { key: 'optical_technician', label: 'Optical Technician', short: 'Technician', accent: '#b45309', tagline: 'Lab precision, equipment know-how and workshop peers.', actions: [{ label: 'Lab courses', href: '/learning', hint: 'Quality control and surfacing' }, { label: 'Share a workshop fix', href: '/create', hint: 'Practical tips get read' }, { label: 'Lab jobs', href: '/jobs?category=Lab+%26+Manufacturing', hint: 'Workshop and manufacturing roles' }, { label: 'Update equipment skills', href: '/profile', hint: 'List the machines you run' }], focus: [] },
+    shop_owner: { key: 'shop_owner', label: 'Optical Shop Owner', short: 'Shop owner', accent: '#be123c', tagline: 'Hire well, train your team and keep the practice growing.', actions: [{ label: 'Manage job postings', href: '/jobs', hint: 'Create, edit and close listings' }, { label: 'Review applicants', href: '/jobs?manage=1', hint: 'Shortlist and message candidates' }, { label: 'Train your team', href: '/learning', hint: 'Assign courses and track progress' }, { label: 'Organization profile', href: '/organization', hint: 'Your public company page' }], focus: [] },
+    company: { key: 'company', label: 'Optical Company', short: 'Company', accent: '#0e7490', tagline: 'Showcase equipment, publish training content and reach practices.', actions: [{ label: 'Publish a job', href: '/jobs', hint: 'Reach practices and technicians' }, { label: 'Create a course', href: '/learning', hint: 'Train customers on your equipment' }, { label: 'Organization page', href: '/organization', hint: 'Showcase products and teams' }, { label: 'Applicant pipeline', href: '/jobs?manage=1', hint: 'Track candidate progress' }], focus: [] },
+    trainer: { key: 'trainer', label: 'Trainer / Educator', short: 'Trainer', accent: '#4f46e5', tagline: 'Teach live, build courses and see your learners progress.', actions: [{ label: 'Schedule a live class', href: '/learning', hint: 'Live classes and recordings' }, { label: 'Manage courses', href: '/learning?tab=mine', hint: 'Lessons and materials' }, { label: 'Learner questions', href: '/home', hint: 'Reply in the community feed' }, { label: 'Trainer profile', href: '/profile', hint: 'Show your teaching credentials' }], focus: [] },
+    recruiter: { key: 'recruiter', label: 'Recruiter', short: 'Recruiter', accent: '#0369a1', tagline: 'Find optical talent, manage mandates and move candidates faster.', actions: [{ label: 'Post a role', href: '/jobs', hint: 'Publish to the community' }, { label: 'Candidate pipeline', href: '/jobs?manage=1', hint: 'Applicants and shortlists' }, { label: 'Source talent', href: '/network', hint: 'Search optometrists and opticians' }, { label: 'Recruiter profile', href: '/profile', hint: 'Build candidate trust' }], focus: [] }
+  };
+
   function config(roleKey) {
     const mock = sample();
     if (mock && mock.roles[roleKey]) return mock.roles[roleKey];
-    return null;
+    return REAL_ROLES[roleKey] || null;
   }
 
   function label(roleKey) {

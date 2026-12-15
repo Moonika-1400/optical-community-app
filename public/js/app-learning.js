@@ -47,6 +47,7 @@
         <span class="course-badge">${App.esc(course.level)}</span>
         <span class="course-badge is-price">${App.esc(coursePrice(course))}</span>
         ${course.isPublished ? '' : '<span class="status-badge status-pending">Draft</span>'}
+      ${course.membershipRequired ? '<span class="status-badge status-pending">Membership required</span>' : ''}
       </div>
       <h3><a href="/learning/${course.id}">${App.esc(course.title)}</a></h3>
       ${course.summary ? `<p class="course-summary">${App.esc(course.summary)}</p>` : ''}
@@ -163,14 +164,21 @@
           )}" target="_blank" rel="noopener">Download ${App.esc(lesson.materialName || 'material')}</a>`
         : '';
     }
+    const restricted = !enrolled && !canManage;
     const dialog = App.modal(`
       <div class="oc-modal-head">
         <h2>${App.esc(lesson.title)}</h2>
         <button type="button" class="icon-btn" data-modal-close aria-label="Close">×</button>
       </div>
       <p class="oc-modal-text">${App.esc(lesson.kind)} lesson</p>
-      ${lesson.content ? `<p class="pre-wrap">${App.esc(lesson.content)}</p>` : ''}
-      ${extra ? `<div class="lesson-extra">${extra}</div>` : ''}
+      ${
+        restricted
+          ? '<p class="pre-wrap">Enrol in this course to view this lesson.</p>'
+          : lesson.content
+          ? `<p class="pre-wrap">${App.esc(lesson.content)}</p>`
+          : ''
+      }
+      ${restricted ? '' : extra ? `<div class="lesson-extra">${extra}</div>` : ''}
       <div class="oc-modal-actions">
         ${canManage ? `<button type="button" class="btn btn-ghost danger-text" data-lesson-delete="${lesson.id}">Delete lesson</button>` : ''}
         <button type="button" class="btn btn-secondary" data-modal-close>Close</button>
@@ -458,6 +466,9 @@
                       <a class="btn btn-secondary btn-sm" href="/certificate/${encodeURIComponent(
                         certificate.code
                       )}">View certificate</a>
+                      <a class="btn btn-secondary btn-sm" href="/api/certificates/${encodeURIComponent(
+                        certificate.code
+                      )}/pdf">Download PDF</a>
                     </article>`
                  )
                  .join('')}</div>`
@@ -539,7 +550,11 @@
                    <button type="button" class="btn btn-ghost" data-toggle-course>${item.isPublished ? 'Unpublish' : 'Publish'}</button>`
                 : item.enrolled
                 ? ''
-                : `<button type="button" class="btn btn-primary" data-enroll>Enrol in this course</button>`
+                : item.canEnroll
+                ? `<button type="button" class="btn btn-primary" data-enroll>Enrol in this course</button>`
+                : item.membershipRequired
+                ? `<a class="btn btn-secondary" href="/learning?tab=membership">Membership required</a>`
+                : ''
             }
             ${
               data.certificate
@@ -549,9 +564,14 @@
                 : ''
             }
           </div>
-          ${
-            item.enrolled && item.lessonCount
-              ? `<div class="course-progress-block">
+                      ${
+              item.membershipRequired
+                ? '<p class="qa-meta">An active paid membership is required before you can enrol in this course.</p>'
+                : ''
+            }
+            ${
+              item.enrolled && item.lessonCount
+                ? `<div class="course-progress-block">
                   <div class="progress-track"><i class="w-${item.progress}"></i></div>
                   <span class="qa-meta">${item.completedLessons} of ${item.lessonCount} lessons complete · ${item.progress}%</span>
                 </div>`
@@ -823,6 +843,8 @@
           ${
             item.status === 'cancelled'
               ? '<span class="status-badge status-danger">Cancelled</span>'
+              : item.status === 'ended'
+              ? '<span class="status-badge status-muted">Ended</span>'
               : `<button type="button" class="btn btn-secondary" data-join-live="${item.id}">${
                   data.attending ? 'Rejoin video room' : 'Join video room'
                 }</button>`
@@ -986,6 +1008,9 @@
         <p class="qa-meta">Issued ${App.esc(App.fullDate(certificate.issuedAt))}</p>
         <span class="certificate-code">${App.esc(certificate.code)}</span>
       </div>
+      <div class="oc-modal-actions" style="justify-content:center;">
+        <a class="btn btn-primary" href="/api/certificates/${encodeURIComponent(certificate.code)}/pdf">Download PDF</a>
+      </div>
       <p class="form-help">Signed-in members can verify this certificate with the code above.</p>
     </div>`);
     document.title = `Certificate — ${certificate.courseTitle}`;
@@ -1033,6 +1058,25 @@
                       <span>Applied ${App.esc(App.fullDate(application.createdAt))}</span>
                     </div>
                     ${application.note ? `<p class="course-summary">Your note: ${App.esc(application.note)}</p>` : ''}
+                    <p class="course-summary resume-summary">${
+                      application.resume
+                        ? `Resume: <a href="${App.escAttr(application.resume.url)}" download>${App.esc(
+                            application.resume.name
+                          )}</a>`
+                        : 'No resume attached'
+                    }</p>
+                    ${
+                      (application.answers || []).length
+                        ? `<div class="job-answer-list application-answers">${application.answers
+                            .map(
+                              (answer) =>
+                                `<div class="application-answer"><strong>${App.esc(answer.label)}</strong><p class="pre-wrap">${App.esc(
+                                  answer.answer || '—'
+                                )}</p></div>`
+                            )
+                            .join('')}</div>`
+                        : ''
+                    }
                   </div>
                   <div>${applicationBadge(application.status)}</div>
                 </article>`

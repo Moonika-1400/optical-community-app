@@ -111,7 +111,12 @@
   }
 
   function valueOf(name) {
-    const field = form.querySelector(`[name="${name}"]`);
+    const fields = form.querySelectorAll(`[name="${name}"]`);
+    if (fields.length > 1) {
+      const checked = form.querySelector(`[name="${name}"]:checked`);
+      return checked && typeof checked.value === 'string' ? checked.value.trim() : '';
+    }
+    const field = fields[0];
     return field && typeof field.value === 'string' ? field.value.trim() : '';
   }
 

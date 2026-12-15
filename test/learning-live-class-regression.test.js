@@ -1,0 +1,672 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const net = require('node:net');
+const os = require('node:os');
+const path = require('node:path');
+const { test, before, after } = require('node:test');
+
+const ROOT = path.resolve(__dirname, '..');
+const SERVER_ENTRY = path.join(ROOT, 'server.js');
+const TEST_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'optical-stage10-regression-'));
+const DB_FILE = path.join(TEST_DIR, 'stage10-regression.db');
+const PASSWORD = 'Password123!';
+const ADMIN_EMAIL = 'admin@stage10-regression.test';
+const ADMIN_PASSWORD = 'AdminPass123!';
+
+let child = null;
+let baseUrl = '';
+let serverOutput = '';
+const cookies = {};
+const ids = {};
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function getFreePort() {
+  const server = net.createServer();
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const { port } = server.address();
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+}
+
+async function startServer() {
+  const port = await getFreePort();
+  baseUrl = `http://127.0.0.1:${port}`;
+  child = spawn(process.execPath, [SERVER_ENTRY], {
+    cwd: ROOT,
+    env: {
+      ...process.env,
+      PORT: String(port),
+      NODE_ENV: 'test',
+      DATABASE_URL: '',
+      SUPABASE_DB_URL: '',
+      DATABASE_MIGRATION_URL: '',
+      SUPABASE_URL: '',
+      SUPABASE_SERVICE_ROLE_KEY: '',
+      SUPABASE_SERVICE_KEY: '',
+      DB_FILE,
+      UPLOAD_DIR: path.join(TEST_DIR, 'uploads'),
+      APP_ORIGIN: baseUrl,
+      BCRYPT_ROUNDS: '10',
+      APP_ENCRYPTION_KEY: '',
+      ADMIN_EMAIL,
+      ADMIN_PASSWORD
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true
+  });
+  child.stdout.on('data', (chunk) => { serverOutput += chunk.toString(); });
+  child.stderr.on('data', (chunk) => { serverOutput += chunk.toString(); });
+
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (child.exitCode !== null) throw new Error(`Server exited.\n${serverOutput}`);
+    try {
+      if ((await fetch(`${baseUrl}/api/health`)).ok) return;
+    } catch {
+      /* still starting */
+    }
+    await sleep(100);
+  }
+  throw new Error(`Server did not become ready.\n${serverOutput}`);
+}
+
+async function stopServer() {
+  if (!child || child.exitCode !== null) return;
+  const exited = new Promise((resolve) => child.once('exit', resolve));
+  child.kill('SIGTERM');
+  await Promise.race([exited, sleep(5000)]);
+  if (child.exitCode === null) child.kill('SIGKILL');
+}
+
+function cookieOf(response) {
+  const values =
+    typeof response.headers.getSetCookie === 'function'
+      ? response.headers.getSetCookie()
+      : [response.headers.get('set-cookie')].filter(Boolean);
+  for (const value of values) {
+    if (value.startsWith('oc_session=')) return value.split(';')[0];
+  }
+  return '';
+}
+
+async function api(pathname, { method = 'GET', body, cookie, headers = {} } = {}) {
+  const requestHeaders = { ...headers, Origin: baseUrl };
+  if (body !== undefined) requestHeaders['Content-Type'] = 'application/json';
+  if (cookie) requestHeaders.Cookie = cookie;
+  const response = await fetch(baseUrl + pathname, {
+    method,
+    headers: requestHeaders,
+    body: body === undefined ? undefined : JSON.stringify(body)
+  });
+  const text = await response.text();
+  let json = null;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    /* non-JSON */
+  }
+  return { status: response.status, json, text, cookie: cookieOf(response) };
+}
+
+const PROFESSION = {
+  optometrist: {
+    profession: 'optometrist',
+    qualifications: ['Bachelor of Optometry'],
+    workplaceType: 'eye_hospital',
+    organizationName: 'Stage 10 Hospital',
+    workState: 'Maharashtra',
+    workCity: 'Pune'
+  },
+  student: {
+    profession: 'student',
+    qualifications: ['Student'],
+    workplaceType: 'student',
+    studyCollege: 'Stage 10 College',
+    studyState: 'Maharashtra',
+    studyCity: 'Pune',
+    workState: 'Maharashtra',
+    workCity: 'Pune'
+  },
+  trainer: {}
+};
+
+async function register(key, name, email, role) {
+  const result = await api('/api/register', {
+    method: 'POST',
+    body: {
+      name,
+      email,
+      role,
+      password: PASSWORD,
+      confirmPassword: PASSWORD,
+      ...PROFESSION[role]
+    }
+  });
+  assert.equal(result.status, 201, result.text);
+  ids[key] = result.json.user.id;
+  cookies[key] = result.cookie;
+}
+
+async function login(email, password) {
+  const result = await api('/api/login', { method: 'POST', body: { email, password } });
+  assert.equal(result.status, 200, result.text);
+  return result.cookie;
+}
+
+async function approveTrainer(key) {
+  const result = await api(`/api/admin/users/${ids[key]}`, {
+    method: 'PATCH',
+    cookie: cookies.admin,
+    body: { action: 'approve_trainer' }
+  });
+  assert.equal(result.status, 200, result.text);
+}
+
+before(async () => {
+  await startServer();
+  cookies.admin = await login(ADMIN_EMAIL, ADMIN_PASSWORD);
+  await register('approvedTrainer', 'Approved Trainer', 'approved-trainer@stage10.test', 'trainer');
+  await register('unapprovedTrainer', 'Unapproved Trainer', 'unapproved-trainer@stage10.test', 'trainer');
+  await register('otherTrainer', 'Other Trainer', 'other-trainer@stage10.test', 'trainer');
+  await register('member', 'Member Account', 'member@stage10.test', 'student');
+  await register('blockedUser', 'Blocked User', 'blocked@stage10.test', 'student');
+  await approveTrainer('approvedTrainer');
+  await approveTrainer('otherTrainer');
+});
+
+after(async () => {
+  await stopServer();
+  fs.rmSync(TEST_DIR, { recursive: true, force: true });
+});
+
+test('course catalogue hides unpublished courses from non-managers', async () => {
+  const unpublished = await api('/api/courses', {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Hidden Catalogue Course', summary: 'Hidden', category: 'Optometry', level: 'Beginner', price: 0 }
+  });
+  assert.equal(unpublished.status, 201, unpublished.text);
+  const unpublishedId = unpublished.json.course.id;
+  await api(`/api/courses/${unpublishedId}`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { isPublished: false }
+  });
+
+  const published = await api('/api/courses', {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Visible Catalogue Course', summary: 'Visible', category: 'Optometry', level: 'Beginner', price: 0 }
+  });
+  assert.equal(published.status, 201, published.text);
+  const publishedId = published.json.course.id;
+  await api(`/api/courses/${publishedId}`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { isPublished: true }
+  });
+
+  const memberList = await api('/api/courses', { cookie: cookies.member });
+  assert.equal(memberList.status, 200, memberList.text);
+  assert.ok(memberList.json.courses.some((course) => course.id === publishedId));
+  assert.ok(!memberList.json.courses.some((course) => course.id === unpublishedId));
+
+  const ownerList = await api('/api/courses', { cookie: cookies.approvedTrainer });
+  assert.equal(ownerList.status, 200, ownerList.text);
+  assert.ok(ownerList.json.courses.some((course) => course.id === unpublishedId));
+
+  const adminList = await api('/api/courses', { cookie: cookies.admin });
+  assert.equal(adminList.status, 200, adminList.text);
+  assert.ok(adminList.json.courses.some((course) => course.id === unpublishedId));
+});
+
+test('expired memberships are rejected for paid course enrolment', async () => {
+  const course = await api('/api/courses', {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Expired Membership Course', summary: 'Paid', category: 'Optometry', level: 'Beginner', price: 1000 }
+  });
+  assert.equal(course.status, 201, course.text);
+  const courseId = course.json.course.id;
+  await api(`/api/courses/${courseId}`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { isPublished: true }
+  });
+
+  const requested = await api('/api/subscription/subscribe', {
+    method: 'POST',
+    cookie: cookies.member,
+    body: { plan: 'learner', reference: 'STAGE10-EXPIRED' }
+  });
+  assert.equal(requested.status, 201, requested.text);
+
+  const subscriptions = await api('/api/admin/subscriptions', { cookie: cookies.admin });
+  assert.equal(subscriptions.status, 200, subscriptions.text);
+  const subscription = subscriptions.json.subscriptions.find((item) => item.userId === ids.member);
+  assert.ok(subscription, 'member subscription exists');
+
+  const activated = await api(`/api/admin/subscriptions/${subscription.id}`, {
+    method: 'PATCH',
+    cookie: cookies.admin,
+    body: { action: 'activate' }
+  });
+  assert.equal(activated.status, 200, activated.text);
+
+  const Database = require('better-sqlite3');
+  const db = new Database(DB_FILE);
+  db.prepare('UPDATE subscriptions SET expires_at = ? WHERE user_id = ?').run(
+    new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
+    ids.member
+  );
+  db.close();
+
+  const detail = await api(`/api/courses/${courseId}`, { cookie: cookies.member });
+  assert.equal(detail.status, 200, detail.text);
+  assert.equal(detail.json.course.membershipRequired, true);
+  assert.equal(detail.json.course.canEnroll, false);
+
+  const denied = await api(`/api/courses/${courseId}/enroll`, {
+    method: 'POST',
+    cookie: cookies.member,
+    body: {}
+  });
+  assert.equal(denied.status, 403, denied.text);
+});
+
+test('video URLs and material metadata are hidden from non-enrolled users', async () => {
+  const course = await api('/api/courses', {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Protected Media Course', summary: 'Media', category: 'Optometry', level: 'Beginner', price: 0 }
+  });
+  assert.equal(course.status, 201, course.text);
+  const courseId = course.json.course.id;
+  await api(`/api/courses/${courseId}`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { isPublished: true }
+  });
+
+  const videoLesson = await api(`/api/courses/${courseId}/lessons`, {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: {
+      title: 'Protected Video Lesson',
+      kind: 'video',
+      content: 'Video notes',
+      videoUrl: 'https://example.com/protected-video.mp4'
+    }
+  });
+  assert.equal(videoLesson.status, 201, videoLesson.text);
+
+  const materialData = 'data:text/plain;base64,' + Buffer.from('Protected material').toString('base64');
+  const materialLesson = await api(`/api/courses/${courseId}/lessons`, {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: {
+      title: 'Protected Material Lesson',
+      kind: 'material',
+      content: 'Material notes',
+      attachment: { name: 'protected.txt', dataUrl: materialData }
+    }
+  });
+  assert.equal(materialLesson.status, 201, materialLesson.text);
+
+  const hidden = await api(`/api/courses/${courseId}`, { cookie: cookies.member });
+  assert.equal(hidden.status, 200, hidden.text);
+  const hiddenVideo = hidden.json.lessons.find((lesson) => lesson.id === videoLesson.json.lesson.id);
+  assert.equal(hiddenVideo.content, '');
+  assert.equal(hiddenVideo.videoUrl, '');
+  const hiddenMaterial = hidden.json.lessons.find((lesson) => lesson.id === materialLesson.json.lesson.id);
+  assert.equal(hiddenMaterial.materialPath, '');
+  assert.equal(hiddenMaterial.materialName, '');
+
+  const enrolled = await api(`/api/courses/${courseId}/enroll`, {
+    method: 'POST',
+    cookie: cookies.member,
+    body: {}
+  });
+  assert.equal(enrolled.status, 200, enrolled.text);
+
+  const visible = await api(`/api/courses/${courseId}`, { cookie: cookies.member });
+  assert.equal(visible.status, 200, visible.text);
+  const visibleVideo = visible.json.lessons.find((lesson) => lesson.id === videoLesson.json.lesson.id);
+  assert.equal(visibleVideo.content, 'Video notes');
+  assert.equal(visibleVideo.videoUrl, 'https://example.com/protected-video.mp4');
+  const visibleMaterial = visible.json.lessons.find((lesson) => lesson.id === materialLesson.json.lesson.id);
+  assert.ok(visibleMaterial.materialPath, 'enrolled student can see material path');
+  assert.equal(visibleMaterial.materialName, 'protected.txt');
+});
+
+test('lesson progress is tracked and completion issues one certificate', async () => {
+  const course = await api('/api/courses', {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Progress Certificate Course', summary: 'Progress', category: 'Optometry', level: 'Beginner', price: 0 }
+  });
+  assert.equal(course.status, 201, course.text);
+  const courseId = course.json.course.id;
+  await api(`/api/courses/${courseId}`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { isPublished: true }
+  });
+
+  const firstLesson = await api(`/api/courses/${courseId}/lessons`, {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'First Progress Lesson', kind: 'text', content: 'First' }
+  });
+  assert.equal(firstLesson.status, 201, firstLesson.text);
+  const secondLesson = await api(`/api/courses/${courseId}/lessons`, {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Second Progress Lesson', kind: 'text', content: 'Second' }
+  });
+  assert.equal(secondLesson.status, 201, secondLesson.text);
+
+  const enrolled = await api(`/api/courses/${courseId}/enroll`, {
+    method: 'POST',
+    cookie: cookies.member,
+    body: {}
+  });
+  assert.equal(enrolled.status, 200, enrolled.text);
+
+  const firstCompleted = await api(`/api/lessons/${firstLesson.json.lesson.id}/complete`, {
+    method: 'POST',
+    cookie: cookies.member,
+    body: {}
+  });
+  assert.equal(firstCompleted.status, 200, firstCompleted.text);
+  assert.equal(firstCompleted.json.certificate, null, 'certificate is not issued early');
+
+  const midDetail = await api(`/api/courses/${courseId}`, { cookie: cookies.member });
+  assert.equal(midDetail.status, 200, midDetail.text);
+  assert.equal(midDetail.json.course.completedLessons, 1);
+  assert.equal(midDetail.json.course.progress, 50);
+
+  const secondCompleted = await api(`/api/lessons/${secondLesson.json.lesson.id}/complete`, {
+    method: 'POST',
+    cookie: cookies.member,
+    body: {}
+  });
+  assert.equal(secondCompleted.status, 200, secondCompleted.text);
+  assert.ok(secondCompleted.json.certificate && secondCompleted.json.certificate.code, 'certificate is issued');
+
+  const finalDetail = await api(`/api/courses/${courseId}`, { cookie: cookies.member });
+  assert.equal(finalDetail.status, 200, finalDetail.text);
+  assert.equal(finalDetail.json.course.completedLessons, 2);
+  assert.equal(finalDetail.json.course.progress, 100);
+
+  const repeated = await api(`/api/lessons/${secondLesson.json.lesson.id}/complete`, {
+    method: 'POST',
+    cookie: cookies.member,
+    body: {}
+  });
+  assert.equal(repeated.status, 200, repeated.text);
+  assert.equal(repeated.json.certificate.code, secondCompleted.json.certificate.code, 'certificate is not duplicated');
+
+  const mine = await api('/api/certificates/mine', { cookie: cookies.member });
+  assert.equal(mine.status, 200, mine.text);
+  const matching = mine.json.certificates.filter((item) => item.code === secondCompleted.json.certificate.code);
+  assert.equal(matching.length, 1, 'only one certificate exists');
+});
+
+test('live class creation requires an approved trainer or administrator', async () => {
+  const future = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+
+  const unauthenticated = await api('/api/live-classes', {
+    method: 'POST',
+    body: { title: 'Unauthenticated Class', scheduledAt: future, durationMinutes: 60 }
+  });
+  assert.equal(unauthenticated.status, 401, unauthenticated.text);
+
+  const student = await api('/api/live-classes', {
+    method: 'POST',
+    cookie: cookies.member,
+    body: { title: 'Student Class', scheduledAt: future, durationMinutes: 60 }
+  });
+  assert.equal(student.status, 403, student.text);
+
+  const unapproved = await api('/api/live-classes', {
+    method: 'POST',
+    cookie: cookies.unapprovedTrainer,
+    body: { title: 'Unapproved Trainer Class', scheduledAt: future, durationMinutes: 60 }
+  });
+  assert.equal(unapproved.status, 403, unapproved.text);
+
+  const approved = await api('/api/live-classes', {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Approved Trainer Class', scheduledAt: future, durationMinutes: 60 }
+  });
+  assert.equal(approved.status, 201, approved.text);
+
+  const admin = await api('/api/live-classes', {
+    method: 'POST',
+    cookie: cookies.admin,
+    body: { title: 'Administrator Class', scheduledAt: future, durationMinutes: 60 }
+  });
+  assert.equal(admin.status, 201, admin.text);
+});
+
+test('scheduled and active classes appear in the default list; ended classes do not', async () => {
+  const future = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  const scheduled = await api('/api/live-classes', {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Scheduled Visibility Class', scheduledAt: future, durationMinutes: 60 }
+  });
+  assert.equal(scheduled.status, 201, scheduled.text);
+  const scheduledId = scheduled.json.liveClass.id;
+
+  const endedSource = await api('/api/live-classes', {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Ended Visibility Class', scheduledAt: future, durationMinutes: 60 }
+  });
+  assert.equal(endedSource.status, 201, endedSource.text);
+  const endedId = endedSource.json.liveClass.id;
+  await api(`/api/live-classes/${endedId}`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { status: 'live' }
+  });
+  await api(`/api/live-classes/${endedId}`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { status: 'ended' }
+  });
+
+  const defaultList = await api('/api/live-classes', { cookie: cookies.member });
+  assert.equal(defaultList.status, 200, defaultList.text);
+  assert.ok(defaultList.json.classes.some((liveClass) => liveClass.id === scheduledId));
+  assert.ok(!defaultList.json.classes.some((liveClass) => liveClass.id === endedId));
+
+  const pastList = await api('/api/live-classes?tab=past', { cookie: cookies.member });
+  assert.equal(pastList.status, 200, pastList.text);
+  assert.ok(pastList.json.classes.some((liveClass) => liveClass.id === endedId));
+});
+
+test('meeting URLs stay private in administrator responses', async () => {
+  const future = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  const created = await api('/api/live-classes', {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Admin Privacy Class', scheduledAt: future, durationMinutes: 60 }
+  });
+  assert.equal(created.status, 201, created.text);
+  const liveId = created.json.liveClass.id;
+
+  const adminList = await api('/api/admin/live-classes', { cookie: cookies.admin });
+  assert.equal(adminList.status, 200, adminList.text);
+  const listed = adminList.json.classes.find((liveClass) => liveClass.id === liveId);
+  assert.ok(listed, 'class is listed for administrators');
+  assert.equal(listed.meetingUrl, '', 'meeting URL remains private in admin list');
+});
+
+test('cancelled classes reject chat and questions', async () => {
+  const future = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  const created = await api('/api/live-classes', {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Cancelled Chat Question Class', scheduledAt: future, durationMinutes: 60 }
+  });
+  assert.equal(created.status, 201, created.text);
+  const liveId = created.json.liveClass.id;
+
+  const cancelled = await api(`/api/admin/live-classes/${liveId}`, {
+    method: 'PATCH',
+    cookie: cookies.admin,
+    body: { action: 'cancel' }
+  });
+  assert.equal(cancelled.status, 200, cancelled.text);
+
+  const chat = await api(`/api/live-classes/${liveId}/chat`, {
+    method: 'POST',
+    cookie: cookies.member,
+    body: { body: 'Should not be accepted' }
+  });
+  assert.equal(chat.status, 400, chat.text);
+
+  const question = await api(`/api/live-classes/${liveId}/questions`, {
+    method: 'POST',
+    cookie: cookies.member,
+    body: { question: 'Should this question be accepted?' }
+  });
+  assert.equal(question.status, 400, question.text);
+});
+
+test('question answers require trainer ownership or administrator access', async () => {
+  const future = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  const created = await api('/api/live-classes', {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Question Ownership Class', scheduledAt: future, durationMinutes: 60 }
+  });
+  assert.equal(created.status, 201, created.text);
+  const liveId = created.json.liveClass.id;
+
+  const firstQuestion = await api(`/api/live-classes/${liveId}/questions`, {
+    method: 'POST',
+    cookie: cookies.member,
+    body: { question: 'First ownership question?' }
+  });
+  assert.equal(firstQuestion.status, 201, firstQuestion.text);
+
+  const secondQuestion = await api(`/api/live-classes/${liveId}/questions`, {
+    method: 'POST',
+    cookie: cookies.member,
+    body: { question: 'Second ownership question?' }
+  });
+  assert.equal(secondQuestion.status, 201, secondQuestion.text);
+
+  const detail = await api(`/api/live-classes/${liveId}`, { cookie: cookies.member });
+  assert.equal(detail.status, 200, detail.text);
+  const first = detail.json.questions.find((item) => item.question === 'First ownership question?');
+  const second = detail.json.questions.find((item) => item.question === 'Second ownership question?');
+  assert.ok(first && second, 'questions are returned');
+
+  const otherTrainerDenied = await api(`/api/live-classes/${liveId}/questions/${first.id}`, {
+    method: 'PATCH',
+    cookie: cookies.otherTrainer,
+    body: { answer: 'Not allowed' }
+  });
+  assert.equal(otherTrainerDenied.status, 403, otherTrainerDenied.text);
+
+  const memberDenied = await api(`/api/live-classes/${liveId}/questions/${first.id}`, {
+    method: 'PATCH',
+    cookie: cookies.member,
+    body: { answer: 'Not allowed' }
+  });
+  assert.equal(memberDenied.status, 403, memberDenied.text);
+
+  const trainerAnswered = await api(`/api/live-classes/${liveId}/questions/${first.id}`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { answer: 'Trainer answer' }
+  });
+  assert.equal(trainerAnswered.status, 200, trainerAnswered.text);
+
+  const adminAnswered = await api(`/api/live-classes/${liveId}/questions/${second.id}`, {
+    method: 'PATCH',
+    cookie: cookies.admin,
+    body: { answer: 'Administrator answer' }
+  });
+  assert.equal(adminAnswered.status, 200, adminAnswered.text);
+});
+
+test('blocked members cannot use live-class endpoints', async () => {
+  const future = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  const created = await api('/api/live-classes', {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Blocked User Class', scheduledAt: future, durationMinutes: 60 }
+  });
+  assert.equal(created.status, 201, created.text);
+  const liveId = created.json.liveClass.id;
+
+  const blocked = await api(`/api/admin/users/${ids.blockedUser}`, {
+    method: 'PATCH',
+    cookie: cookies.admin,
+    body: { action: 'block', reason: 'Stage 10 blocked-user test' }
+  });
+  assert.equal(blocked.status, 200, blocked.text);
+
+  const join = await api(`/api/live-classes/${liveId}/join`, {
+    method: 'POST',
+    cookie: cookies.blockedUser,
+    body: {}
+  });
+  assert.equal(join.status, 401, join.text);
+
+  const chat = await api(`/api/live-classes/${liveId}/chat`, {
+    method: 'POST',
+    cookie: cookies.blockedUser,
+    body: { body: 'Blocked message' }
+  });
+  assert.equal(chat.status, 401, chat.text);
+
+  const question = await api(`/api/live-classes/${liveId}/questions`, {
+    method: 'POST',
+    cookie: cookies.blockedUser,
+    body: { question: 'Blocked question?' }
+  });
+  assert.equal(question.status, 401, question.text);
+});
+
+test('recordings remain visible after a class ends', async () => {
+  const future = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  const created = await api('/api/live-classes', {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Recording Visibility Class', scheduledAt: future, durationMinutes: 60 }
+  });
+  assert.equal(created.status, 201, created.text);
+  const liveId = created.json.liveClass.id;
+
+  await api(`/api/live-classes/${liveId}`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { status: 'live' }
+  });
+  await api(`/api/live-classes/${liveId}`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { status: 'ended', recordingUrl: 'https://example.com/stage10-recording' }
+  });
+
+  const detail = await api(`/api/live-classes/${liveId}`, { cookie: cookies.member });
+  assert.equal(detail.status, 200, detail.text);
+  assert.equal(detail.json.liveClass.status, 'ended');
+  assert.equal(detail.json.liveClass.recordingUrl, 'https://example.com/stage10-recording');
+});

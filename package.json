@@ -11,8 +11,9 @@
     "db:migrate": "node scripts/migrate.js",
     "db:import": "node scripts/import-sqlite.js",
     "db:verify": "node scripts/verify-migration.js",
+    "encryption:check": "node scripts/check-encryption.js",
     "storage:sync": "node scripts/migrate-uploads.js",
-    "test": "node --test test/auth.test.js test/features.test.js test/postgres.test.js"
+    "test": "node --test test/auth.test.js test/features.test.js test/resume.test.js test/postgres.test.js test/migration.test.js test/encryption-check.test.js test/unreadable.test.js test/encryption-marker.test.js test/encryption-legacy-profile.test.js test/p0-regressions.test.js test/course-access.test.js test/live-class-security.test.js test/certificate-pdf.test.js test/learning-live-class-regression.test.js test/chat-receipts.test.js test/chat-receipts-migration.test.js test/chat-receipts-ui.test.js test/unread-timestamps.test.js test/chat-audio.test.js test/chat-video.test.js test/chat-documents.test.js test/realtime.test.js"
   },
   "engines": {
     "node": ">=20.19"
@@ -24,6 +25,7 @@
     "dotenv": "^18.0.10",
     "express": "^4.21.2",
     "helmet": "^8.3.0",
+    "pdfkit": "^0.21.0",
     "pg": "^8.23.1"
   }
 }

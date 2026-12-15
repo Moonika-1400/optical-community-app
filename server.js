@@ -11,10 +11,60 @@ const cookieParser = require('cookie-parser');
 const bcrypt = require('bcryptjs');
 const db = require('./db');
 const storage = require('./storage');
+const { inspectAudio, inspectDocument, inspectVideo } = require('./media-inspect');
+const encryption = require('./encryption');
+const encryptionHealth = require('./encryption-health');
+const { createRealtimeHub } = require('./realtime');
+const PDFDocument = require('pdfkit');
 const REGISTRATION = require('./config/registration-options');
+const {
+  ELIGIBILITY_CATEGORIES,
+  ELIGIBILITY_VALUES,
+  REQUIREMENT_TYPES,
+  RESUME_MAX_BYTES,
+  RESUME_MIME_TYPES,
+  normalizeEligibleCategories,
+  parseJsonArray,
+  toJsonArray,
+  matchesEligibility
+} = require('./mentor-requirements');
 
 const app = express();
 
+// P1 Stage 5: authenticated Server-Sent Events for real-time chat and
+// notification updates. This hub is process-local; polling remains the fallback
+// and the multi-instance limitation is documented in realtime.js and DEPLOYMENT.md.
+const realtime = createRealtimeHub({
+  heartbeatMs: process.env.SSE_HEARTBEAT_MS,
+  maxPerUser: process.env.SSE_MAX_CONNECTIONS_PER_USER,
+  maxTotal: process.env.SSE_MAX_CONNECTIONS
+});
+realtime.startHeartbeat();
+
+// Close streams whose session was deleted, blocked or expired elsewhere. The
+// explicit logout/admin routes close streams immediately; this periodic check
+// is the safety net for expiry and for changes made by another process.
+const realtimeSessionCheck = setInterval(async () => {
+  try {
+    const ids = realtime.sessionIds();
+    if (!ids.length) return;
+    const now = new Date().toISOString();
+    for (let offset = 0; offset < ids.length; offset += 200) {
+      const chunk = ids.slice(offset, offset + 200);
+      const placeholders = chunk.map(() => '?').join(',');
+      const rows = await db
+        .prepare(`SELECT id FROM sessions WHERE id IN (${placeholders}) AND expires_at > ?`)
+        .all(...chunk, now);
+      const valid = new Set(rows.map((row) => Number(row.id)));
+      for (const id of chunk) {
+        if (!valid.has(Number(id))) realtime.closeSession(id);
+      }
+    }
+  } catch {
+    /* a transient database error retries on the next check */
+  }
+}, 60000);
+if (typeof realtimeSessionCheck.unref === 'function') realtimeSessionCheck.unref();
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PRODUCTION = process.env.NODE_ENV === 'production';
@@ -99,10 +149,54 @@ const COURSE_CATEGORIES = [
 const COURSE_LEVELS = ['Beginner', 'Intermediate', 'Advanced'];
 const LESSON_KINDS = ['video', 'material', 'text'];
 const LIVE_STATUSES = ['scheduled', 'live', 'ended', 'cancelled'];
+
+// Allowed live-class status moves. Terminal states cannot move back into an
+// active state, and a class cannot be ended before it has started.
+const LIVE_CLASS_TRANSITIONS = {
+  scheduled: new Set(['scheduled', 'live', 'cancelled']),
+  live: new Set(['live', 'ended', 'cancelled']),
+  ended: new Set(['ended']),
+  cancelled: new Set(['cancelled'])
+};
+
+function canTransitionLiveClass(fromStatus, toStatus) {
+  return Boolean(LIVE_CLASS_TRANSITIONS[fromStatus] && LIVE_CLASS_TRANSITIONS[fromStatus].has(toStatus));
+}
 const APPLICATION_STATUSES = ['submitted', 'shortlisted', 'accepted', 'rejected'];
 
+// Accept the recruiter-facing labels as well as the stored values, so the UI can
+// send either "received" or "submitted" and "not selected" or "rejected".
+function normalizeApplicationStatus(value) {
+  const text = String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+  if (text === 'received') return 'submitted';
+  if (text === 'not_selected' || text === 'notselected') return 'rejected';
+  return APPLICATION_STATUSES.includes(text) ? text : null;
+}
+
+// Recruiter-defined application questions. The field types map to the form
+// controls on the applicant side. Limits keep a single job form reasonable.
+const JOB_QUESTION_TYPES = REQUIREMENT_TYPES;
+const MAX_JOB_QUESTIONS = 20;
+const MAX_QUESTION_LABEL = 200;
+const MAX_QUESTION_OPTIONS = 12;
+const MAX_OPTION_LENGTH = 120;
+
+// Activity tracking stays additive: new action names can be added here without
+// a schema change, because activity_events has no CHECK on its action column.
+const ACTIVITY_ACTIONS = new Set([
+  'post.created',
+  'post.liked',
+  'post.unliked',
+  'comment.created',
+  'comment.deleted'
+]);
+const ACTIVITY_TARGET_TYPES = new Set(['post', 'comment']);
+
 // Course authoring and live teaching are limited to trainers and administrators.
-const TRAINER_ROLES = new Set(['trainer']);
+const TRAINER_ROLES = new Set(['trainer', 'recruiter']);
 
 // Subscription plans are priced in minor units (cents). Payment confirmation is
 // performed by an administrator, so no card processor is required.
@@ -385,84 +479,110 @@ function normalizeEmail(value) {
 // reasons). Passwords are never encrypted with this key: they are one-way
 // bcrypt hashes. Email stays searchable because it is the login identifier.
 // ---------------------------------------------------------------------------
-const ENCRYPTION_PREFIX = 'enc:v1:';
+const ENCRYPTION_PREFIX = encryption.ENCRYPTION_PREFIX;
 let encryptionKey = null;
 let encryptionWarningShown = false;
 
+// Loading and validation live in encryption.js so the diagnostic command uses
+// the same rules. Development and tests still get a local key file next to the
+// SQLite database when APP_ENCRYPTION_KEY is not set.
 (function loadEncryptionKey() {
-  const raw = String(process.env.APP_ENCRYPTION_KEY || '').trim();
-  if (!raw) return;
-  let key = null;
-  try {
-    key = /^[a-f0-9]{64}$/i.test(raw)
-      ? Buffer.from(raw, 'hex')
-      : Buffer.from(raw, 'base64');
-  } catch {
-    key = null;
+  const result = encryption.loadEncryptionKey({
+    production: IS_PRODUCTION,
+    createLocal: true
+  });
+  for (const warning of result.warnings) console.warn(warning);
+  if (result.error) {
+    // Fail closed: without a stable key, encrypted fields cannot be read or
+    // written safely, so production must not start with plaintext fallback.
+    console.error(result.error.message);
+    process.exit(1);
   }
-  if (!key || key.length !== 32) {
-    console.warn(
-      'APP_ENCRYPTION_KEY must be 32 bytes as 64 hex characters or base64; field encryption is disabled.'
-    );
-    return;
-  }
-  encryptionKey = key;
+  encryptionKey = result.key;
 })();
 
 function isEncryptedValue(value) {
-  return typeof value === 'string' && value.startsWith(ENCRYPTION_PREFIX);
+  return encryption.isEncryptedValue(value);
 }
 
 function encryptValue(value) {
-  if (value === null || value === undefined) return value;
-  const text = String(value);
-  if (!text || !encryptionKey || isEncryptedValue(text)) return text;
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', encryptionKey, iv);
-  const encrypted = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  return `${ENCRYPTION_PREFIX}${iv.toString('hex')}:${tag.toString('hex')}:${encrypted.toString('hex')}`;
+  return encryption.encryptValue(encryptionKey, value);
 }
 
 function decryptValue(value) {
-  if (value === null || value === undefined) return value;
-  const text = String(value);
-  if (!isEncryptedValue(text)) return text;
-  if (!encryptionKey) {
+  if (!encryptionKey && isEncryptedValue(value)) {
     if (!encryptionWarningShown) {
       console.warn('Encrypted data found but APP_ENCRYPTION_KEY is not configured.');
       encryptionWarningShown = true;
     }
     return '';
   }
-  const parts = text.slice(ENCRYPTION_PREFIX.length).split(':');
-  if (parts.length !== 3) return '';
+  return encryption.decryptValue(encryptionKey, value);
+}
+
+// Strict variant used for message content. Unlike decryptValue, it never hides
+// a decryption failure as an empty string. Plaintext values pass through unchanged.
+function decryptMessageValue(value) {
+  if (!encryptionKey && isEncryptedValue(value)) {
+    if (!encryptionWarningShown) {
+      console.warn('Encrypted message found but APP_ENCRYPTION_KEY is not configured.');
+      encryptionWarningShown = true;
+    }
+    throw new Error('MESSAGE_DECRYPTION_FAILED');
+  }
+  return encryption.decryptMessageValue(encryptionKey, value);
+}
+
+// Per-record decryption for lists. A failure becomes an explicit flag instead
+// of an empty normal value or a whole-list error. The error itself is dropped,
+// so no ciphertext, key or cryptographic detail can reach a response or log.
+function decodeStoredText(value) {
   try {
-    const iv = Buffer.from(parts[0], 'hex');
-    const tag = Buffer.from(parts[1], 'hex');
-    const payload = Buffer.from(parts[2], 'hex');
-    const decipher = crypto.createDecipheriv('aes-256-gcm', encryptionKey, iv);
-    decipher.setAuthTag(tag);
-    return Buffer.concat([decipher.update(payload), decipher.final()]).toString('utf8');
+    return { text: decryptMessageValue(value), unreadable: false };
   } catch {
-    return '';
+    return { text: '', unreadable: true };
   }
 }
 
 async function encryptExistingSensitiveData() {
   if (!encryptionKey) return;
   const targets = [
-    { table: 'users', columns: ['phone', 'blocked_reason'] },
+    {
+      table: 'users',
+      columns: [
+        'phone',
+        'blocked_reason',
+        // Older EyeConnect profiles may hold these in plain text. New writes
+        // are already encrypted by validateProfessionalProfile.
+        'eyeconnect_profession_other',
+        'eyeconnect_qualification_other',
+        'eyeconnect_workplace_other',
+        'eyeconnect_work_name',
+        'eyeconnect_study_college',
+        'eyeconnect_about'
+      ]
+    },
     { table: 'jobs', columns: ['contact_phone'] }
   ];
+  const prefixed = `${ENCRYPTION_PREFIX}%`;
   for (const target of targets) {
     for (const column of target.columns) {
-      const rows = await db
+      // Rows without the prefix are always plain text. Rows with the prefix are
+      // only skipped when they match the full ciphertext structure, so a note
+      // that merely starts with "enc:v1:" is encrypted here too.
+      const plain = await db
         .prepare(
           `SELECT id, ${column} AS value FROM ${target.table} WHERE ${column} IS NOT NULL AND ${column} NOT LIKE ?`
         )
-        .all(`${ENCRYPTION_PREFIX}%`);
-      for (const row of rows) {
+        .all(prefixed);
+      const marked = await db
+        .prepare(
+          `SELECT id, ${column} AS value FROM ${target.table} WHERE ${column} LIKE ?`
+        )
+        .all(prefixed);
+      for (const row of plain.concat(marked)) {
+        if (row.value === null || row.value === undefined || row.value === '') continue;
+        if (isEncryptedValue(row.value)) continue;
         const encrypted = encryptValue(row.value);
         if (encrypted !== row.value) {
           await db
@@ -472,10 +592,6 @@ async function encryptExistingSensitiveData() {
       }
     }
   }
-}
-
-function digitsOf(value) {
-  return String(value || '').replace(/\D/g, '');
 }
 
 // Older accounts can have a phone number without a lookup hash (for example,
@@ -496,26 +612,14 @@ async function backfillPhoneHashes() {
   }
 }
 
-// One-way lookup value for mobile-number sign-in. The phone number itself stays
-// encrypted; this HMAC only lets the server confirm an exact match.
+// One-way lookup value for mobile-number sign-in. The HMAC helper lives in
+// encryption.js so the key check can use the same derivation.
 function phoneLookupHash(phone) {
-  const digits = digitsOf(phone);
-  if (!digits) return null;
-  const secret = encryptionKey || crypto.createHash('sha256').update(String(process.env.APP_ENCRYPTION_KEY || 'eyeconnect-phone-lookup')).digest();
-  return crypto.createHmac('sha256', secret).update(digits).digest('hex');
+  return encryption.phoneLookupHash(encryptionKey, phone);
 }
 
-// A member may type the same mobile number with a country code, a leading zero
-// or neither. Every common form is checked, so the number always finds the
-// account that was created with a different form of the same number.
 function phoneLookupHashes(phone) {
-  const digits = digitsOf(phone);
-  if (!digits) return [];
-  const local = digits.replace(/^0+/, '');
-  const forms = new Set([digits, local]);
-  if (local.length === 10) forms.add(`91${local}`);
-  if (local.length === 12 && local.startsWith('91')) forms.add(local.slice(2));
-  return [...forms].filter(Boolean).map((form) => phoneLookupHash(form));
+  return encryption.phoneLookupHashes(encryptionKey, phone);
 }
 
 async function findUserByPhone(phone) {
@@ -685,6 +789,13 @@ function publicUser(row) {
     isAdmin: Boolean(row.is_admin),
     isBlocked: Boolean(row.is_blocked),
     isOrganization: ORG_ROLES.has(row.role),
+    // Profession and role verification are administrator-controlled. They are
+    // read-only here and are never accepted from a member profile request.
+    verifiedProfession: row.verified_profession || '',
+    verifiedProfessionLabel: row.verified_profession
+      ? REGISTRATION.professionLabel(row.verified_profession)
+      : '',
+    trainerApproved: Boolean(row.trainer_approved),
     professional: professionalProfile(row),
     profileCompleted: Boolean(row.profile_completed),
     createdAt: row.created_at,
@@ -710,6 +821,11 @@ function professionalProfile(row) {
   return {
     profession,
     professionLabel: REGISTRATION.professionLabel(profession),
+    verifiedProfession: row.verified_profession || '',
+    verifiedProfessionLabel: row.verified_profession
+      ? REGISTRATION.professionLabel(row.verified_profession)
+      : '',
+    professionVerified: Boolean(row.verified_profession),
     professionOther: decryptValue(row.eyeconnect_profession_other) || '',
     qualifications: parseQualifications(row.eyeconnect_qualifications),
     qualificationOther: decryptValue(row.eyeconnect_qualification_other) || '',
@@ -852,8 +968,49 @@ const ATTACHMENT_KINDS = {
   video: {
     max: 8 * 1024 * 1024,
     extensions: { 'video/mp4': 'mp4', 'video/webm': 'webm' }
+  },
+  // Voice messages and audio files. Browsers label the same container in more
+  // than one way, so the common aliases map to one stored extension.
+  audio: {
+    max: 5 * 1024 * 1024,
+    extensions: {
+      'audio/webm': 'webm',
+      'audio/ogg': 'ogg',
+      'audio/mp4': 'm4a',
+      'audio/x-m4a': 'm4a',
+      'audio/mpeg': 'mp3',
+      'audio/wav': 'wav',
+      'audio/x-wav': 'wav',
+      'audio/wave': 'wav'
+    }
   }
 };
+
+// Content types used when an audio attachment is served. The file extension
+// alone cannot tell audio WebM from video WebM, so the message row's type is
+// checked in the /uploads route.
+const AUDIO_CONTENT_TYPES = {
+  webm: 'audio/webm',
+  ogg: 'audio/ogg',
+  m4a: 'audio/mp4',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav'
+};
+
+// Keep the stored display name safe and make sure its extension matches the
+// validated MIME type. Path parts and control characters are never kept.
+function prepareAttachmentName(value, expectedExt, allowedExtensions, invalid) {
+  const raw = String(value || '').replace(/\\/g, '/').split('/').pop() || '';
+  const cleaned = safeText(raw, 160).replace(/[. ]+$/, '');
+  if (!cleaned) return `attachment.${expectedExt}`;
+  const dot = cleaned.lastIndexOf('.');
+  if (dot > 0) {
+    const ext = cleaned.slice(dot + 1).toLowerCase();
+    if (!allowedExtensions.includes(ext)) throw invalid('The file name does not match its type.');
+    return cleaned;
+  }
+  return `${cleaned}.${expectedExt}`;
+}
 
 async function saveAttachmentDataUrl(value, { name = '' } = {}) {
   const invalid = (message, status = 400) => {
@@ -862,20 +1019,26 @@ async function saveAttachmentDataUrl(value, { name = '' } = {}) {
     return error;
   };
   if (typeof value !== 'string' || !value.startsWith('data:')) {
-    throw invalid('Choose a valid image, document or video.');
+    throw invalid('Choose a valid image, document, audio or video file.');
   }
   const match = /^data:([\w.+-]+\/[\w.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i.exec(value);
-  if (!match) throw invalid('Choose a valid image, document or video.');
+  if (!match) throw invalid('Choose a valid image, document, audio or video file.');
 
   const mime = match[1].toLowerCase();
   const kind = Object.keys(ATTACHMENT_KINDS).find((key) =>
     Object.prototype.hasOwnProperty.call(ATTACHMENT_KINDS[key].extensions, mime)
   );
   if (!kind) {
-    throw invalid('Supported files: JPEG, PNG, WebP, PDF, Word, text, ZIP, MP4 and WebM.');
+    throw invalid(
+      'Supported files: JPEG, PNG, WebP, PDF, Word, text, ZIP, MP4, WebM, MP3, WAV, M4A and Ogg audio.'
+    );
   }
 
   const spec = ATTACHMENT_KINDS[kind];
+  const expectedExt = spec.extensions[mime];
+  const allowedExtensions =
+    kind === 'image' && mime === 'image/jpeg' ? ['jpg', 'jpeg'] : [expectedExt];
+  const safeName = prepareAttachmentName(name, expectedExt, allowedExtensions, invalid);
   const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
   if (!buffer.length) throw invalid('The selected file is empty.');
   if (buffer.length > spec.max) {
@@ -886,26 +1049,149 @@ async function saveAttachmentDataUrl(value, { name = '' } = {}) {
   const isPng = buffer[0] === 0x89 && buffer.toString('ascii', 1, 4) === 'PNG';
   const isWebp =
     buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP';
-  const isPdf = buffer.toString('ascii', 0, 4) === '%PDF';
-  const isZip = buffer[0] === 0x50 && buffer[1] === 0x4b && buffer[2] === 0x03 && buffer[3] === 0x04;
-  const isMp4 = buffer.toString('ascii', 4, 8) === 'ftyp';
-  const isWebm = buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3;
 
-  const matchesKind =
-    (kind === 'image' && (isJpeg || isPng || isWebp)) ||
-    (kind === 'document' && (isPdf || isZip || mime === 'text/plain')) ||
-    (kind === 'video' && (isMp4 || isWebm));
+  // Video and document files are checked by their internal structure, not only
+  // by a signature. The declared MIME type chooses the supported family.
+  let matchesKind = kind === 'image' && (isJpeg || isPng || isWebp);
+  if (kind === 'audio') {
+    try {
+      inspectAudio(buffer, mime);
+      matchesKind = true;
+    } catch (error) {
+      if (error && error.code === 'VIDEO_TRACK') {
+        throw invalid('Audio files must not contain video tracks.');
+      }
+      throw invalid('The file content does not match its type.');
+    }
+  } else if (kind === 'video') {
+    try {
+      inspectVideo(buffer, mime);
+      matchesKind = true;
+    } catch {
+      throw invalid('The file content does not match its type.');
+    }
+  } else if (kind === 'document') {
+    try {
+      inspectDocument(buffer, mime);
+      matchesKind = true;
+    } catch {
+      throw invalid('The file content does not match its type.');
+    }
+  }
   if (!matchesKind) {
     throw invalid('The file content does not match its type.');
   }
 
-  const filename = `${Date.now()}-${crypto.randomBytes(8).toString('hex')}.${spec.extensions[mime]}`;
+  const filename = `${Date.now()}-${crypto.randomBytes(8).toString('hex')}.${expectedExt}`;
   const key = `chat/${filename}`;
   await storage.put(key, buffer, mime);
   return {
     path: `/uploads/${key}`,
     type: kind,
-    name: safeText(name, 160) || `attachment.${spec.extensions[mime]}`
+    name: safeName
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Private resumes
+//
+// Resumes never use the /uploads/... URL space. The storage key is a random
+// name under `resumes/` and is kept in the database only. A browser downloads
+// a resume through /api/applications/:id/resume after an authorization check.
+// The declared file type, extension and client name are never trusted: the
+// real type comes from the file signature.
+// ---------------------------------------------------------------------------
+
+const RESUME_EXTENSIONS = {
+  pdf: { mime: 'application/pdf', ext: 'pdf' },
+  doc: { mime: 'application/msword', ext: 'doc' },
+  docx: {
+    mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    ext: 'docx'
+  }
+};
+
+function resumeError(message, status = 400) {
+  const error = new Error(message);
+  error.status = status;
+  return error;
+}
+
+// Detect the real format from the bytes. A DOCX file is a ZIP package, so the
+// check also confirms that the Word document part is present.
+function resumeKind(buffer) {
+  if (buffer.length >= 5 && buffer.toString('ascii', 0, 5) === '%PDF-') return 'pdf';
+  if (
+    buffer.length >= 8 &&
+    buffer[0] === 0xd0 &&
+    buffer[1] === 0xcf &&
+    buffer[2] === 0x11 &&
+    buffer[3] === 0xe0 &&
+    buffer[4] === 0xa1 &&
+    buffer[5] === 0xb1 &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0xe1
+  ) {
+    return 'doc';
+  }
+  if (buffer.length > 200 && buffer[0] === 0x50 && buffer[1] === 0x4b && buffer[2] === 0x03 && buffer[3] === 0x04) {
+    const hasContentTypes = buffer.includes(Buffer.from('[Content_Types].xml'));
+    const hasDocument = buffer.includes(Buffer.from('word/document.xml'));
+    if (hasContentTypes && hasDocument) return 'docx';
+  }
+  return null;
+}
+
+// Build a safe display name. Path parts and unusual characters are removed and
+// the extension always matches the detected format.
+function safeResumeName(value, ext) {
+  const raw = String(value || '').replace(/\\/g, '/').split('/').pop() || '';
+  const base = raw
+    .replace(/\.[A-Za-z0-9]{1,8}$/, '')
+    .replace(/[^\w .()&+-]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 100);
+  return `${base || 'resume'}.${ext}`;
+}
+
+// Validate and store one resume sent as a data URL. Returns the private storage
+// key and the metadata that is safe to show in an application response.
+async function saveResumeDataUrl(value) {
+  const payload = value && typeof value === 'object' ? value : { data: value };
+  const dataUrl = typeof payload.data === 'string' ? payload.data : '';
+  if (!dataUrl) throw resumeError('Choose a resume file to upload.');
+
+  const match = /^data:([\w.+-]+\/[\w.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i.exec(dataUrl);
+  if (!match) throw resumeError('Choose a PDF, DOC or DOCX resume.');
+  if (!Object.prototype.hasOwnProperty.call(RESUME_MIME_TYPES, match[1].toLowerCase())) {
+    throw resumeError('Choose a PDF, DOC or DOCX resume.');
+  }
+
+  const base64 = match[2].replace(/\s+/g, '');
+  // Reject an oversized file before decoding it, so a large body is cheap.
+  if (Math.ceil((base64.length * 3) / 4) > RESUME_MAX_BYTES + 4) {
+    throw resumeError('This resume is too large. The limit is 5 MB.', 413);
+  }
+  const buffer = Buffer.from(base64, 'base64');
+  if (!buffer.length) throw resumeError('The selected resume file is empty.');
+  if (buffer.length > RESUME_MAX_BYTES) {
+    throw resumeError('This resume is too large. The limit is 5 MB.', 413);
+  }
+
+  const kind = resumeKind(buffer);
+  if (!kind) {
+    throw resumeError('The file content does not match a PDF, DOC or DOCX file.');
+  }
+
+  const spec = RESUME_EXTENSIONS[kind];
+  const key = `resumes/${Date.now()}-${crypto.randomBytes(16).toString('hex')}.${spec.ext}`;
+  await storage.put(key, buffer, spec.mime);
+  return {
+    key,
+    name: safeResumeName(payload.name, spec.ext),
+    mime: spec.mime,
+    size: buffer.length
   };
 }
 
@@ -915,12 +1201,154 @@ function removeUpload(relativePath) {
   storage.remove(key).catch(() => {});
 }
 
-async function createNotification(userId, { actorId = null, type, title, body = '', link = '' }) {
-  if (!userId || Number(userId) === Number(actorId)) return;
-  await db.prepare(
-    `INSERT INTO notifications (user_id, actor_id, type, title, body, link)
-     VALUES (?, ?, ?, ?, ?, ?)`
-  ).run(userId, actorId || null, type, safeText(title, 200), optionalText(body, 500), optionalText(link, 300));
+function safeDownloadName(value, fallback = 'attachment') {
+  const cleaned = String(value || '')
+    .replace(/\\/g, '/')
+    .split('/')
+    .pop()
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .trim()
+    .slice(0, 160);
+  return cleaned || fallback;
+}
+
+// Serves bytes from private storage with optional HTTP byte ranges so video
+// controls can seek and stream. A download request adds an attachment header.
+function sendPrivateUpload(req, res, buffer, contentType, downloadName = '') {
+  res.set('Cache-Control', 'private, no-store');
+  res.set('X-Content-Type-Options', 'nosniff');
+  res.set('Content-Type', contentType || 'application/octet-stream');
+  res.set('Accept-Ranges', 'bytes');
+
+  if (downloadName) {
+    const name = safeDownloadName(downloadName);
+    const asciiName = name.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_') || 'attachment';
+    let encoded;
+    try {
+      encoded = encodeURIComponent(name);
+    } catch {
+      encoded = encodeURIComponent(asciiName);
+    }
+    res.set(
+      'Content-Disposition',
+      `attachment; filename="${asciiName}"; filename*=UTF-8''${encoded}`
+    );
+  }
+
+  const total = buffer.length;
+  const rangeHeader = req.headers.range;
+  if (rangeHeader) {
+    const match = /^bytes=(\d*)-(\d*)$/.exec(String(rangeHeader).trim());
+    const suffixOnly = match && match[1] === '' && match[2] !== '';
+    if (!match || (match[1] === '' && match[2] === '') || total === 0) {
+      res.status(416);
+      res.set('Content-Range', `bytes */${total}`);
+      return res.end();
+    }
+    let start;
+    let end;
+    if (suffixOnly) {
+      const suffix = Number(match[2]);
+      if (!Number.isSafeInteger(suffix) || suffix <= 0) {
+        res.status(416);
+        res.set('Content-Range', `bytes */${total}`);
+        return res.end();
+      }
+      start = Math.max(0, total - suffix);
+      end = total - 1;
+    } else {
+      start = Number(match[1]);
+      end = match[2] === '' ? total - 1 : Number(match[2]);
+      if (
+        !Number.isSafeInteger(start) ||
+        !Number.isSafeInteger(end) ||
+        start < 0 ||
+        start >= total ||
+        end < start
+      ) {
+        res.status(416);
+        res.set('Content-Range', `bytes */${total}`);
+        return res.end();
+      }
+      end = Math.min(end, total - 1);
+    }
+    res.status(206);
+    res.set('Content-Range', `bytes ${start}-${end}/${total}`);
+    res.set('Content-Length', String(end - start + 1));
+    if (req.method === 'HEAD') return res.end();
+    return res.send(buffer.subarray(start, end + 1));
+  }
+
+  res.set('Content-Length', String(total));
+  if (req.method === 'HEAD') return res.end();
+  return res.send(buffer);
+}
+
+async function insertNotification(executor, userId, { actorId = null, type, title, body = '', link = '' }) {
+  if (!userId || Number(userId) === Number(actorId)) return null;
+  const result = await executor
+    .prepare(
+      `INSERT INTO notifications (user_id, actor_id, type, title, body, link)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    )
+    .run(userId, actorId || null, type, safeText(title, 200), optionalText(body, 500), optionalText(link, 300));
+  return { userId: Number(userId), id: Number(result.lastInsertRowid) };
+}
+
+function publicNotification(row) {
+  const body = decodeStoredText(row.body || '');
+  return {
+    id: row.id,
+    type: row.type,
+    title: row.title,
+    body: body.text,
+    unreadable: body.unreadable,
+    link: row.link || '',
+    isRead: Boolean(row.is_read),
+    createdAt: row.created_at,
+    actor: row.actor_id
+      ? {
+          id: row.actor_id,
+          name: row.actor_name || 'Optical Community',
+          role: row.actor_role || '',
+          roleLabel: row.actor_role ? roleLabel(row.actor_role) : 'Optical Community',
+          profilePicture: row.actor_picture || ''
+        }
+      : null
+  };
+}
+
+async function notificationUnreadCount(userId) {
+  return (await db
+    .prepare('SELECT COUNT(*) AS count FROM notifications WHERE user_id = ? AND is_read = 0')
+    .get(userId)).count;
+}
+
+async function publishNotificationEvent(userId, notificationId) {
+  try {
+    const row = await db
+      .prepare(
+        `SELECT n.*, u.name AS actor_name, u.role AS actor_role,
+                u.profile_picture AS actor_picture
+         FROM notifications n
+         LEFT JOIN users u ON u.id = n.actor_id
+         WHERE n.id = ? AND n.user_id = ?`
+      )
+      .get(notificationId, userId);
+    if (!row) return;
+    realtime.send(userId, 'notification:new', {
+      notification: publicNotification(row),
+      notificationUnread: await notificationUnreadCount(userId)
+    });
+  } catch {
+    /* real-time delivery is best effort; the notification row is saved */
+  }
+}
+
+async function createNotification(userId, payload) {
+  const inserted = await insertNotification(db, userId, payload);
+  if (inserted) await publishNotificationEvent(inserted.userId, inserted.id);
+  return inserted ? inserted.id : null;
 }
 
 async function adminUserIds() {
@@ -939,6 +1367,42 @@ async function logAdminAction(req, action, targetType = null, targetId = null, d
     `INSERT INTO admin_actions (admin_id, action, target_type, target_id, details)
      VALUES (?, ?, ?, ?, ?)`
   ).run(req.user.id, action, targetType, targetId, optionalText(details, 1000));
+}
+
+// Record one activity event after the operation it describes has succeeded.
+// Logging never breaks the request: a failure is reported to the server log and
+// the original response is still sent. Call this only from a branch that
+// actually changed state, so repeated requests that change nothing are not
+// recorded twice.
+async function logActivity(userId, action, targetType, targetId, details = null) {
+  if (!userId || !ACTIVITY_ACTIONS.has(action) || !ACTIVITY_TARGET_TYPES.has(targetType)) {
+    return null;
+  }
+  const numericId = Number.parseInt(targetId, 10);
+  const detailsText =
+    details === null || details === undefined
+      ? null
+      : typeof details === 'object'
+        ? JSON.stringify(details).slice(0, 1000)
+        : optionalText(details, 1000) || null;
+  try {
+    const result = await db
+      .prepare(
+        `INSERT INTO activity_events (user_id, action, target_type, target_id, details)
+         VALUES (?, ?, ?, ?, ?)`
+      )
+      .run(
+        userId,
+        action,
+        targetType,
+        Number.isFinite(numericId) ? numericId : null,
+        detailsText
+      );
+    return result.lastInsertRowid;
+  } catch (error) {
+    console.error('Could not record activity event:', error.message);
+    return null;
+  }
 }
 
 async function getJobPermission(userId) {
@@ -1024,9 +1488,34 @@ function effectiveJobStatus(job) {
   return job.status;
 }
 
+// The session user is a public profile, so the EyeConnect profession id lives
+// inside `professional`. Applicants qualify by profession id or by role.
+function eligibilityViewer(viewer) {
+  if (!viewer) return null;
+  return {
+    // Only an administrator-verified profession counts. The self-declared
+    // profession is for display and directory search, not for eligibility.
+    verified_profession: viewer.verifiedProfession || ''
+  };
+}
+
+function eligibilityPayload(row, viewer) {
+  const ids = normalizeEligibleCategories(row.eligible_categories);
+  const categories = ids.map((value) => {
+    const match = ELIGIBILITY_CATEGORIES.find((item) => item.value === value);
+    return { value, label: match ? match.label : value };
+  });
+  return {
+    restricted: categories.length > 0,
+    categories,
+    canApply: matchesEligibility(eligibilityViewer(viewer), row.eligible_categories)
+  };
+}
+
 function publicJob(row, viewer) {
   const permissionStatus = row.owner_permission_status || '';
   const verified = Boolean(row.owner_is_admin) || permissionStatus === 'approved';
+  const eligibility = eligibilityPayload(row, viewer);
   return {
     id: row.id,
     userId: row.user_id,
@@ -1051,6 +1540,8 @@ function publicJob(row, viewer) {
     updatedAt: row.updated_at || null,
     isOwner: Boolean(viewer && viewer.id === row.user_id),
     canManage: Boolean(viewer && (viewer.id === row.user_id || viewer.isAdmin)),
+    eligibleCategories: eligibility.categories.map((item) => item.value),
+    eligibility,
     author: {
       id: row.user_id,
       name: row.owner_name || row.company_name,
@@ -1318,11 +1809,41 @@ function validateRegistration(body) {
   if (phone && (!/^[+()\d\s.-]{7,20}$/.test(phone) || phone.replace(/\D/g, '').length < 6)) {
     errors.phone = 'Enter a valid mobile number or leave this blank.';
   }
-  if (!REGISTERABLE_ROLES.has(role) && professional.values.eyeconnect_profession) {
-    const selected = REGISTRATION.PROFESSION_BY_ID.get(professional.values.eyeconnect_profession);
-    if (selected) role = selected.role;
+  const professionId = professional.values && professional.values.eyeconnect_profession
+    ? professional.values.eyeconnect_profession
+    : '';
+  const selectedProfession = professionId
+    ? REGISTRATION.PROFESSION_BY_ID.get(professionId)
+    : null;
+
+  // Roles that are produced by the profession mapping require a profession.
+  // Trainer, recruiter and the legacy roles keep their direct registration
+  // flow, but a profession-derived role can never be chosen without one.
+  const PROFESSION_DERIVED_ROLES = new Set(
+    (REGISTRATION.professions || []).map((item) => item.role).filter(Boolean)
+  );
+
+  if (selectedProfession) {
+    const derivedRole = selectedProfession.role;
+    if (role && role !== derivedRole) {
+      errors.role = 'The selected role does not match your profession.';
+    }
+    role = derivedRole;
+  } else if (
+    professionId === '' &&
+    PROFESSION_DERIVED_ROLES.has(role) &&
+    role !== 'professional' &&
+    role !== 'employer'
+  ) {
+    errors.profession = 'Choose your profession.';
   }
+
   if (!REGISTERABLE_ROLES.has(role)) {
+    errors.role = 'Choose your role.';
+  }
+  // Never allow a privileged role through registration, even if a client
+  // sends it directly.
+  if (role === 'admin') {
     errors.role = 'Choose your role.';
   }
   if (password.length < 8) {
@@ -1526,9 +2047,12 @@ app.post('/api/logout', async (req, res, next) => {
   try {
     // Delete the session for either authentication method, so a token cannot
     // stay valid after the app signs out.
+    const session = await getSession(req);
     for (const token of sessionTokensForRequest(req)) {
       await db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashSessionToken(token));
     }
+    // Close the SSE streams that belonged to this session right away.
+    if (session) realtime.closeSession(session.id);
     clearSessionCookie(res);
     res.set('Cache-Control', 'no-store');
     return res.json({ ok: true });
@@ -1540,6 +2064,28 @@ app.post('/api/logout', async (req, res, next) => {
 app.get('/api/health', async (req, res) => {
   res.set('Cache-Control', 'no-store');
   return res.json({ ok: true });
+});
+
+// Authenticated Server-Sent Events stream. Each connection is bound to the
+// signed-in user id and session id; the hub only sends events addressed to
+// that user. Multiple tabs open separate streams. Closing the request or
+// logging out removes the stream from the hub.
+app.get('/api/events', requireAuth, (req, res, next) => {
+  try {
+    const connection = realtime.connect(req, res, {
+      userId: req.user.id,
+      sessionId: req.sessionId
+    });
+    if (!connection) {
+      res.set('Cache-Control', 'no-store');
+      return res.status(503).json({
+        error: 'Real-time updates are busy. The open page will keep polling.'
+      });
+    }
+    return undefined;
+  } catch (error) {
+    return next(error);
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -1579,8 +2125,13 @@ app.patch('/api/profile', requireAuth, async (req, res, next) => {
     }
     if (body.role !== undefined) {
       const role = safeText(body.role, 40);
-      if (!REGISTERABLE_ROLES.has(role)) errors.role = 'Choose a valid professional role.';
-      else updates.role = role;
+      if (!REGISTERABLE_ROLES.has(role)) {
+        errors.role = 'Choose a valid professional role.';
+      } else if (role !== req.user.role) {
+        // Roles are privileged and must never be self-granted through a
+        // profile edit. Only an administrator can change an account role.
+        errors.role = 'Only an administrator can change your role.';
+      }
     }
     if (body.headline !== undefined) updates.headline = optionalText(body.headline, 120) || null;
     if (body.bio !== undefined) updates.bio = optionalText(body.bio, 1000) || null;
@@ -1614,6 +2165,19 @@ app.patch('/api/profile', requireAuth, async (req, res, next) => {
       updates.profile_picture = newPicture;
     } else if (body.removeProfilePicture === true) {
       updates.profile_picture = null;
+    }
+
+    // A verified profession belongs to one profession. If the member changes
+    // their declared profession, the previous verification is removed and an
+    // administrator must verify the new one before it counts for job access.
+    if (
+      updates.eyeconnect_profession !== undefined &&
+      req.user.verifiedProfession &&
+      updates.eyeconnect_profession !== req.user.verifiedProfession
+    ) {
+      updates.verified_profession = null;
+      updates.verified_profession_at = null;
+      updates.verified_profession_by = null;
     }
 
     if (Object.keys(errors).length > 0) {
@@ -1686,6 +2250,7 @@ app.post('/api/profile/password', requireAuth, async (req, res, next) => {
       req.user.id,
       req.sessionId
     );
+    realtime.closeUser(req.user.id, req.sessionId);
     return res.json({ ok: true, message: 'Your password has been updated.' });
   } catch (error) {
     return next(error);
@@ -1695,6 +2260,7 @@ app.post('/api/profile/password', requireAuth, async (req, res, next) => {
 app.post('/api/profile/logout-all', requireAuth, async (req, res, next) => {
   try {
     await db.prepare('DELETE FROM sessions WHERE user_id = ?').run(req.user.id);
+    realtime.closeUser(req.user.id);
     clearSessionCookie(res);
     return res.json({ ok: true });
   } catch (error) {
@@ -1705,7 +2271,7 @@ app.post('/api/profile/logout-all', requireAuth, async (req, res, next) => {
 app.get('/api/users/:id', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
   if (!Number.isFinite(id)) return res.status(404).json({ error: 'Profile not found.' });
-  const row = getProfileRow(id);
+  const row = await getProfileRow(id);
   if (!row || (row.is_blocked && id !== req.user.id && !req.user.isAdmin)) {
     return res.status(404).json({ error: 'Profile not found.' });
   }
@@ -1776,6 +2342,7 @@ app.post('/api/posts', postLimiter, requireAuth, async (req, res, next) => {
     const result = await db
       .prepare('INSERT INTO posts (user_id, content, image_path) VALUES (?, ?, ?)')
       .run(req.user.id, content, imagePath);
+    await logActivity(req.user.id, 'post.created', 'post', result.lastInsertRowid);
     const row = await db
       .prepare(`${postSelect(req.user.id)} AND p.id = ?`)
       .get(req.user.id, result.lastInsertRowid);
@@ -1861,9 +2428,11 @@ app.post('/api/posts/:id/like', requireAuth, async (req, res) => {
   if (existing) {
     await db.prepare('DELETE FROM post_likes WHERE id = ?').run(existing.id);
     liked = false;
+    await logActivity(req.user.id, 'post.unliked', 'post', id);
   } else {
     await db.prepare('INSERT INTO post_likes (post_id, user_id) VALUES (?, ?)').run(id, req.user.id);
     liked = true;
+    await logActivity(req.user.id, 'post.liked', 'post', id);
     createNotification(post.user_id, {
       actorId: req.user.id,
       type: 'like',
@@ -1924,6 +2493,9 @@ app.post('/api/posts/:id/comments', requireAuth, async (req, res) => {
   const result = await db
     .prepare('INSERT INTO post_comments (post_id, user_id, parent_id, content) VALUES (?, ?, ?, ?)')
     .run(id, req.user.id, parent ? parent.id : null, content);
+  await logActivity(req.user.id, 'comment.created', 'comment', result.lastInsertRowid, {
+    postId: id
+  });
 
   const row = await db
     .prepare(
@@ -1969,6 +2541,7 @@ app.delete('/api/comments/:id', requireAuth, async (req, res) => {
     return res.status(403).json({ error: 'You cannot delete this comment.' });
   }
   await db.prepare('DELETE FROM post_comments WHERE id = ?').run(id);
+  await logActivity(req.user.id, 'comment.deleted', 'comment', id, { postId: row.post_id });
   if (req.user.isAdmin && row.user_id !== req.user.id) {
     logAdminAction(req, 'comment.delete', 'comment', id, 'Removed a community comment');
   }
@@ -1991,6 +2564,82 @@ app.post('/api/posts/:id/share', requireAuth, async (req, res) => {
     .prepare('SELECT COUNT(*) AS count FROM post_shares WHERE post_id = ?')
     .get(id)).count;
   return res.json({ ok: true, shareCount, url: `/home#post-${id}` });
+});
+
+// ---------------------------------------------------------------------------
+// Activity API
+// ---------------------------------------------------------------------------
+
+// Both activity queries share this projection. The correlated sub-selects keep
+// the query portable across SQLite and PostgreSQL. A deleted target still shows
+// its own event, with targetExists = false and a neutral preview.
+function activitySelect() {
+  return `SELECT a.*,
+      (SELECT p.content FROM posts p
+        WHERE p.id = a.target_id AND a.target_type = 'post') AS post_content,
+      (SELECT c.content FROM post_comments c
+        WHERE c.id = a.target_id AND a.target_type = 'comment') AS comment_content,
+      CASE
+        WHEN a.target_type = 'post' THEN EXISTS(SELECT 1 FROM posts p WHERE p.id = a.target_id)
+        WHEN a.target_type = 'comment' THEN EXISTS(SELECT 1 FROM post_comments c WHERE c.id = a.target_id)
+        ELSE 0
+      END AS target_exists
+    FROM activity_events a`;
+}
+
+function publicActivity(row) {
+  const exists = Number(row.target_exists || 0) === 1;
+  const preview = row.post_content || row.comment_content || '';
+  return {
+    id: row.id,
+    userId: row.user_id,
+    action: row.action,
+    targetType: row.target_type,
+    targetId: row.target_id === null || row.target_id === undefined ? null : Number(row.target_id),
+    details: row.details || '',
+    createdAt: row.created_at,
+    targetExists: exists,
+    targetPreview: exists ? safeText(preview, 160) : 'This item was removed.'
+  };
+}
+
+app.get('/api/activity', requireAuth, async (req, res) => {
+  const limit = positiveInt(req.query.limit, 20, 50);
+  const before = Number.parseInt(req.query.before, 10);
+  const action = optionalText(req.query.action, 40);
+  const targetType = optionalText(req.query.targetType, 20);
+  if (action && !ACTIVITY_ACTIONS.has(action)) {
+    return res.status(400).json({ error: 'Unknown activity action.' });
+  }
+  if (targetType && !ACTIVITY_TARGET_TYPES.has(targetType)) {
+    return res.status(400).json({ error: 'Unknown activity target type.' });
+  }
+
+  // The user id always comes from the session, never from the query string, so
+  // one member cannot read another member's activity here.
+  const params = [req.user.id];
+  let sql = activitySelect();
+  sql += ' WHERE a.user_id = ?';
+  if (action) {
+    sql += ' AND a.action = ?';
+    params.push(action);
+  }
+  if (targetType) {
+    sql += ' AND a.target_type = ?';
+    params.push(targetType);
+  }
+  if (Number.isFinite(before) && before > 0) {
+    sql += ' AND a.id < ?';
+    params.push(before);
+  }
+  sql += ' ORDER BY a.id DESC LIMIT ?';
+  params.push(limit);
+
+  const rows = await db.prepare(sql).all(...params);
+  return res.json({
+    events: rows.map(publicActivity),
+    nextBefore: rows.length === limit ? rows[rows.length - 1].id : null
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -2227,9 +2876,34 @@ app.get('/api/jobs/my', requireAuth, async (req, res) => {
   const rows = await db
     .prepare(`${jobSelect()} WHERE j.user_id = ? ORDER BY j.id DESC LIMIT 100`)
     .all(req.user.id);
+  const jobs = [];
+  for (const row of rows) {
+    const job = publicJob(row, req.user);
+    const countRow = await db
+      .prepare('SELECT COUNT(*) AS count FROM job_applications WHERE job_id = ?')
+      .get(row.id);
+    job.applicationCount = countRow ? countRow.count : 0;
+    const statusRows = await db
+      .prepare('SELECT status, COUNT(*) AS count FROM job_applications WHERE job_id = ? GROUP BY status')
+      .all(row.id);
+    job.applicationStatusCounts = {
+      received: 0,
+      shortlisted: 0,
+      accepted: 0,
+      notSelected: 0,
+      total: job.applicationCount
+    };
+    for (const item of statusRows) {
+      if (item.status === 'submitted') job.applicationStatusCounts.received += item.count;
+      else if (item.status === 'shortlisted') job.applicationStatusCounts.shortlisted += item.count;
+      else if (item.status === 'accepted') job.applicationStatusCounts.accepted += item.count;
+      else if (item.status === 'rejected') job.applicationStatusCounts.notSelected += item.count;
+    }
+    jobs.push(job);
+  }
   const access = await jobPostingAccess(req.user);
   return res.json({
-    jobs: rows.map((row) => publicJob(row, req.user)),
+    jobs,
     permission: await permissionPayload(req.user.id),
     access,
     eligible: isJobEligibleRole(req.user.role)
@@ -2301,9 +2975,195 @@ app.get('/api/jobs/:id', requireAuth, async (req, res) => {
     job.applicationCount = (await db
       .prepare('SELECT COUNT(*) AS count FROM job_applications WHERE job_id = ?')
       .get(id)).count;
+    const statusRows = await db
+      .prepare('SELECT status, COUNT(*) AS count FROM job_applications WHERE job_id = ? GROUP BY status')
+      .all(id);
+    job.applicationStatusCounts = {
+      received: 0,
+      shortlisted: 0,
+      accepted: 0,
+      notSelected: 0,
+      total: job.applicationCount
+    };
+    for (const item of statusRows) {
+      if (item.status === 'submitted') job.applicationStatusCounts.received += item.count;
+      else if (item.status === 'shortlisted') job.applicationStatusCounts.shortlisted += item.count;
+      else if (item.status === 'accepted') job.applicationStatusCounts.accepted += item.count;
+      else if (item.status === 'rejected') job.applicationStatusCounts.notSelected += item.count;
+    }
   }
+  // Questions are part of the application form, so every viewer who can see
+  // the role may see what the employer will ask.
+  job.questions = await jobQuestions(id);
   return res.json({ job });
 });
+
+// Validate the recruiter-defined questions. `undefined` means "keep the
+// current questions"; an array replaces them. Every value is checked here so a
+// client cannot inject an unknown field type, a broken choice list or too many
+// questions.
+function validateJobQuestions(input) {
+  if (!Array.isArray(input)) {
+    return { error: 'Application questions must be a list.' };
+  }
+  if (input.length > MAX_JOB_QUESTIONS) {
+    return { error: `Add no more than ${MAX_JOB_QUESTIONS} application questions.` };
+  }
+  const questions = [];
+  for (let index = 0; index < input.length; index += 1) {
+    const item = input[index] || {};
+    const label = safeText(item.label, MAX_QUESTION_LABEL + 1);
+    const fieldType = typeof item.fieldType === 'string' ? item.fieldType.trim() : '';
+    if (label.length < 3 || label.length > MAX_QUESTION_LABEL) {
+      return { error: `Question ${index + 1}: enter a label of 3 to ${MAX_QUESTION_LABEL} characters.` };
+    }
+    if (!JOB_QUESTION_TYPES.includes(fieldType)) {
+      return { error: `Question ${index + 1}: choose a valid field type.` };
+    }
+
+    let options = [];
+    if (fieldType === 'select' || fieldType === 'dropdown') {
+      const raw = Array.isArray(item.options)
+        ? item.options
+        : typeof item.options === 'string'
+          ? item.options.split(/\r?\n|,/)
+          : [];
+      for (const option of raw) {
+        const text = safeText(option, MAX_OPTION_LENGTH + 1);
+        if (!text) continue;
+        if (text.length > MAX_OPTION_LENGTH) {
+          return { error: `Question ${index + 1}: keep each option under ${MAX_OPTION_LENGTH} characters.` };
+        }
+        if (!options.includes(text)) options.push(text);
+      }
+      if (options.length < 2) {
+        return { error: `Question ${index + 1}: add at least two answer options.` };
+      }
+      if (options.length > MAX_QUESTION_OPTIONS) {
+        return { error: `Question ${index + 1}: add no more than ${MAX_QUESTION_OPTIONS} options.` };
+      }
+    }
+
+    const id = Number.parseInt(item.id, 10);
+    questions.push({
+      id: Number.isFinite(id) && id > 0 ? id : null,
+      label,
+      fieldType,
+      options,
+      required: Boolean(item.required)
+    });
+  }
+  return { questions };
+}
+
+function publicQuestion(row) {
+  return {
+    id: row.id,
+    label: row.label,
+    fieldType: row.field_type,
+    options: parseJsonArray(row.options),
+    isRequired: Boolean(row.is_required),
+    position: row.position
+  };
+}
+
+async function jobQuestions(jobId) {
+  const rows = await db
+    .prepare('SELECT * FROM job_requirements WHERE job_id = ? ORDER BY position ASC, id ASC')
+    .all(jobId);
+  return rows.map(publicQuestion);
+}
+
+// Replace a job's form with the submitted list. A question that still belongs
+// to this job keeps its id, so answers that point to it stay linked. Removed
+// questions are deleted; submitted answers keep their copied label and type.
+async function syncJobQuestions(jobId, questions) {
+  const existing = await db.prepare('SELECT id FROM job_requirements WHERE job_id = ?').all(jobId);
+  const existingIds = new Set(existing.map((row) => row.id));
+  const kept = new Set();
+  for (let index = 0; index < questions.length; index += 1) {
+    const question = questions[index];
+    const options = question.options.length ? toJsonArray(question.options) : null;
+    if (question.id && existingIds.has(question.id)) {
+      await db
+        .prepare(
+          `UPDATE job_requirements SET label = ?, field_type = ?, options = ?,
+            is_required = ?, position = ? WHERE id = ? AND job_id = ?`
+        )
+        .run(
+          question.label,
+          question.fieldType,
+          options,
+          question.required ? 1 : 0,
+          index,
+          question.id,
+          jobId
+        );
+      kept.add(question.id);
+    } else {
+      await db
+        .prepare(
+          `INSERT INTO job_requirements (job_id, label, field_type, options, is_required, position)
+           VALUES (?, ?, ?, ?, ?, ?)`
+        )
+        .run(jobId, question.label, question.fieldType, options, question.required ? 1 : 0, index);
+    }
+  }
+  for (const row of existing) {
+    if (!kept.has(row.id)) {
+      await db.prepare('DELETE FROM job_requirements WHERE id = ? AND job_id = ?').run(row.id, jobId);
+    }
+  }
+}
+
+// Check applicant answers against the job's current questions. Unknown question
+// ids (including questions that belong to another job) are rejected, required
+// answers must be present and choice answers must match the recruiter options.
+async function validateJobAnswers(jobId, input) {
+  const rows = await db
+    .prepare('SELECT * FROM job_requirements WHERE job_id = ? ORDER BY position ASC, id ASC')
+    .all(jobId);
+  const list = input === undefined || input === null ? [] : input;
+  if (!Array.isArray(list)) {
+    return { error: 'Answers must be a list.' };
+  }
+  const ids = new Set(rows.map((row) => row.id));
+  const supplied = new Map();
+  for (const item of list) {
+    const requirementId = Number.parseInt(item && item.requirementId, 10);
+    if (!Number.isFinite(requirementId) || !ids.has(requirementId)) {
+      return { error: 'An answer does not belong to this job.' };
+    }
+    if (supplied.has(requirementId)) {
+      return { error: 'A question was answered more than once.' };
+    }
+    supplied.set(requirementId, item.answer);
+  }
+
+  const answers = [];
+  for (const row of rows) {
+    const max = row.field_type === 'textarea' ? 5000 : 500;
+    let answer = safeText(supplied.get(row.id), max);
+    if (row.field_type === 'checkbox') {
+      const normalized = answer.toLowerCase();
+      if (normalized && normalized !== 'yes' && normalized !== 'no') {
+        return { error: `Choose Yes or No for “${row.label}”.` };
+      }
+      answer = normalized === 'yes' ? 'Yes' : normalized === 'no' ? 'No' : '';
+    }
+    if ((row.field_type === 'select' || row.field_type === 'dropdown') && answer) {
+      const options = parseJsonArray(row.options);
+      if (!options.includes(answer)) {
+        return { error: `Choose a valid option for “${row.label}”.` };
+      }
+    }
+    if (row.is_required && !answer) {
+      return { error: `Answer the required question “${row.label}”.` };
+    }
+    answers.push({ requirement: row, answer });
+  }
+  return { answers };
+}
 
 function validateJobFields(body, existing = null) {
   const source = body || {};
@@ -2360,6 +3220,31 @@ function validateJobFields(body, existing = null) {
     errors.applicationLink = 'Add an application link, contact email or contact phone.';
   }
 
+  // An empty list means the role is open to every applicant. Old rows have a
+  // NULL column and behave the same way.
+  let eligibleCategories = existing
+    ? normalizeEligibleCategories(existing.eligible_categories)
+    : [];
+  if (source.eligibleCategories !== undefined) {
+    const raw = source.eligibleCategories;
+    const list = Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split(',') : [];
+    const cleaned = list.map((item) => (typeof item === 'string' ? item.trim() : ''));
+    if (cleaned.some((item) => !ELIGIBILITY_VALUES.has(item))) {
+      errors.eligibleCategories = 'Choose only valid applicant categories.';
+    } else {
+      eligibleCategories = normalizeEligibleCategories(cleaned);
+    }
+  }
+  job.eligibleCategories = eligibleCategories;
+
+  let questions = null;
+  if (source.questions !== undefined) {
+    const parsed = validateJobQuestions(source.questions);
+    if (parsed.error) errors.questions = parsed.error;
+    else questions = parsed.questions;
+  }
+  job.questions = questions;
+
   return { errors, job };
 }
 
@@ -2397,8 +3282,8 @@ app.post('/api/jobs', jobLimiter, requireAuth, async (req, res, next) => {
         `INSERT INTO jobs (
           user_id, title, company_name, description, category, qualifications, skills,
           experience_required, location, employment_type, salary, deadline,
-          application_link, contact_email, contact_phone, status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`
+          application_link, contact_email, contact_phone, eligible_categories, status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`
       )
       .run(
         req.user.id,
@@ -2415,10 +3300,14 @@ app.post('/api/jobs', jobLimiter, requireAuth, async (req, res, next) => {
         job.deadline || null,
         job.applicationLink || null,
         job.contactEmail || null,
-        job.contactPhone ? encryptValue(job.contactPhone) : null
+        job.contactPhone ? encryptValue(job.contactPhone) : null,
+        job.eligibleCategories.length ? toJsonArray(job.eligibleCategories) : null
       );
+    if (job.questions) await syncJobQuestions(result.lastInsertRowid, job.questions);
     const row = await db.prepare(`${jobSelect()} WHERE j.id = ?`).get(result.lastInsertRowid);
-    return res.status(201).json({ ok: true, job: publicJob(row, req.user) });
+    const payload = publicJob(row, req.user);
+    payload.questions = await jobQuestions(row.id);
+    return res.status(201).json({ ok: true, job: payload });
   } catch (error) {
     return next(error);
   }
@@ -2479,7 +3368,7 @@ app.patch('/api/jobs/:id', requireAuth, async (req, res, next) => {
       `UPDATE jobs SET title = ?, company_name = ?, description = ?, category = ?,
         qualifications = ?, skills = ?, experience_required = ?, location = ?,
         employment_type = ?, salary = ?, deadline = ?, application_link = ?,
-        contact_email = ?, contact_phone = ?, status = ?, updated_at = ?
+        contact_email = ?, contact_phone = ?, eligible_categories = ?, status = ?, updated_at = ?
        WHERE id = ?`
     ).run(
       job.title,
@@ -2496,6 +3385,7 @@ app.patch('/api/jobs/:id', requireAuth, async (req, res, next) => {
       job.applicationLink || null,
       job.contactEmail || null,
       job.contactPhone ? encryptValue(job.contactPhone) : null,
+      job.eligibleCategories.length ? toJsonArray(job.eligibleCategories) : null,
       status,
       new Date().toISOString(),
       id
@@ -2512,8 +3402,12 @@ app.patch('/api/jobs/:id', requireAuth, async (req, res, next) => {
       });
     }
 
+    if (job.questions !== null) await syncJobQuestions(id, job.questions);
+
     const row = await db.prepare(`${jobSelect()} WHERE j.id = ?`).get(id);
-    return res.json({ ok: true, job: publicJob(row, req.user) });
+    const payload = publicJob(row, req.user);
+    payload.questions = await jobQuestions(id);
+    return res.json({ ok: true, job: payload });
   } catch (error) {
     return next(error);
   }
@@ -2548,7 +3442,7 @@ app.delete('/api/jobs/:id', requireAuth, async (req, res) => {
 // Notifications API
 // ---------------------------------------------------------------------------
 
-app.get('/api/notifications', requireAuth, async (req, res) => {
+app.get('/api/notifications', requireAuth, async (req, res, next) => {
   const rows = await db
     .prepare(
       `SELECT n.*, u.name AS actor_name, u.role AS actor_role,
@@ -2559,32 +3453,15 @@ app.get('/api/notifications', requireAuth, async (req, res) => {
        ORDER BY n.id DESC LIMIT 100`
     )
     .all(req.user.id);
-  return res.json({
-    notifications: rows.map((row) => ({
-      id: row.id,
-      type: row.type,
-      title: row.title,
-      body: row.body || '',
-      link: row.link || '',
-      isRead: Boolean(row.is_read),
-      createdAt: row.created_at,
-      actor: row.actor_id
-        ? {
-            id: row.actor_id,
-            name: row.actor_name || 'Optical Community',
-            role: row.actor_role || '',
-            roleLabel: row.actor_role ? roleLabel(row.actor_role) : 'Optical Community',
-            profilePicture: row.actor_picture || ''
-          }
-        : null
-    }))
-  });
+  try {
+    return res.json({ notifications: rows.map(publicNotification) });
+  } catch (error) {
+    return next(error);
+  }
 });
 
 app.get('/api/notifications/unread-count', requireAuth, async (req, res) => {
-  const count = (await db
-    .prepare('SELECT COUNT(*) AS count FROM notifications WHERE user_id = ? AND is_read = 0')
-    .get(req.user.id)).count;
+  const count = await notificationUnreadCount(req.user.id);
   return res.json({ count });
 });
 
@@ -2593,6 +3470,8 @@ app.post('/api/notifications/read-all', requireAuth, async (req, res) => {
     new Date().toISOString(),
     req.user.id
   );
+  realtime.send(req.user.id, 'notification:read', { all: true, count: 0 });
+  realtime.send(req.user.id, 'notification:unread', { count: 0 });
   return res.json({ ok: true });
 });
 
@@ -2601,6 +3480,9 @@ app.post('/api/notifications/:id/read', requireAuth, async (req, res) => {
   await db.prepare(
     'UPDATE notifications SET is_read = 1, read_at = ? WHERE id = ? AND user_id = ?'
   ).run(new Date().toISOString(), id, req.user.id);
+  const count = await notificationUnreadCount(req.user.id);
+  realtime.send(req.user.id, 'notification:read', { id, count });
+  realtime.send(req.user.id, 'notification:unread', { count });
   return res.json({ ok: true });
 });
 
@@ -2651,6 +3533,7 @@ function applicationSelect() {
       u.headline AS applicant_headline, u.skills AS applicant_skills,
       u.location AS applicant_location, u.profile_picture AS applicant_picture,
       u.email AS applicant_email, u.phone AS applicant_phone,
+      u.verified_profession AS applicant_verified_profession,
       j.title AS job_title, j.company_name, j.user_id AS job_owner_id
     FROM job_applications ja
     JOIN users u ON u.id = ja.user_id
@@ -2666,7 +3549,25 @@ function publicApplication(row, viewer) {
     companyName: row.company_name || '',
     userId: row.user_id,
     note: row.note || '',
+    // The label and type are copied from the question at submit time, so an
+    // application keeps its answers even if the employer later edits or
+    // removes the question.
+    answers: (row.answers || []).map((answer) => ({
+      label: answer.label,
+      fieldType: answer.field_type,
+      answer: answer.answer || ''
+    })),
     status: row.status,
+    // Only safe metadata is returned. The storage key and the server storage
+    // path never leave the server; the client uses the authorized route.
+    resume: row.resume_path
+      ? {
+          name: row.resume_name || `resume.${String(row.resume_mime || '').includes('pdf') ? 'pdf' : 'file'}`,
+          mime: row.resume_mime || '',
+          size: row.resume_size || null,
+          url: `/api/applications/${row.id}/resume`
+        }
+      : null,
     createdAt: row.created_at,
     updatedAt: row.updated_at || null,
     applicant: {
@@ -2678,10 +3579,38 @@ function publicApplication(row, viewer) {
       skills: row.applicant_skills || '',
       location: row.applicant_location || '',
       profilePicture: row.applicant_picture || '',
+      verifiedProfession: row.applicant_verified_profession || '',
+      verifiedProfessionLabel: row.applicant_verified_profession
+        ? (REGISTRATION && REGISTRATION.professionLabel
+            ? REGISTRATION.professionLabel(row.applicant_verified_profession)
+            : row.applicant_verified_profession)
+        : '',
+      professionVerified: Boolean(row.applicant_verified_profession),
       email: canViewContact ? row.applicant_email || '' : '',
       phone: canViewContact ? decryptValue(row.applicant_phone) || '' : ''
     }
   };
+}
+
+// Load the answers for a list of applications in one query. The caller has
+// already checked that the viewer may see these applications: the applicant
+// for "mine" and the job owner or an administrator for a job's applicant list.
+async function attachApplicationAnswers(rows) {
+  if (!rows.length) return rows;
+  const placeholders = rows.map(() => '?').join(',');
+  const saved = await db
+    .prepare(
+      `SELECT application_id, label, field_type, answer
+       FROM job_application_answers WHERE application_id IN (${placeholders})
+       ORDER BY id ASC`
+    )
+    .all(...rows.map((row) => row.id));
+  const byApplication = new Map(rows.map((row) => [row.id, []]));
+  for (const answer of saved) {
+    const list = byApplication.get(answer.application_id);
+    if (list) list.push(answer);
+  }
+  return rows.map((row) => ({ ...row, answers: byApplication.get(row.id) || [] }));
 }
 
 app.post('/api/jobs/:id/apply', requireAuth, async (req, res) => {
@@ -2694,6 +3623,11 @@ app.post('/api/jobs/:id/apply', requireAuth, async (req, res) => {
   if (effectiveJobStatus(job) !== 'active') {
     return res.status(400).json({ error: 'This role is no longer accepting applications.' });
   }
+  if (!matchesEligibility(eligibilityViewer(req.user), job.eligible_categories)) {
+    return res.status(403).json({
+      error: 'This role is limited to selected applicant categories. Your profile does not match them.'
+    });
+  }
 
   const note = optionalText(req.body?.note, 1500);
   const existing = await db
@@ -2703,11 +3637,69 @@ app.post('/api/jobs/:id/apply', requireAuth, async (req, res) => {
     return res.status(409).json({ error: 'You have already applied for this role.' });
   }
 
-  await db.prepare('INSERT INTO job_applications (job_id, user_id, note) VALUES (?, ?, ?)').run(
-    id,
-    req.user.id,
-    note || null
-  );
+  const validated = await validateJobAnswers(id, req.body?.answers);
+  if (validated.error) {
+    return res.status(400).json({ error: validated.error });
+  }
+
+  // The resume is optional. It is validated and stored only after every other
+  // check has passed, so a rejected application never leaves a file behind.
+  let resume = null;
+  if (req.body?.resume !== undefined && req.body?.resume !== null && req.body?.resume !== '') {
+    try {
+      resume = await saveResumeDataUrl(req.body.resume);
+    } catch (error) {
+      return res.status(error.status || 400).json({ error: error.message });
+    }
+  }
+
+  let inserted;
+  try {
+    inserted = await db
+      .prepare(
+        `INSERT INTO job_applications
+          (job_id, user_id, note, resume_path, resume_name, resume_mime, resume_size)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        id,
+        req.user.id,
+        note || null,
+        resume ? resume.key : null,
+        resume ? resume.name : null,
+        resume ? resume.mime : null,
+        resume ? resume.size : null
+      );
+  } catch (error) {
+    if (resume) await storage.remove(resume.key).catch(() => {});
+    console.error('Could not save a job application:', error.message);
+    return res.status(500).json({ error: 'Could not save your application. Please try again.' });
+  }
+
+  try {
+    for (const item of validated.answers) {
+      await db
+        .prepare(
+          `INSERT INTO job_application_answers
+            (application_id, requirement_id, label, field_type, answer)
+           VALUES (?, ?, ?, ?, ?)`
+        )
+        .run(
+          inserted.lastInsertRowid,
+          item.requirement.id,
+          item.requirement.label,
+          item.requirement.field_type,
+          item.answer
+        );
+    }
+  } catch (error) {
+    // Keep the application and its resume consistent: remove both.
+    await db.prepare('DELETE FROM job_applications WHERE id = ?').run(inserted.lastInsertRowid);
+    if (resume) await storage.remove(resume.key).catch(() => {});
+    console.error('Could not save job application answers:', error.message);
+    return res.status(500).json({ error: 'Could not save your application. Please try again.' });
+  }
+
   createNotification(job.user_id, {
     actorId: req.user.id,
     type: 'job_application',
@@ -2729,17 +3721,122 @@ app.get('/api/jobs/:id/applications', requireAuth, async (req, res) => {
   if (job.user_id !== req.user.id && !req.user.isAdmin) {
     return res.status(403).json({ error: 'Only the job owner can view applicants.' });
   }
-  const rows = await db
-    .prepare(`${applicationSelect()} WHERE ja.job_id = ? ORDER BY ja.id DESC LIMIT 300`)
-    .all(id);
+  const search = optionalText(req.query.search || req.query.q || req.query.name, 120);
+  const statusInput = optionalText(req.query.status, 40);
+  const status = statusInput ? normalizeApplicationStatus(statusInput) : null;
+  if (statusInput && !status) {
+    return res.status(400).json({ error: 'Choose a valid application status.' });
+  }
+  const profession = optionalText(
+    req.query.profession || req.query.category || req.query.role,
+    60
+  );
+  const sort = String(req.query.sort || req.query.order || req.query.sortBy || 'newest')
+    .trim()
+    .toLowerCase();
+
+  let sql = `${applicationSelect()} WHERE ja.job_id = ?`;
+  const params = [id];
+  if (search) {
+    sql += ' AND LOWER(u.name) LIKE LOWER(?)';
+    params.push(`%${search}%`);
+  }
+  if (status) {
+    sql += ' AND ja.status = ?';
+    params.push(status);
+  }
+  if (profession) {
+    sql += ` AND (
+      LOWER(u.role) = LOWER(?) OR
+      LOWER(COALESCE(u.verified_profession, '')) = LOWER(?) OR
+      LOWER(COALESCE(u.verified_profession, '')) LIKE LOWER(?)
+    )`;
+    params.push(profession, profession, `%${profession}%`);
+  }
+  const oldest = ['oldest', 'asc', 'ascending', 'old'].includes(sort);
+  sql += oldest ? ' ORDER BY ja.id ASC' : ' ORDER BY ja.id DESC';
+  sql += ' LIMIT 300';
+
+  const rows = await attachApplicationAnswers(await db.prepare(sql).all(...params));
   return res.json({ applications: rows.map((row) => publicApplication(row, req.user)) });
 });
 
 app.get('/api/applications/mine', requireAuth, async (req, res) => {
-  const rows = await db
-    .prepare(`${applicationSelect()} WHERE ja.user_id = ? ORDER BY ja.id DESC LIMIT 200`)
-    .all(req.user.id);
+  const rows = await attachApplicationAnswers(
+    await db
+      .prepare(`${applicationSelect()} WHERE ja.user_id = ? ORDER BY ja.id DESC LIMIT 200`)
+      .all(req.user.id)
+  );
   return res.json({ applications: rows.map((row) => publicApplication(row, req.user)) });
+});
+
+// Read one application. The applicant, the owner of the job and an administrator
+// may open it. Unauthorized or missing applications return 404 so a guessed id
+// does not confirm that an application exists.
+app.get('/api/applications/:id', requireAuth, async (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  if (!Number.isFinite(id)) return res.status(404).json({ error: 'Application not found.' });
+  const rows = await attachApplicationAnswers(
+    await db
+      .prepare(`${applicationSelect()} WHERE ja.id = ?`)
+      .all(id)
+  );
+  const row = rows[0];
+  if (!row) return res.status(404).json({ error: 'Application not found.' });
+  const allowed =
+    row.user_id === req.user.id || row.job_owner_id === req.user.id || req.user.isAdmin;
+  if (!allowed) return res.status(403).json({ error: 'You cannot view this application.' });
+  return res.json({ application: publicApplication(row, req.user) });
+});
+
+// Download one resume. Only the applicant, the owner of the job the resume was
+// sent to, and an administrator may read it. A missing application, a missing
+// resume and a viewer without permission all return 404, so a guessed id does
+// not confirm that a resume exists.
+app.get('/api/applications/:id/resume', requireAuth, async (req, res, next) => {
+  try {
+    const id = Number.parseInt(req.params.id, 10);
+    if (!Number.isFinite(id)) return res.status(404).json({ error: 'Resume not found.' });
+
+    const row = await db
+      .prepare(
+        `SELECT ja.id, ja.user_id, ja.resume_path, ja.resume_name, ja.resume_mime,
+                j.user_id AS job_owner_id
+         FROM job_applications ja JOIN jobs j ON j.id = ja.job_id
+         WHERE ja.id = ?`
+      )
+      .get(id);
+
+    const allowed =
+      row &&
+      (row.user_id === req.user.id || row.job_owner_id === req.user.id || req.user.isAdmin);
+    if (!allowed || !row.resume_path) {
+      return res.status(404).json({ error: 'Resume not found.' });
+    }
+
+    const object = await storage.get(row.resume_path);
+    if (!object || !object.buffer || !object.buffer.length) {
+      return res.status(404).json({ error: 'Resume not found.' });
+    }
+
+    const name = safeResumeName(
+      row.resume_name,
+      String(row.resume_mime || '').toLowerCase() === 'application/pdf'
+        ? 'pdf'
+        : String(row.resume_mime || '').includes('wordprocessingml')
+          ? 'docx'
+          : 'doc'
+    );
+    const asciiName = name.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_') || 'resume';
+    res.set('Content-Type', row.resume_mime || 'application/octet-stream');
+    res.set('Content-Disposition', `attachment; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(name)}`);
+    res.set('X-Content-Type-Options', 'nosniff');
+    res.set('Content-Security-Policy', "default-src 'none'");
+    res.set('Cache-Control', 'private, no-store');
+    return res.send(object.buffer);
+  } catch (error) {
+    return next(error);
+  }
 });
 
 app.patch('/api/applications/:id', requireAuth, async (req, res) => {
@@ -2754,8 +3851,8 @@ app.patch('/api/applications/:id', requireAuth, async (req, res) => {
   if (application.job_owner_id !== req.user.id && !req.user.isAdmin) {
     return res.status(403).json({ error: 'Only the employer can update this application.' });
   }
-  const status = optionalText(req.body?.status, 20);
-  if (!APPLICATION_STATUSES.includes(status)) {
+  const status = normalizeApplicationStatus(optionalText(req.body?.status, 40));
+  if (!status) {
     return res.status(400).json({ error: 'Choose a valid application status.' });
   }
   await db.prepare('UPDATE job_applications SET status = ?, updated_at = ? WHERE id = ?').run(
@@ -2783,6 +3880,29 @@ app.patch('/api/applications/:id', requireAuth, async (req, res) => {
 // Personal and group chat
 // ---------------------------------------------------------------------------
 
+// Parses a chat message id from an untrusted body or path value. Digits only,
+// so "12abc" or "1.5" is rejected instead of being silently truncated.
+function chatMessageId(value) {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value > 0 ? value : null;
+  }
+  const text = String(value ?? '').trim();
+  if (!/^[1-9]\d{0,15}$/.test(text)) return null;
+  const id = Number(text);
+  return Number.isSafeInteger(id) ? id : null;
+}
+
+// Chat timestamps are TEXT in both databases. Sending writes an ISO-8601 value
+// ("2026-12-14T10:31:00.123Z"), while message rows keep the SQL form
+// ("2026-12-14 10:31:00"), so a plain text compare is not chronological. This
+// builds a fixed-width UTC key "YYYY-MM-DD HH:MM:SS.mmm" that sorts correctly in
+// SQLite and PostgreSQL. It only reads values: no stored row changes.
+// A trailing "Z" is dropped; offsets are never written by this app.
+function sqlTimestampKey(column) {
+  const value = `replace(replace(${column}, 'T', ' '), 'Z', '')`;
+  return `(substr(${value}, 1, 19) || CASE WHEN length(${value}) > 20 THEN '.' || substr(${value}, 21, 3) ELSE '.000' END)`;
+}
+
 async function chatMember(conversationId, userId) {
   return (
     await db
@@ -2792,14 +3912,14 @@ async function chatMember(conversationId, userId) {
 }
 
 async function chatMembers(conversationId) {
-  return await db
+  const rows = await db
     .prepare(
       `SELECT cm.role AS member_role, u.id, u.name, u.role, u.profile_picture
        FROM conversation_members cm JOIN users u ON u.id = cm.user_id
        WHERE cm.conversation_id = ? ORDER BY u.name`
     )
-    .all(conversationId)
-    .map((row) => ({
+    .all(conversationId);
+  return rows.map((row) => ({
       id: row.id,
       name: row.name,
       role: row.role,
@@ -2810,10 +3930,12 @@ async function chatMembers(conversationId) {
 }
 
 function publicChatMessage(row, viewerId) {
+  const body = decodeStoredText(row.body || '');
   return {
     id: row.id,
     conversationId: row.conversation_id,
-    body: row.body || '',
+    body: body.text,
+    unreadable: body.unreadable,
     attachment: row.attachment_path
       ? {
           path: row.attachment_path,
@@ -2836,13 +3958,15 @@ function publicChatMessage(row, viewerId) {
 async function conversationPayload(row, viewerId) {
   const members = await chatMembers(row.id);
   const others = members.filter((member) => member.id !== viewerId);
+  const last = decodeStoredText(row.last_body || '');
   return {
     id: row.id,
     type: row.type,
     title: row.type === 'group' ? row.title || 'Group chat' : others[0] ? others[0].name : 'Chat',
     members,
     otherMember: row.type === 'direct' ? others[0] || null : null,
-    lastMessage: row.last_body || '',
+    lastMessage: last.text,
+    lastMessageUnreadable: last.unreadable,
     lastAttachmentType: row.last_attachment || '',
     lastAt: row.last_at || row.updated_at,
     unreadCount: Number(row.unread || 0),
@@ -2850,13 +3974,149 @@ async function conversationPayload(row, viewerId) {
   };
 }
 
-app.get('/api/chat/conversations', requireAuth, async (req, res) => {
+async function chatConversationPayloadFor(conversationId, viewerId) {
+  const row = await db
+    .prepare(
+      `SELECT c.*, cm.last_read_at,
+         (SELECT COUNT(*) FROM messages m
+           WHERE m.conversation_id = c.id AND m.user_id <> @me
+             AND (CASE WHEN cm.last_read_message_id IS NOT NULL
+                   THEN m.id > cm.last_read_message_id
+                   ELSE (cm.last_read_at IS NULL
+                     OR ${sqlTimestampKey('m.created_at')} > ${sqlTimestampKey('cm.last_read_at')}) END)) AS unread,
+         (SELECT m.body FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_body,
+         (SELECT m.attachment_type FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_attachment,
+         (SELECT m.created_at FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_at
+       FROM conversations c
+       JOIN conversation_members cm ON cm.conversation_id = c.id AND cm.user_id = @me
+       WHERE c.id = @id`
+    )
+    .get({ id: conversationId, me: viewerId });
+  return row ? conversationPayload(row, viewerId) : null;
+}
+
+async function chatUnreadCount(userId) {
+  const row = await db
+    .prepare(
+      `SELECT COUNT(*) AS count FROM conversation_members cm
+       JOIN messages m ON m.conversation_id = cm.conversation_id
+       WHERE cm.user_id = ? AND m.user_id <> ?
+         AND (CASE WHEN cm.last_read_message_id IS NOT NULL
+               THEN m.id > cm.last_read_message_id
+               ELSE (cm.last_read_at IS NULL
+                 OR ${sqlTimestampKey('m.created_at')} > ${sqlTimestampKey('cm.last_read_at')}) END)`
+    )
+    .get(userId, userId);
+  return Number(row.count || 0);
+}
+
+async function realtimeCountsFor(userId) {
+  return {
+    chatUnread: await chatUnreadCount(userId),
+    notificationUnread: await notificationUnreadCount(userId)
+  };
+}
+
+// Same aggregate and named-member rules as the receipts endpoint. The message
+// author sees names; everyone else sees counts only.
+async function receiptSummaryFor(conversationId, messageId, viewerId) {
+  const message = await db
+    .prepare('SELECT id, user_id FROM messages WHERE id = ? AND conversation_id = ?')
+    .get(messageId, conversationId);
+  if (!message) return null;
+  const recipients = await db
+    .prepare(
+      `SELECT u.id, u.name, u.profile_picture,
+              cm.last_delivered_message_id, cm.last_read_message_id
+       FROM conversation_members cm JOIN users u ON u.id = cm.user_id
+       WHERE cm.conversation_id = ? AND cm.user_id <> ?
+       ORDER BY u.name`
+    )
+    .all(conversationId, message.user_id);
+  const deliveredBy = recipients.filter(
+    (row) => Number(row.last_delivered_message_id) >= messageId
+  );
+  const readBy = recipients.filter((row) => Number(row.last_read_message_id) >= messageId);
+  const summary = {
+    messageId,
+    totalRecipients: recipients.length,
+    deliveredCount: deliveredBy.length,
+    readCount: readBy.length
+  };
+  if (message.user_id !== viewerId) return summary;
+  const brief = (row) => ({
+    id: row.id,
+    name: row.name,
+    profilePicture: row.profile_picture || ''
+  });
+  return {
+    ...summary,
+    deliveredBy: deliveredBy.map(brief),
+    readBy: readBy.map(brief)
+  };
+}
+
+async function publishReceiptUpdate(conversationId, messageId) {
+  try {
+    const message = await db
+      .prepare('SELECT id, user_id FROM messages WHERE id = ? AND conversation_id = ?')
+      .get(messageId, conversationId);
+    if (!message || !message.user_id) return;
+    const summary = await receiptSummaryFor(conversationId, messageId, message.user_id);
+    if (!summary) return;
+    realtime.send(message.user_id, 'chat:receipt', {
+      conversationId,
+      messageId,
+      summary
+    });
+  } catch {
+    /* receipt indicators still refresh on the next request or poll */
+  }
+}
+
+async function publishReadEffects(conversationId, readerId, oldReadId, newReadId) {
+  try {
+    if (newReadId && newReadId > oldReadId) {
+      const affected = await db
+        .prepare(
+          `SELECT id, user_id FROM messages
+           WHERE conversation_id = ? AND user_id <> ? AND id > ? AND id <= ?
+           ORDER BY id DESC LIMIT 200`
+        )
+        .all(conversationId, readerId, oldReadId, newReadId);
+      for (const row of affected) {
+        const summary = await receiptSummaryFor(conversationId, row.id, row.user_id);
+        if (!summary) continue;
+        realtime.send(row.user_id, 'chat:receipt', {
+          conversationId,
+          messageId: row.id,
+          summary
+        });
+      }
+    }
+    const conversation = await chatConversationPayloadFor(conversationId, readerId);
+    const counts = await realtimeCountsFor(readerId);
+    realtime.send(readerId, 'chat:unread', {
+      conversationId,
+      conversation,
+      chatUnread: counts.chatUnread,
+      notificationUnread: counts.notificationUnread
+    });
+  } catch {
+    /* the read state is saved; badges still refresh through polling */
+  }
+}
+
+app.get('/api/chat/conversations', requireAuth, async (req, res, next) => {
   const rows = await db
     .prepare(
       `SELECT c.*, cm.last_read_at,
          (SELECT COUNT(*) FROM messages m
            WHERE m.conversation_id = c.id AND m.user_id <> @me
-             AND (cm.last_read_at IS NULL OR m.created_at > cm.last_read_at)) AS unread,
+             AND (CASE WHEN cm.last_read_message_id IS NOT NULL
+                   THEN m.id > cm.last_read_message_id
+                   ELSE (cm.last_read_at IS NULL
+                     OR ${sqlTimestampKey('m.created_at')} > ${sqlTimestampKey('cm.last_read_at')}) END)) AS unread,
          (SELECT m.body FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_body,
          (SELECT m.attachment_type FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_attachment,
          (SELECT m.created_at FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_at
@@ -2865,22 +4125,18 @@ app.get('/api/chat/conversations', requireAuth, async (req, res) => {
        ORDER BY c.updated_at DESC LIMIT 60`
     )
     .all({ me: req.user.id });
-  return res.json({
-    conversations: await Promise.all(rows.map((row) => conversationPayload(row, req.user.id))),
-    unreadTotal: rows.reduce((total, row) => total + Number(row.unread || 0), 0)
-  });
+  try {
+    return res.json({
+      conversations: await Promise.all(rows.map((row) => conversationPayload(row, req.user.id))),
+      unreadTotal: rows.reduce((total, row) => total + Number(row.unread || 0), 0)
+    });
+  } catch (error) {
+    return next(error);
+  }
 });
 
 app.get('/api/chat/unread-count', requireAuth, async (req, res) => {
-  const row = await db
-    .prepare(
-      `SELECT COUNT(*) AS count FROM conversation_members cm
-       JOIN messages m ON m.conversation_id = cm.conversation_id
-       WHERE cm.user_id = ? AND m.user_id <> ?
-         AND (cm.last_read_at IS NULL OR m.created_at > cm.last_read_at)`
-    )
-    .get(req.user.id, req.user.id);
-  return res.json({ count: row.count });
+  return res.json({ count: await chatUnreadCount(req.user.id) });
 });
 
 app.post('/api/chat/conversations', requireAuth, async (req, res) => {
@@ -2930,37 +4186,65 @@ app.post('/api/chat/conversations', requireAuth, async (req, res) => {
     return res.status(400).json({ error: 'Give the group a name (2 to 100 characters).' });
   }
 
-  const result = await db
-    .prepare('INSERT INTO conversations (type, title, created_by) VALUES (?, ?, ?)')
-    .run(type, title || null, req.user.id);
-  const conversationId = result.lastInsertRowid;
-  const insertMember = await db.prepare(
-    'INSERT INTO conversation_members (conversation_id, user_id, role) VALUES (?, ?, ?)'
-  );
-  await insertMember.run(conversationId, req.user.id, 'admin');
-  for (const memberId of memberIds) await insertMember.run(conversationId, memberId, 'member');
-  const row = await db
-    .prepare(
-      `SELECT c.*, cm.last_read_at, 0 AS unread FROM conversations c
-       JOIN conversation_members cm ON cm.conversation_id = c.id AND cm.user_id = ?
-       WHERE c.id = ?`
-    )
-    .get(req.user.id, conversationId);
-  if (type === 'group') {
-    for (const memberId of memberIds) {
-      createNotification(memberId, {
-        actorId: req.user.id,
-        type: 'group_added',
-        title: 'You were added to a group chat',
-        body: title,
-        link: `/messages?c=${conversationId}`
+  let conversationId;
+  const notificationInserts = [];
+  try {
+    conversationId = await db.transaction(async (tx) => {
+      const result = await tx
+        .prepare('INSERT INTO conversations (type, title, created_by) VALUES (?, ?, ?)')
+        .run(type, title || null, req.user.id);
+      const newId = Number(result.lastInsertRowid);
+      const insertMember = tx.prepare(
+        'INSERT INTO conversation_members (conversation_id, user_id, role) VALUES (?, ?, ?)'
+      );
+      await insertMember.run(newId, req.user.id, 'admin');
+      for (const memberId of memberIds) await insertMember.run(newId, memberId, 'member');
+      if (type === 'group') {
+        for (const memberId of memberIds) {
+          const inserted = await insertNotification(tx, memberId, {
+            actorId: req.user.id,
+            type: 'group_added',
+            title: 'You were added to a group chat',
+            body: title,
+            link: `/messages?c=${newId}`
+          });
+          if (inserted) notificationInserts.push(inserted);
+        }
+      }
+      return newId;
+    });
+  } catch (error) {
+    return next(error);
+  }
+  const creatorConversation = await chatConversationPayloadFor(conversationId, req.user.id);
+  try {
+    const allMemberIds = [...new Set([req.user.id, ...memberIds])];
+    for (const memberId of allMemberIds) {
+      const conversation =
+        memberId === req.user.id
+          ? creatorConversation
+          : await chatConversationPayloadFor(conversationId, memberId);
+      if (!conversation) continue;
+      const counts = await realtimeCountsFor(memberId);
+      realtime.send(memberId, 'chat:conversation', {
+        conversation,
+        chatUnread: counts.chatUnread,
+        notificationUnread: counts.notificationUnread
       });
     }
+    for (const notice of notificationInserts) {
+      await publishNotificationEvent(notice.userId, notice.id);
+    }
+  } catch {
+    /* the conversation is saved; clients still load it on the next poll */
   }
-  return res.status(201).json({ ok: true, conversation: conversationPayload(row, req.user.id) });
+  return res.status(201).json({
+    ok: true,
+    conversation: creatorConversation
+  });
 });
 
-app.get('/api/chat/conversations/:id/messages', requireAuth, async (req, res) => {
+app.get('/api/chat/conversations/:id/messages', requireAuth, async (req, res, next) => {
   const id = Number.parseInt(req.params.id, 10);
   const conversation = await db.prepare('SELECT * FROM conversations WHERE id = ?').get(id);
   if (!conversation) return res.status(404).json({ error: 'Conversation not found.' });
@@ -2977,16 +4261,20 @@ app.get('/api/chat/conversations/:id/messages', requireAuth, async (req, res) =>
     )
     .all(...(Number.isFinite(after) ? [id, after] : [id]));
   if (!Number.isFinite(after)) rows.reverse();
-  return res.json({
-    messages: rows.map((row) => publicChatMessage(row, req.user.id)),
-    conversation: await conversationPayload(
-      { ...conversation, last_read_at: null, unread: 0 },
-      req.user.id
-    )
-  });
+  try {
+    return res.json({
+      messages: rows.map((row) => publicChatMessage(row, req.user.id)),
+      conversation: await conversationPayload(
+        { ...conversation, last_read_at: null, unread: 0 },
+        req.user.id
+      )
+    });
+  } catch (error) {
+    return next(error);
+  }
 });
 
-app.post('/api/chat/conversations/:id/messages', chatLimiter, requireAuth, async (req, res) => {
+app.post('/api/chat/conversations/:id/messages', chatLimiter, requireAuth, async (req, res, next) => {
   const id = Number.parseInt(req.params.id, 10);
   const conversation = await db.prepare('SELECT * FROM conversations WHERE id = ?').get(id);
   if (!conversation) return res.status(404).json({ error: 'Conversation not found.' });
@@ -3008,35 +4296,54 @@ app.post('/api/chat/conversations/:id/messages', chatLimiter, requireAuth, async
     return res.status(400).json({ error: 'Write a message or attach a file.' });
   }
   const now = new Date().toISOString();
-  const result = await db
-    .prepare(
-      `INSERT INTO messages (conversation_id, user_id, body, attachment_path, attachment_type, attachment_name)
-       VALUES (?, ?, ?, ?, ?, ?)`
-    )
-    .run(
-      id,
-      req.user.id,
-      body,
-      attachment ? attachment.path : null,
-      attachment ? attachment.type : null,
-      attachment ? attachment.name : null
-    );
-  await db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(now, id);
-  await db.prepare(
-    'UPDATE conversation_members SET last_read_at = ? WHERE conversation_id = ? AND user_id = ?'
-  ).run(now, id, req.user.id);
-
-  if (conversation.type === 'direct') {
-    for (const member of await chatMembers(id)) {
-      if (member.id === req.user.id) continue;
-      createNotification(member.id, {
-        actorId: req.user.id,
-        type: 'message',
-        title: `New message from ${req.user.name}`,
-        body: body.slice(0, 120) || 'Sent an attachment',
-        link: `/messages?c=${id}`
-      });
-    }
+  const members = await chatMembers(id);
+  const preview = encryptValue(body.slice(0, 120) || 'Sent an attachment');
+  const notificationInserts = [];
+  let messageId;
+  try {
+    // The message row, conversation timestamp, sender watermark and one
+    // notification per recipient commit together. If any insert fails, no
+    // message or notification is left behind in half a state.
+    messageId = await db.transaction(async (tx) => {
+      const result = await tx
+        .prepare(
+          `INSERT INTO messages (conversation_id, user_id, body, attachment_path, attachment_type, attachment_name)
+           VALUES (?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          id,
+          req.user.id,
+          encryptValue(body),
+          attachment ? attachment.path : null,
+          attachment ? attachment.type : null,
+          attachment ? attachment.name : null
+        );
+      const newId = Number(result.lastInsertRowid);
+      await tx.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(now, id);
+      await tx
+        .prepare(
+          'UPDATE conversation_members SET last_read_at = ? WHERE conversation_id = ? AND user_id = ?'
+        )
+        .run(now, id, req.user.id);
+      for (const member of members) {
+        if (member.id === req.user.id) continue;
+        const title =
+          conversation.type === 'group'
+            ? `New message from ${req.user.name} in ${conversation.title || 'Group chat'}`
+            : `New message from ${req.user.name}`;
+        const inserted = await insertNotification(tx, member.id, {
+          actorId: req.user.id,
+          type: 'message',
+          title,
+          body: preview,
+          link: `/messages?c=${id}`
+        });
+        if (inserted) notificationInserts.push(inserted);
+      }
+      return newId;
+    });
+  } catch (error) {
+    return next(error);
   }
 
   const row = await db
@@ -3044,19 +4351,182 @@ app.post('/api/chat/conversations/:id/messages', chatLimiter, requireAuth, async
       `SELECT m.*, u.name AS author_name, u.role AS author_role, u.profile_picture AS author_picture
        FROM messages m JOIN users u ON u.id = m.user_id WHERE m.id = ?`
     )
-    .get(result.lastInsertRowid);
-  return res.status(201).json({ ok: true, message: publicChatMessage(row, req.user.id) });
+    .get(messageId);
+  try {
+    for (const member of members) {
+      const conversationView = await chatConversationPayloadFor(id, member.id);
+      const counts = await realtimeCountsFor(member.id);
+      realtime.send(member.id, 'chat:message', {
+        conversationId: id,
+        message: publicChatMessage(row, member.id),
+        conversation: conversationView,
+        chatUnread: counts.chatUnread,
+        notificationUnread: counts.notificationUnread
+      });
+    }
+    for (const notice of notificationInserts) {
+      await publishNotificationEvent(notice.userId, notice.id);
+    }
+  } catch {
+    /* the message is saved; clients still load it on the next poll */
+  }
+  try {
+    return res.status(201).json({ ok: true, message: publicChatMessage(row, req.user.id) });
+  } catch (error) {
+    return next(error);
+  }
 });
 
-app.post('/api/chat/conversations/:id/read', requireAuth, async (req, res) => {
+// Acknowledges delivery of one message for the signed-in member only. The
+// watermark is cumulative and never moves backwards, so an old device cannot
+// undo a newer acknowledgement. A message that the member has not fetched is
+// never marked delivered by the server; only the client's explicit call does
+// that. The update is limited to the caller's own member row.
+app.post('/api/chat/conversations/:id/delivered', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
+  const messageId = chatMessageId(req.body?.messageId);
+  if (!messageId) {
+    return res.status(400).json({ error: 'messageId must be a positive whole number.' });
+  }
   if (!(await chatMember(id, req.user.id))) {
     return res.status(403).json({ error: 'You are not a member of this conversation.' });
   }
-  await db.prepare(
-    'UPDATE conversation_members SET last_read_at = ? WHERE conversation_id = ? AND user_id = ?'
-  ).run(new Date().toISOString(), id, req.user.id);
-  return res.json({ ok: true });
+  const message = await db
+    .prepare('SELECT id FROM messages WHERE id = ? AND conversation_id = ?')
+    .get(messageId, id);
+  if (!message) {
+    return res.status(404).json({ error: 'Message not found in this conversation.' });
+  }
+  const membership = await chatMember(id, req.user.id);
+  const watermark = Number(membership.last_delivered_message_id || 0);
+  // An id at or below the watermark is a repeat from this or another device.
+  if (messageId <= watermark) return res.json({ ok: true, messageId, unchanged: true });
+  // The only message that can be acknowledged next is the first message in
+  // this conversation after the member's watermark. A later id is not proof
+  // that the messages before it arrived, so it is refused.
+  const next = await db
+    .prepare(
+      'SELECT MIN(id) AS id FROM messages WHERE conversation_id = ? AND id > ?'
+    )
+    .get(id, watermark);
+  if (!next || !next.id || Number(next.id) !== messageId) {
+    return res.status(409).json({
+      error: 'Acknowledge messages in order, one message at a time.',
+      expectedMessageId: next && next.id ? Number(next.id) : null
+    });
+  }
+  await db
+    .prepare(
+      `UPDATE conversation_members
+       SET last_delivered_message_id =
+         CASE WHEN last_delivered_message_id IS NULL OR last_delivered_message_id < ?
+           THEN ? ELSE last_delivered_message_id END
+       WHERE conversation_id = ? AND user_id = ?`
+    )
+    .run(messageId, messageId, id, req.user.id);
+  await publishReceiptUpdate(id, messageId);
+  return res.json({ ok: true, messageId });
+});
+
+// Acknowledges read state. Without messageId this keeps the old behaviour and
+// treats every message in the conversation as read. With messageId only that
+// message and older ones are read, so newer messages stay unread.
+app.post('/api/chat/conversations/:id/read', requireAuth, async (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const membership = await chatMember(id, req.user.id);
+  if (!membership) {
+    return res.status(403).json({ error: 'You are not a member of this conversation.' });
+  }
+  const oldReadId = Number(membership.last_read_message_id || 0);
+  const rawMessageId = req.body?.messageId;
+  let message = null;
+  if (rawMessageId !== undefined && rawMessageId !== null) {
+    const messageId = chatMessageId(rawMessageId);
+    if (!messageId) {
+      return res.status(400).json({ error: 'messageId must be a positive whole number.' });
+    }
+    message = await db
+      .prepare('SELECT id, created_at FROM messages WHERE id = ? AND conversation_id = ?')
+      .get(messageId, id);
+    if (!message) {
+      return res.status(404).json({ error: 'Message not found in this conversation.' });
+    }
+  }
+
+  if (message) {
+    // Reading implies delivery, so both watermarks move forward together.
+    // Unread counts use this read watermark when it is present, so an older
+    // message keeps the newer messages unread. last_read_at is kept in step as
+    // the existing timestamp source and as the fallback for old members.
+    const latest = await db
+      .prepare('SELECT MAX(id) AS id FROM messages WHERE conversation_id = ?')
+      .get(id);
+    const isNewest = latest && latest.id ? message.id >= latest.id : true;
+    const readAt = isNewest ? new Date().toISOString() : membership.last_read_at;
+    await db
+      .prepare(
+        `UPDATE conversation_members
+         SET last_read_at = ?,
+             last_delivered_message_id =
+               CASE WHEN last_delivered_message_id IS NULL OR last_delivered_message_id < ?
+                 THEN ? ELSE last_delivered_message_id END,
+             last_read_message_id =
+               CASE WHEN last_read_message_id IS NULL OR last_read_message_id < ?
+                 THEN ? ELSE last_read_message_id END
+         WHERE conversation_id = ? AND user_id = ?`
+      )
+      .run(readAt, message.id, message.id, message.id, message.id, id, req.user.id);
+    await publishReadEffects(id, req.user.id, oldReadId, message.id);
+    return res.json({ ok: true, messageId: message.id });
+  }
+
+  const latest = await db
+    .prepare('SELECT MAX(id) AS id FROM messages WHERE conversation_id = ?')
+    .get(id);
+  const latestId = latest && latest.id ? latest.id : null;
+  const now = new Date().toISOString();
+  if (latestId === null) {
+    await db
+      .prepare(
+        'UPDATE conversation_members SET last_read_at = ? WHERE conversation_id = ? AND user_id = ?'
+      )
+      .run(now, id, req.user.id);
+  } else {
+    await db
+      .prepare(
+        `UPDATE conversation_members
+         SET last_read_at = ?,
+             last_delivered_message_id =
+               CASE WHEN last_delivered_message_id IS NULL OR last_delivered_message_id < ?
+                 THEN ? ELSE last_delivered_message_id END,
+             last_read_message_id =
+               CASE WHEN last_read_message_id IS NULL OR last_read_message_id < ?
+                 THEN ? ELSE last_read_message_id END
+         WHERE conversation_id = ? AND user_id = ?`
+      )
+      .run(now, latestId, latestId, latestId, latestId, id, req.user.id);
+  }
+  await publishReadEffects(id, req.user.id, oldReadId, latestId || 0);
+  return res.json({ ok: true, messageId: latestId });
+});
+
+// Receipt summary for one message. Only the message author sees member names.
+// Every other member sees aggregate counts, so group members cannot learn who
+// else read a message.
+app.get('/api/chat/conversations/:id/messages/:messageId/receipts', requireAuth, async (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const messageId = chatMessageId(req.params.messageId);
+  if (!messageId) {
+    return res.status(400).json({ error: 'Message id must be a positive whole number.' });
+  }
+  if (!(await chatMember(id, req.user.id))) {
+    return res.status(403).json({ error: 'You are not a member of this conversation.' });
+  }
+  const summary = await receiptSummaryFor(id, messageId, req.user.id);
+  if (!summary) {
+    return res.status(404).json({ error: 'Message not found in this conversation.' });
+  }
+  return res.json(summary);
 });
 
 app.post('/api/chat/conversations/:id/members', requireAuth, async (req, res) => {
@@ -3077,15 +4547,56 @@ app.post('/api/chat/conversations/:id/members', requireAuth, async (req, res) =>
   if (await chatMember(id, userId)) {
     return res.json({ ok: true, message: 'This member is already in the group.' });
   }
-  await db.prepare('INSERT INTO conversation_members (conversation_id, user_id) VALUES (?, ?)').run(id, userId);
-  createNotification(userId, {
-    actorId: req.user.id,
-    type: 'group_added',
-    title: 'You were added to a group chat',
-    body: conversation.title || 'Group chat',
-    link: `/messages?c=${id}`
-  });
-  return res.status(201).json({ ok: true, members: await chatMembers(id) });
+  let insertedNotice = null;
+  try {
+    insertedNotice = await db.transaction(async (tx) => {
+      await tx
+        .prepare('INSERT INTO conversation_members (conversation_id, user_id) VALUES (?, ?)')
+        .run(id, userId);
+      // A new member can read the existing history, so that history must not
+      // look undelivered. Read state is left empty: old messages stay unread
+      // for them, exactly as before.
+      const history = await tx
+        .prepare('SELECT MAX(id) AS id FROM messages WHERE conversation_id = ?')
+        .get(id);
+      if (history && history.id) {
+        await tx
+          .prepare(
+            `UPDATE conversation_members SET last_delivered_message_id = ?
+             WHERE conversation_id = ? AND user_id = ? AND last_delivered_message_id IS NULL`
+          )
+          .run(history.id, id, userId);
+      }
+      return insertNotification(tx, userId, {
+        actorId: req.user.id,
+        type: 'group_added',
+        title: 'You were added to a group chat',
+        body: conversation.title || 'Group chat',
+        link: `/messages?c=${id}`
+      });
+    });
+  } catch (error) {
+    return next(error);
+  }
+  const members = await chatMembers(id);
+  try {
+    if (insertedNotice) await publishNotificationEvent(insertedNotice.userId, insertedNotice.id);
+    for (const member of members) {
+      const conversationView = await chatConversationPayloadFor(id, member.id);
+      if (!conversationView) continue;
+      const counts = await realtimeCountsFor(member.id);
+      realtime.send(member.id, 'chat:members', {
+        conversationId: id,
+        members,
+        conversation: conversationView,
+        chatUnread: counts.chatUnread,
+        notificationUnread: counts.notificationUnread
+      });
+    }
+  } catch {
+    /* membership is saved; clients still load it on the next poll */
+  }
+  return res.status(201).json({ ok: true, members });
 });
 
 app.delete('/api/chat/conversations/:id/members/:userId', requireAuth, async (req, res) => {
@@ -3095,7 +4606,28 @@ app.delete('/api/chat/conversations/:id/members/:userId', requireAuth, async (re
   if (!membership || (userId !== req.user.id && membership.role !== 'admin')) {
     return res.status(403).json({ error: 'You cannot remove this member.' });
   }
+  const target = await chatMember(id, userId);
   await db.prepare('DELETE FROM conversation_members WHERE conversation_id = ? AND user_id = ?').run(id, userId);
+  if (target) {
+    try {
+      realtime.send(userId, 'chat:conversation_removed', { conversationId: id });
+      const members = await chatMembers(id);
+      for (const member of members) {
+        const conversationView = await chatConversationPayloadFor(id, member.id);
+        if (!conversationView) continue;
+        const counts = await realtimeCountsFor(member.id);
+        realtime.send(member.id, 'chat:members', {
+          conversationId: id,
+          members,
+          conversation: conversationView,
+          chatUnread: counts.chatUnread,
+          notificationUnread: counts.notificationUnread
+        });
+      }
+    } catch {
+      /* membership is saved; clients still load it on the next poll */
+    }
+  }
   return res.json({ ok: true });
 });
 
@@ -3103,8 +4635,12 @@ app.delete('/api/chat/conversations/:id/members/:userId', requireAuth, async (re
 // Learning: courses, lessons, enrolments and certificates
 // ---------------------------------------------------------------------------
 
+// A trainer role alone is not enough. An administrator must approve trainer
+// privileges before the account can create courses or live classes.
 function canTeach(user) {
-  return Boolean(user && (user.isAdmin || TRAINER_ROLES.has(user.role)));
+  return Boolean(
+    user && (user.isAdmin || (TRAINER_ROLES.has(user.role) && user.trainerApproved))
+  );
 }
 
 function courseSelect() {
@@ -3117,6 +4653,24 @@ function courseSelect() {
 
 async function courseLessonCount(courseId) {
   return (await db.prepare('SELECT COUNT(*) AS count FROM lessons WHERE course_id = ?').get(courseId)).count;
+}
+
+async function hasCourseEntitlement(user, course) {
+  if (!user || !course) return false;
+  const price = Number(course.price || 0);
+  if (price <= 0) return true;
+  if (user.isAdmin || Number(user.id) === Number(course.user_id)) return true;
+  const subscription = await db
+    .prepare('SELECT * FROM subscriptions WHERE user_id = ?')
+    .get(user.id);
+  if (!subscription || subscription.status !== 'active') return false;
+  const plan = SUBSCRIPTION_PLANS[subscription.plan];
+  if (!plan || plan.amount <= 0) return false;
+  if (subscription.expires_at) {
+    const expires = Date.parse(subscription.expires_at);
+    if (!Number.isFinite(expires) || expires <= Date.now()) return false;
+  }
+  return true;
 }
 
 async function publicCourse(row, viewer) {
@@ -3134,6 +4688,10 @@ async function publicCourse(row, viewer) {
     : 0;
   const lessonCount = Number(row.lesson_count || 0);
   const isOwner = Boolean(viewer && viewer.id === row.user_id);
+  const entitled = viewer
+    ? await hasCourseEntitlement(viewer, row)
+    : Number(row.price || 0) <= 0;
+  const canManage = Boolean(viewer && (isOwner || viewer.isAdmin));
   return {
     id: row.id,
     title: row.title,
@@ -3149,7 +4707,21 @@ async function publicCourse(row, viewer) {
     completedLessons,
     progress: lessonCount ? Math.round((completedLessons / lessonCount) * 100) : 0,
     isOwner,
-    canManage: Boolean(viewer && (isOwner || viewer.isAdmin)),
+    canManage,
+    entitled,
+    canEnroll: Boolean(
+      viewer &&
+        !enrolled &&
+        (canManage || Number(row.price || 0) <= 0 || entitled) &&
+        (Boolean(row.is_published) || canManage)
+    ),
+    membershipRequired: Boolean(
+      viewer &&
+        !enrolled &&
+        !canManage &&
+        Number(row.price || 0) > 0 &&
+        !entitled
+    ),
     createdAt: row.created_at,
     instructor: {
       id: row.user_id,
@@ -3161,7 +4733,7 @@ async function publicCourse(row, viewer) {
   };
 }
 
-async function publicLesson(row, viewer) {
+async function publicLesson(row, viewer, canViewProtected = false) {
   const completed = viewer
     ? Boolean(
         await db
@@ -3169,19 +4741,27 @@ async function publicLesson(row, viewer) {
           .get(row.id, viewer.id)
       )
     : false;
-  return {
+  const lesson = {
     id: row.id,
     courseId: row.course_id,
     title: row.title,
     kind: row.kind,
-    content: row.content || '',
-    videoUrl: row.video_url || '',
-    materialPath: row.material_path || '',
-    materialName: row.material_name || '',
     position: row.position,
-    completed,
+    completed: canViewProtected ? completed : false,
     createdAt: row.created_at
   };
+  if (canViewProtected) {
+    lesson.content = row.content || '';
+    lesson.videoUrl = row.video_url || '';
+    lesson.materialPath = row.material_path || '';
+    lesson.materialName = row.material_name || '';
+  } else {
+    lesson.content = '';
+    lesson.videoUrl = '';
+    lesson.materialPath = '';
+    lesson.materialName = '';
+  }
+  return lesson;
 }
 
 async function issueCertificateIfComplete(userId, courseId) {
@@ -3257,11 +4837,13 @@ app.get('/api/courses', requireAuth, async (req, res) => {
   }
   sql += ` WHERE ${conditions.join(' AND ')} ORDER BY c.created_at DESC, c.id DESC LIMIT 100`;
   const rows = await db.prepare(sql).all(params);
-  const certificates = (
-    await db
-      .prepare('SELECT * FROM certificates WHERE user_id = ? ORDER BY id DESC LIMIT 20')
-      .all(req.user.id)
-  ).map(certificatePayload);
+  const certificates = await Promise.all(
+    (
+      await db
+        .prepare('SELECT * FROM certificates WHERE user_id = ? ORDER BY id DESC LIMIT 20')
+        .all(req.user.id)
+    ).map(certificatePayload)
+  );
   return res.json({
     courses: await Promise.all(rows.map((row) => publicCourse(row, req.user))),
     categories: COURSE_CATEGORIES,
@@ -3279,10 +4861,15 @@ app.get('/api/courses/:id', requireAuth, async (req, res) => {
   if (!course.isPublished && !course.canManage) {
     return res.status(404).json({ error: 'Course not found.' });
   }
+  // Protected lesson content is available to course owners, administrators and
+  // enrolled students only. A paid membership without enrolment is not enough.
+  const canViewProtected = Boolean(course.canManage || course.enrolled);
   const lessonRows = await db
     .prepare('SELECT * FROM lessons WHERE course_id = ? ORDER BY position, id')
     .all(id);
-  const lessons = await Promise.all(lessonRows.map((lesson) => publicLesson(lesson, req.user)));
+  const lessons = await Promise.all(
+    lessonRows.map((lesson) => publicLesson(lesson, req.user, canViewProtected))
+  );
 
   const certificate = await db
     .prepare('SELECT * FROM certificates WHERE user_id = ? AND course_id = ?')
@@ -3409,7 +4996,7 @@ app.post('/api/courses/:id/lessons', requireAuth, async (req, res) => {
       position
     );
   const lesson = await db.prepare('SELECT * FROM lessons WHERE id = ?').get(result.lastInsertRowid);
-  return res.status(201).json({ ok: true, lesson: await publicLesson(lesson, req.user) });
+  return res.status(201).json({ ok: true, lesson: await publicLesson(lesson, req.user, true) });
 });
 
 app.delete('/api/lessons/:id', requireAuth, async (req, res) => {
@@ -3430,17 +5017,26 @@ app.delete('/api/lessons/:id', requireAuth, async (req, res) => {
 
 app.post('/api/courses/:id/enroll', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
-  const course = await db
+  const courseRow = await db
     .prepare(`${courseSelect()} WHERE c.id = ?`)
     .get(id);
-  if (!course) return res.status(404).json({ error: 'Course not found.' });
-  if (!course.is_published && course.user_id !== req.user.id && !req.user.isAdmin) {
+  if (!courseRow) return res.status(404).json({ error: 'Course not found.' });
+  if (!courseRow.is_published && courseRow.user_id !== req.user.id && !req.user.isAdmin) {
     return res.status(404).json({ error: 'Course not found.' });
   }
-  await db.prepare('INSERT INTO enrollments (course_id, user_id) VALUES (?, ?) ON CONFLICT (course_id, user_id) DO NOTHING').run(
-    id,
-    req.user.id
-  );
+  const course = await publicCourse(courseRow, req.user);
+  const entitled = await hasCourseEntitlement(req.user, courseRow);
+  if (Number(courseRow.price || 0) > 0 && !course.canManage && !entitled) {
+    return res
+      .status(403)
+      .json({ error: 'A paid membership is required to enrol in this course.' });
+  }
+  const inserted = await db
+    .prepare('INSERT INTO enrollments (course_id, user_id) VALUES (?, ?) ON CONFLICT (course_id, user_id) DO NOTHING')
+    .run(id, req.user.id);
+  if (!inserted.changes) {
+    return res.status(409).json({ error: 'You are already enrolled in this course.' });
+  }
   return res.json({ ok: true, enrolled: true });
 });
 
@@ -3477,15 +5073,76 @@ app.get('/api/certificates/mine', requireAuth, async (req, res) => {
   const rows = await db
     .prepare('SELECT * FROM certificates WHERE user_id = ? ORDER BY id DESC LIMIT 50')
     .all(req.user.id);
-  return res.json({ certificates: rows.map(certificatePayload) });
+  return res.json({ certificates: await Promise.all(rows.map(certificatePayload)) });
 });
 
 app.get('/api/certificates/:code', requireAuth, async (req, res) => {
-  const row = (await db
-    .prepare('SELECT * FROM certificates WHERE code = ?')
-    .get(optionalText(req.params.code, 40)).toUpperCase());
+  const code = optionalText(req.params.code, 40).toUpperCase();
+  const row = await db.prepare('SELECT * FROM certificates WHERE code = ?').get(code);
   if (!row) return res.status(404).json({ error: 'Certificate not found.' });
+  if (!req.user.isAdmin && Number(row.user_id) !== Number(req.user.id)) {
+    return res.status(404).json({ error: 'Certificate not found.' });
+  }
   return res.json({ certificate: await certificatePayload(row) });
+});
+
+app.get('/api/certificates/:code/pdf', requireAuth, async (req, res) => {
+  const code = optionalText(req.params.code, 40).toUpperCase();
+  const row = await db.prepare('SELECT * FROM certificates WHERE code = ?').get(code);
+  if (!row) return res.status(404).json({ error: 'Certificate not found.' });
+  if (!req.user.isAdmin && Number(row.user_id) !== Number(req.user.id)) {
+    return res.status(404).json({ error: 'Certificate not found.' });
+  }
+
+  const certificate = await certificatePayload(row);
+  const issuedDate = certificate.issuedAt
+    ? new Date(certificate.issuedAt).toLocaleDateString('en-GB', {
+        day: '2-digit',
+        month: 'long',
+        year: 'numeric'
+      })
+    : '';
+
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename="certificate-${certificate.code}.pdf"`
+  );
+
+  const doc = new PDFDocument({ size: 'A4', layout: 'landscape', margin: 48, compress: false });
+  doc.pipe(res);
+
+  const pageWidth = doc.page.width;
+  const pageHeight = doc.page.height;
+  doc.rect(36, 36, pageWidth - 72, pageHeight - 72).lineWidth(2).stroke('#1e3a8a');
+  doc.rect(48, 48, pageWidth - 96, pageHeight - 96).lineWidth(0.5).stroke('#93c5fd');
+
+  doc.fontSize(18).fillColor('#1e3a8a').text('Optical Community', 0, 86, { align: 'center' });
+  doc.fontSize(30).fillColor('#111827').text('Certificate of Completion', 0, 126, { align: 'center' });
+  doc.fontSize(13).fillColor('#4b5563').text('This certifies that', 0, 182, { align: 'center' });
+
+  doc.fontSize(28).fillColor('#111827').text(certificate.recipientName, 0, 214, { align: 'center' });
+  if (certificate.recipientRole) {
+    doc.fontSize(13).fillColor('#4b5563').text(certificate.recipientRole, 0, 252, { align: 'center' });
+  }
+
+  doc.fontSize(14).fillColor('#111827').text(`has successfully completed the course`, 0, 292, { align: 'center' });
+  doc.fontSize(20).fillColor('#1e3a8a').text(certificate.courseTitle, 0, 322, { align: 'center' });
+
+  if (certificate.category) {
+    doc.fontSize(12).fillColor('#4b5563').text(`Category: ${certificate.category}`, 0, 362, { align: 'center' });
+  }
+  doc.fontSize(12).fillColor('#4b5563').text(`Issued: ${issuedDate}`, 0, 384, { align: 'center' });
+  doc.fontSize(12).fillColor('#4b5563').text(`Certificate code: ${certificate.code}`, 0, 406, { align: 'center' });
+
+  doc.fontSize(10).fillColor('#6b7280').text(
+    'Signed-in members can verify this certificate using the code above.',
+    0,
+    pageHeight - 92,
+    { align: 'center' }
+  );
+
+  doc.end();
 });
 
 // ---------------------------------------------------------------------------
@@ -3513,7 +5170,8 @@ function publicLiveClass(row, viewer) {
     description: row.description || '',
     scheduledAt: row.scheduled_at,
     durationMinutes: Number(row.duration_minutes || 60),
-    meetingUrl: row.meeting_url || '',
+    // Meeting URLs are returned only by the join endpoint after authorization.
+    meetingUrl: '',
     recordingUrl: row.recording_url || '',
     status: row.status,
     courseId: row.course_id || null,
@@ -3607,14 +5265,15 @@ app.get('/api/live-classes/:id', requireAuth, async (req, res) => {
   const row = await db.prepare(`${liveClassSelect()} WHERE lc.id = ?`).get(id);
   if (!row) return res.status(404).json({ error: 'Live class not found.' });
   const liveClass = publicLiveClass(row, req.user);
-  const questions = await db
-    .prepare(
-      `SELECT q.*, u.name AS asker_name, u.role AS asker_role, u.profile_picture AS asker_picture
-       FROM live_class_questions q JOIN users u ON u.id = q.user_id
-       WHERE q.class_id = ? ORDER BY q.id DESC LIMIT 100`
-    )
-    .all(id)
-    .map((question) => ({
+  const questions = (
+    await db
+      .prepare(
+        `SELECT q.*, u.name AS asker_name, u.role AS asker_role, u.profile_picture AS asker_picture
+         FROM live_class_questions q JOIN users u ON u.id = q.user_id
+         WHERE q.class_id = ? ORDER BY q.id DESC LIMIT 100`
+      )
+      .all(id)
+  ).map((question) => ({
       id: question.id,
       question: question.question,
       answer: question.answer || '',
@@ -3629,14 +5288,15 @@ app.get('/api/live-classes/:id', requireAuth, async (req, res) => {
         profilePicture: question.asker_picture || ''
       }
     }));
-  const chat = await db
-    .prepare(
-      `SELECT msg.*, u.name AS author_name, u.role AS author_role, u.profile_picture AS author_picture
-       FROM live_class_messages msg JOIN users u ON u.id = msg.user_id
-       WHERE msg.class_id = ? ORDER BY msg.id ASC LIMIT 200`
-    )
-    .all(id)
-    .map((message) => ({
+  const chat = (
+    await db
+      .prepare(
+        `SELECT msg.*, u.name AS author_name, u.role AS author_role, u.profile_picture AS author_picture
+         FROM live_class_messages msg JOIN users u ON u.id = msg.user_id
+         WHERE msg.class_id = ? ORDER BY msg.id ASC LIMIT 200`
+      )
+      .all(id)
+  ).map((message) => ({
       id: message.id,
       body: message.body,
       createdAt: message.created_at,
@@ -3669,6 +5329,9 @@ app.patch('/api/live-classes/:id', requireAuth, async (req, res) => {
   }
   const status = req.body?.status === undefined ? existing.status : optionalText(req.body.status, 20);
   if (!LIVE_STATUSES.includes(status)) return res.status(400).json({ error: 'Choose a valid class status.' });
+  if (!canTransitionLiveClass(existing.status, status)) {
+    return res.status(400).json({ error: 'Invalid live class status transition.' });
+  }
   const recordingUrl =
     req.body?.recordingUrl === undefined ? existing.recording_url : normalizeHttpUrl(req.body.recordingUrl);
   if (req.body?.recordingUrl && !recordingUrl) {
@@ -3687,6 +5350,9 @@ app.post('/api/live-classes/:id/join', requireAuth, async (req, res) => {
   if (!liveClass) return res.status(404).json({ error: 'Live class not found.' });
   if (liveClass.status === 'cancelled') {
     return res.status(400).json({ error: 'This class was cancelled.' });
+  }
+  if (liveClass.status === 'ended') {
+    return res.status(400).json({ error: 'This class has ended.' });
   }
   await db.prepare('INSERT INTO live_class_attendance (class_id, user_id) VALUES (?, ?) ON CONFLICT (class_id, user_id) DO NOTHING').run(
     id,
@@ -3745,6 +5411,9 @@ app.patch('/api/live-classes/:id/questions/:questionId', requireAuth, async (req
   const questionId = Number.parseInt(req.params.questionId, 10);
   const liveClass = await db.prepare('SELECT * FROM live_classes WHERE id = ?').get(id);
   if (!liveClass) return res.status(404).json({ error: 'Live class not found.' });
+  if (liveClass.status === 'ended' || liveClass.status === 'cancelled') {
+    return res.status(400).json({ error: 'This class has ended. Questions are closed.' });
+  }
   if (liveClass.trainer_id !== req.user.id && !req.user.isAdmin) {
     return res.status(403).json({ error: 'Only the trainer can answer questions.' });
   }
@@ -3818,10 +5487,11 @@ app.get('/api/plans', requireAuth, async (req, res) => {
 });
 
 app.get('/api/subscription', requireAuth, async (req, res) => {
-  const payments = await db
-    .prepare('SELECT * FROM payments WHERE user_id = ? ORDER BY id DESC LIMIT 20')
-    .all(req.user.id)
-    .map(publicPayment);
+  const payments = (
+    await db
+      .prepare('SELECT * FROM payments WHERE user_id = ? ORDER BY id DESC LIMIT 20')
+      .all(req.user.id)
+  ).map(publicPayment);
   return res.json({
     subscription: await subscriptionFor(req.user.id),
     payments,
@@ -3952,6 +5622,65 @@ app.get('/api/admin/stats', requireAdmin, async (req, res) => {
   return res.json({ stats, roles, recentActions });
 });
 
+app.get('/api/admin/activity', requireAdmin, async (req, res) => {
+  const limit = positiveInt(req.query.limit, 50, 100);
+  const before = Number.parseInt(req.query.before, 10);
+  const action = optionalText(req.query.action, 40);
+  const targetType = optionalText(req.query.targetType, 20);
+  const userId = Number.parseInt(req.query.userId, 10);
+  if (action && !ACTIVITY_ACTIONS.has(action)) {
+    return res.status(400).json({ error: 'Unknown activity action.' });
+  }
+  if (targetType && !ACTIVITY_TARGET_TYPES.has(targetType)) {
+    return res.status(400).json({ error: 'Unknown activity target type.' });
+  }
+
+  const params = [];
+  let sql = activitySelect();
+  sql += ' LEFT JOIN users u ON u.id = a.user_id WHERE 1 = 1';
+  if (action) {
+    sql += ' AND a.action = ?';
+    params.push(action);
+  }
+  if (targetType) {
+    sql += ' AND a.target_type = ?';
+    params.push(targetType);
+  }
+  if (Number.isFinite(userId) && userId > 0) {
+    sql += ' AND a.user_id = ?';
+    params.push(userId);
+  }
+  if (Number.isFinite(before) && before > 0) {
+    sql += ' AND a.id < ?';
+    params.push(before);
+  }
+  sql += ' ORDER BY a.id DESC LIMIT ?';
+  params.push(limit);
+
+  const rows = await db.prepare(sql).all(...params);
+  const users = new Map();
+  for (const row of rows) {
+    if (row.user_id !== null && !users.has(row.user_id)) {
+      const user = await db
+        .prepare('SELECT id, name, role, email FROM users WHERE id = ?')
+        .get(row.user_id);
+      users.set(row.user_id, user || null);
+    }
+  }
+  return res.json({
+    events: rows.map((row) => {
+      const user = row.user_id === null ? null : users.get(row.user_id);
+      return {
+        ...publicActivity(row),
+        user: user
+          ? { id: user.id, name: user.name, role: user.role, roleLabel: roleLabel(user.role) }
+          : null
+      };
+    }),
+    nextBefore: rows.length === limit ? rows[rows.length - 1].id : null
+  });
+});
+
 app.get('/api/admin/organizations', requireAdmin, async (req, res) => {
   const search = optionalText(req.query.search, 120);
   const role = optionalText(req.query.role, 40);
@@ -4012,6 +5741,7 @@ app.get('/api/admin/users', requireAdmin, async (req, res) => {
   const params = {};
   let sql = `SELECT u.id, u.name, u.email, u.phone, u.role, u.is_admin, u.is_blocked,
       u.blocked_reason, u.created_at, u.organization_name, u.profile_picture,
+      u.verified_profession, u.trainer_approved,
       jp.status AS permission_status, jp.job_limit,
       (SELECT COUNT(*) FROM posts p WHERE p.user_id = u.id) AS post_count,
       (SELECT COUNT(*) FROM jobs j WHERE j.user_id = u.id) AS job_count
@@ -4041,6 +5771,11 @@ app.get('/api/admin/users', requireAdmin, async (req, res) => {
     profilePicture: row.profile_picture || '',
     isAdmin: Boolean(row.is_admin),
     isBlocked: Boolean(row.is_blocked),
+    verifiedProfession: row.verified_profession || '',
+    verifiedProfessionLabel: row.verified_profession
+      ? REGISTRATION.professionLabel(row.verified_profession)
+      : '',
+    trainerApproved: Boolean(row.trainer_approved),
     blockedReason: decryptValue(row.blocked_reason) || '',
     createdAt: row.created_at,
     permissionStatus: row.permission_status || 'none',
@@ -4123,6 +5858,7 @@ app.post('/api/admin/credentials', requireAdmin, async (req, res, next) => {
       await db
         .prepare('DELETE FROM sessions WHERE user_id = ? AND id != ?')
         .run(req.user.id, req.sessionId);
+      realtime.closeUser(req.user.id, req.sessionId);
     }
 
     await logAdminAction(
@@ -4157,6 +5893,7 @@ app.patch('/api/admin/users/:id', requireAdmin, async (req, res) => {
       id
     );
     await db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+    realtime.closeUser(id);
     logAdminAction(req, `user.${action}`, 'user', id, reason || `User ${action}ed`);
     createNotification(id, {
       actorId: req.user.id,
@@ -4184,6 +5921,7 @@ app.patch('/api/admin/users/:id', requireAdmin, async (req, res) => {
       id
     );
     await db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+    realtime.closeUser(id);
     logAdminAction(req, 'user.grant_admin', 'user', id, `${target.name} granted admin access`);
     createNotification(id, {
       actorId: req.user.id,
@@ -4198,7 +5936,59 @@ app.patch('/api/admin/users/:id', requireAdmin, async (req, res) => {
       id
     );
     await db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+    realtime.closeUser(id);
     logAdminAction(req, 'user.revoke_admin', 'user', id, `${target.name} lost admin access`);
+  } else if (action === 'verify_profession') {
+    // The administrator can verify the declared profession or name a
+    // different one. Membership of the profession list is checked again here.
+    const profession = optionalText(req.body?.profession, 40) || target.eyeconnect_profession || '';
+    if (!REGISTRATION.PROFESSION_BY_ID.has(profession)) {
+      return res.status(400).json({
+        error: 'Choose a valid profession to verify, or ask the member to set their profession first.'
+      });
+    }
+    const now = new Date().toISOString();
+    await db.prepare(
+      `UPDATE users SET verified_profession = ?, verified_profession_at = ?,
+         verified_profession_by = ?, updated_at = ? WHERE id = ?`
+    ).run(profession, now, req.user.id, now, id);
+    logAdminAction(req, 'user.verify_profession', 'user', id, `${target.name}: ${profession}`);
+    createNotification(id, {
+      actorId: req.user.id,
+      type: 'verification',
+      title: 'Your profession is verified',
+      body: 'Your verified profession now counts for restricted job applications.',
+      link: '/settings'
+    });
+  } else if (action === 'unverify_profession') {
+    await db.prepare(
+      `UPDATE users SET verified_profession = NULL, verified_profession_at = NULL,
+         verified_profession_by = NULL, updated_at = ? WHERE id = ?`
+    ).run(new Date().toISOString(), id);
+    logAdminAction(req, 'user.unverify_profession', 'user', id, `${target.name}: verification removed`);
+  } else if (action === 'approve_trainer') {
+    if (!TRAINER_ROLES.has(target.role)) {
+      return res.status(400).json({ error: 'Only trainer or recruiter accounts can receive course and live-class approval.' });
+    }
+    const now = new Date().toISOString();
+    await db.prepare(
+      `UPDATE users SET trainer_approved = 1, trainer_approved_at = ?,
+         trainer_approved_by = ?, updated_at = ? WHERE id = ?`
+    ).run(now, req.user.id, now, id);
+    logAdminAction(req, 'user.approve_trainer', 'user', id, `${target.name}: trainer approved`);
+    createNotification(id, {
+      actorId: req.user.id,
+      type: 'verification',
+      title: 'Your trainer access is approved',
+      body: 'You can now create courses and live classes.',
+      link: '/learning'
+    });
+  } else if (action === 'revoke_trainer') {
+    await db.prepare(
+      `UPDATE users SET trainer_approved = 0, trainer_approved_at = NULL,
+         trainer_approved_by = NULL, updated_at = ? WHERE id = ?`
+    ).run(new Date().toISOString(), id);
+    logAdminAction(req, 'user.revoke_trainer', 'user', id, `${target.name}: trainer approval removed`);
   } else {
     return res.status(400).json({ error: 'Choose a valid admin action.' });
   }
@@ -4210,7 +6000,12 @@ app.patch('/api/admin/users/:id', requireAdmin, async (req, res) => {
       id: updated.id,
       name: updated.name,
       isAdmin: Boolean(updated.is_admin),
-      isBlocked: Boolean(updated.is_blocked)
+      isBlocked: Boolean(updated.is_blocked),
+      verifiedProfession: updated.verified_profession || '',
+      verifiedProfessionLabel: updated.verified_profession
+        ? REGISTRATION.professionLabel(updated.verified_profession)
+        : '',
+      trainerApproved: Boolean(updated.trainer_approved)
     }
   });
 });
@@ -4517,6 +6312,9 @@ app.patch('/api/admin/live-classes/:id', requireAdmin, async (req, res) => {
   const statusMap = { end: 'ended', cancel: 'cancelled' };
   const status = statusMap[action];
   if (!status) return res.status(400).json({ error: 'Choose a valid class action.' });
+  if (!canTransitionLiveClass(liveClass.status, status)) {
+    return res.status(400).json({ error: 'Invalid live class status transition.' });
+  }
   await db.prepare('UPDATE live_classes SET status = ?, updated_at = ? WHERE id = ?').run(
     status,
     new Date().toISOString(),
@@ -4735,26 +6533,30 @@ app.get('/api/directory', requireAuth, async (req, res, next) => {
       )
       .all(...params);
 
+    const results = [];
+    for (const row of rows) {
+      const professional = professionalProfile(row);
+      results.push({
+        id: row.id,
+        name: row.name,
+        role: row.role,
+        profilePicture: row.profile_picture || '',
+        profession: professional.profession,
+        professionLabel: professional.professionLabel,
+        qualifications: professional.qualifications,
+        workplaceLabel: professional.workplaceLabel,
+        organizationName: professional.organizationName,
+        city: professional.workCity || professional.city || '',
+        district: professional.workDistrict || professional.district || '',
+        state: professional.workState || professional.state || '',
+        isSelf: row.id === req.user.id,
+        relation: await relationStatus(req.user.id, row.id)
+      });
+    }
+
     return res.json({
       total: rows.length,
-      results: rows.map((row) => {
-        const professional = professionalProfile(row);
-        return {
-          id: row.id,
-          name: row.name,
-          role: row.role,
-          profilePicture: row.profile_picture || '',
-          profession: professional.profession,
-          professionLabel: professional.professionLabel,
-          qualifications: professional.qualifications,
-          workplaceLabel: professional.workplaceLabel,
-          organizationName: professional.organizationName,
-          city: professional.workCity || professional.city || '',
-          district: professional.workDistrict || professional.district || '',
-          state: professional.workState || professional.state || '',
-          isSelf: row.id === req.user.id
-        };
-      })
+      results
     });
   } catch (error) {
     return next(error);
@@ -4839,6 +6641,8 @@ app.get('/uploads/:folder/:filename', requireAuth, async (req, res, next) => {
     }
 
     const relativePath = `/uploads/${folder}/${filename}`;
+    let audioType = '';
+    let storedName = filename;
 
     if (folder === 'avatars') {
       const owner = await db.prepare('SELECT id FROM users WHERE profile_picture = ?').get(relativePath);
@@ -4848,7 +6652,7 @@ app.get('/uploads/:folder/:filename', requireAuth, async (req, res, next) => {
       if (!post) return res.status(404).end();
     } else {
       const message = await db.prepare(
-        `SELECT m.id
+        `SELECT m.id, m.attachment_type, m.attachment_name
          FROM messages m
          JOIN conversation_members cm ON cm.conversation_id = m.conversation_id
          WHERE m.attachment_path = ? AND cm.user_id = ?`
@@ -4857,7 +6661,7 @@ app.get('/uploads/:folder/:filename', requireAuth, async (req, res, next) => {
         // Lesson materials use the same chat/ key prefix. Allow the course
         // owner, enrolled learners and administrators to download them.
         const material = await db.prepare(
-          `SELECT l.id
+          `SELECT l.id, l.material_name
            FROM lessons l
            JOIN courses c ON c.id = l.course_id
            LEFT JOIN enrollments e ON e.course_id = c.id AND e.user_id = ?
@@ -4865,14 +6669,30 @@ app.get('/uploads/:folder/:filename', requireAuth, async (req, res, next) => {
              AND (c.user_id = ? OR e.id IS NOT NULL OR ? = 1)`
         ).get(req.user.id, relativePath, req.user.id, req.user.isAdmin ? 1 : 0);
         if (!material) return res.status(404).end();
+        if (material.material_name) storedName = material.material_name;
+      } else {
+        if (message.attachment_name) storedName = message.attachment_name;
+        if (String(message.attachment_type) === 'audio') {
+          // Audio WebM and video WebM share the .webm extension, so the message
+          // row decides the content type for audio attachments.
+          audioType =
+            AUDIO_CONTENT_TYPES[path.extname(filename).slice(1).toLowerCase()] || '';
+        }
       }
     }
 
     const object = await storage.get(`${folder}/${filename}`);
     if (!object) return res.status(404).end();
-    res.set('Cache-Control', 'private, no-store');
-    res.type(storage.contentTypeFor(filename) || object.contentType || 'application/octet-stream');
-    return res.send(object.buffer);
+    const contentType =
+      audioType || storage.contentTypeFor(filename) || object.contentType || 'application/octet-stream';
+    const wantsDownload = req.query.download === '1' || req.query.download === 'true';
+    return sendPrivateUpload(
+      req,
+      res,
+      object.buffer,
+      contentType,
+      wantsDownload ? storedName : ''
+    );
   } catch (error) {
     return next(error);
   }
@@ -4926,8 +6746,21 @@ if (require.main === module) {
   (async () => {
     try {
       await db.init();
-      await encryptExistingSensitiveData();
-      await backfillPhoneHashes();
+      const keyCheck = await encryptionHealth.ensureKeyCheck(db, encryptionKey);
+      if (!keyCheck.ok) {
+        if (IS_PRODUCTION) {
+          console.error(
+            'Encryption key check failed. The configured APP_ENCRYPTION_KEY cannot read existing encrypted data. Refusing to start.'
+          );
+          process.exit(1);
+        }
+        console.warn(
+          'Encryption key check failed. Encrypted data cannot be read with the configured key. Startup encryption and phone-hash backfill are skipped until the key is corrected.'
+        );
+      } else {
+        await encryptExistingSensitiveData();
+        await backfillPhoneHashes();
+      }
     } catch (error) {
       console.error("Database initialisation failed:", error && error.message ? error.message : 'unknown error');
       process.exit(1);
@@ -4941,6 +6774,9 @@ if (require.main === module) {
     });
 
     const shutdown = () => {
+      clearInterval(realtimeSessionCheck);
+      realtime.stopHeartbeat();
+      realtime.closeAll();
       const finish = async () => {
         try {
           await db.close?.();

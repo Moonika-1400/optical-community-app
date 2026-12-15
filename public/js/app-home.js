@@ -80,25 +80,6 @@
     </section>`;
   }
 
-  function samplePreview() {
-    return `<section class="sample-preview" aria-label="Sample community post preview">
-      <div class="sample-label"><span>Preview</span> Example of a community post — sample content, not a real member</div>
-      <article class="sample-card">
-        <div class="sample-head">
-          <span class="app-avatar app-avatar-md sample-avatar">AO</span>
-          <div>
-            <strong>Amara Okafor</strong>
-            <span>Optometrist · Nairobi, Kenya</span>
-            <span class="post-time">2h</span>
-          </div>
-        </div>
-        <p>Just finished a paediatric refraction workshop with 18 community health workers. Screening children early changes outcomes for years. Happy to share the checklist we used — comment if you would like a copy.</p>
-        <div class="sample-reactions">42 reactions · 9 comments</div>
-      </article>
-      <p class="sample-note">This preview is shown so the feed is never empty. Once members post, real community updates replace it.</p>
-    </section>`;
-  }
-
   function rightRail(people) {
     const suggestions = people.slice(0, 4);
     return `<aside class="app-rail">
@@ -168,15 +149,11 @@
       const data = await App.api(`/api/posts?${params}`);
       const posts = data.posts || [];
       if (!posts.length && !before) {
-        if (showSample) {
-          container.innerHTML = samplePreview();
-        } else {
-          container.innerHTML = App.empty({
-            icon: '✍',
-            title: emptyText || 'No posts yet',
-            text: author ? 'Posts from this member will appear here.' : 'Be the first to share an update.'
-          });
-        }
+        container.innerHTML = App.empty({
+          icon: '✍',
+          title: emptyText || 'No posts yet',
+          text: author ? 'Posts from this member will appear here.' : 'Be the first to share an update.'
+        });
         done = true;
         return;
       }
@@ -465,7 +442,13 @@
                     <span class="notif-icon notif-${meta.tone}" aria-hidden="true">${meta.icon}</span>
                     <span class="notif-copy">
                       <strong>${App.esc(item.title)}</strong>
-                      ${item.body ? `<span>${App.esc(item.body)}</span>` : ''}
+                      ${
+                        item.unreadable
+                          ? '<span>Message unavailable</span>'
+                          : item.body
+                            ? `<span>${App.esc(item.body)}</span>`
+                            : ''
+                      }
                       <small>${App.esc(App.timeAgo(item.createdAt))}</small>
                     </span>
                     ${item.isRead ? '' : '<span class="notif-dot" aria-label="Unread"></span>'}
@@ -519,6 +502,21 @@
       });
     }
   };
+
+  let notificationsRefreshTimer = null;
+  document.addEventListener('oc:realtime-event', (event) => {
+    const detail = (event && event.detail) || {};
+    if (detail.event !== 'notification:new') return;
+    if (window.location.pathname.replace(/\/+$/, '') !== '/notifications') return;
+    if (document.hidden) return;
+    if (notificationsRefreshTimer) window.clearTimeout(notificationsRefreshTimer);
+    notificationsRefreshTimer = window.setTimeout(() => {
+      notificationsRefreshTimer = null;
+      if (window.location.pathname.replace(/\/+$/, '') === '/notifications') {
+        App.pages.notifications({});
+      }
+    }, 150);
+  });
 
   App.pages.notfound = async function notfound() {
     App.render(

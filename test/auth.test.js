@@ -63,7 +63,8 @@ async function startServer() {
       APP_ORIGIN: baseUrl,
       APP_MOBILE_ORIGINS: 'http://localhost:8081',
       BCRYPT_ROUNDS: '10',
-      // Tests inspect the SQLite file directly, so keep fields unencrypted here.
+      // With no environment key, the server creates a local key file next to
+      // the test database. Sensitive fields are always encrypted at rest.
       APP_ENCRYPTION_KEY: ''
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -206,7 +207,8 @@ test('Optical Community authentication and persistence flow', async (t) => {
 
     assert.ok(user, 'registered user exists in SQLite');
     assert.equal(user.name, 'Test Optometrist');
-    assert.equal(user.phone, '+1 555 010 2030');
+    assert.match(user.phone, /^enc:v1:/, 'phone number is encrypted at rest');
+    assert.doesNotMatch(user.phone, /5550102030/, 'the raw number is not stored');
     assert.equal(user.role, 'professional');
     assert.match(user.password_hash, /^\$2[aby]\$\d{2}\$/);
     assert.notEqual(user.password_hash, registeredPassword);
@@ -227,7 +229,7 @@ test('Optical Community authentication and persistence flow', async (t) => {
       body: {
         name: 'Another User',
         email: 'TEST.USER@example.com',
-        role: 'student',
+        role: 'trainer',
         password: 'another-password-123',
         confirmPassword: 'another-password-123'
       }
@@ -322,7 +324,8 @@ test('Optical Community authentication and persistence flow', async (t) => {
       .prepare('SELECT phone, phone_hash FROM users WHERE email = ?')
       .get('test.user@example.com');
     database.close();
-    assert.equal(row.phone, '+1 555 010 7777');
+    assert.match(row.phone, /^enc:v1:/, 'phone number is encrypted at rest');
+    assert.doesNotMatch(row.phone, /5550107777/, 'the raw number is not stored');
     assert.equal(typeof row.phone_hash, 'string');
     assert.equal(row.phone_hash.length, 64);
 

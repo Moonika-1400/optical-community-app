@@ -139,7 +139,11 @@ function contentTypeFor(key) {
       '.txt': 'text/plain; charset=utf-8',
       '.zip': 'application/zip',
       '.mp4': 'video/mp4',
-      '.webm': 'video/webm'
+      '.webm': 'video/webm',
+      '.ogg': 'audio/ogg',
+      '.m4a': 'audio/mp4',
+      '.mp3': 'audio/mpeg',
+      '.wav': 'audio/wav'
     }[ext] || 'application/octet-stream'
   );
 }
