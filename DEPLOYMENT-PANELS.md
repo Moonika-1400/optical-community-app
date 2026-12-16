@@ -1,17 +1,16 @@
 # Two deployments: User Panel and Admin Panel
 
 Optical Community ships as two independent front ends with different hosting
-needs. Neither has been deployed by this review; the commands below are the
-configuration to use when you approve publishing.
+needs. The commands below are the configuration for the two Render services.
 
 | Unit | What it is | Runtime | Entry point |
 | --- | --- | --- | --- |
 | **User Panel** | The real Optical Community app (Express + SQLite/PostgreSQL), including `/demo.html` Demo Mode and the in-app `/admin` for real administration | Node.js service | `/`, `/login`, `/home`, `/demo.html` |
-| **Admin Panel** | A standalone, static mock administration UI in `public/admin-panel/` | Static files only | `index.html` |
+| **Admin Panel** | A standalone, static administration console in `public/admin-panel/` that uses the User Panel API and production database | Static files only | `index.html` |
 
-The Admin Panel is **not** a real admin console. It has no API, no session and
-no database; every action writes to `localStorage`. The real administrator
-console remains the signed-in `/admin` of the User Panel.
+The Admin Panel uses the User Panel API and production database. The signed-in
+`/admin` route in the User Panel remains available as an integrated
+administrator console.
 
 ---
 
@@ -97,7 +96,7 @@ so serve them with `no-cache` too (or add a hash/version before long caching).
 ### Header set (use with every host below)
 
 ```text
-Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
+Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://optical-community-con.onrender.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
 X-Content-Type-Options: nosniff
 X-Frame-Options: DENY
 Referrer-Policy: strict-origin-when-cross-origin
@@ -119,7 +118,7 @@ services:
     headers:
       - path: /*
         name: Content-Security-Policy
-        value: "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+        value: "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://optical-community-con.onrender.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
       - path: /*
         name: X-Content-Type-Options
         value: nosniff
@@ -153,7 +152,7 @@ Deploy from the repository root with this `netlify.toml`:
 [[headers]]
   for = "/*"
   [headers.values]
-    Content-Security-Policy = "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+    Content-Security-Policy = "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://optical-community-con.onrender.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
     X-Content-Type-Options = "nosniff"
     X-Frame-Options = "DENY"
     Referrer-Policy = "strict-origin-when-cross-origin"
@@ -174,7 +173,7 @@ Add a `_headers` file inside `public/admin-panel`:
 
 ```text
 /*
-  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://optical-community-con.onrender.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
   X-Content-Type-Options: nosniff
   X-Frame-Options: DENY
   Referrer-Policy: strict-origin-when-cross-origin
@@ -191,7 +190,7 @@ server {
     root /var/www/optical-admin;
     index index.html;
 
-    add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'" always;
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://optical-community-con.onrender.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'" always;
     add_header X-Content-Type-Options "nosniff" always;
     add_header X-Frame-Options "DENY" always;
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
@@ -223,7 +222,7 @@ Run from the repository root:
 
 ```bash
 npm ci
-npm test                      # 30 pass, 1 skipped without TEST_DATABASE_URL
+npm test                      # 203 pass, 1 skipped without TEST_DATABASE_URL
 npm start                     # then open http://127.0.0.1:3000
 ```
 
@@ -258,3 +257,11 @@ the PostgreSQL/RLS path (needs `TEST_DATABASE_URL` or Supabase credentials).
 4. Point the Admin Panel's community links at the User Panel URL (standalone only).
 5. Verify `/login`, `/home`, `/demo.html`, `/api/health` and the panel URL over
    HTTPS before sharing either address.
+
+## Repository alignment
+
+- The root application is the only source of truth.
+- The stale `deployment/user-panel` copy was removed.
+- The User Panel deploy branch is `deploy/mentor-ready`; push it to the branch tracked by the User Panel service when approved.
+- The Admin Panel must be published from root `public/admin-panel`.
+- The Admin Panel service branch must contain the root `public/admin-panel` files before the next deployment.

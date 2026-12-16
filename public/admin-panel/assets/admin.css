@@ -1261,3 +1261,11 @@ table.data td strong {
     width: 100%;
   }
 }
+
+.admin-filter-row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; align-items: end; }
+.admin-filter-wide { min-width: 220px; }
+.admin-section-gap { margin-top: 16px; }
+.admin-stat-value { font-size: 24px; font-weight: 700; }
+.admin-modal-card { max-width: 620px; margin: 0 auto; }
+.admin-modal-actions { margin-top: 12px; text-align: right; }
+.admin-toast { background: #0f172a; color: #fff; padding: 8px 12px; border-radius: 8px; margin: 6px 0; font-size: 13px; }

@@ -1,15 +1,16 @@
 # Render blueprint for Optical Community.
 #
-# Production uses Supabase PostgreSQL for data and Supabase Storage for
-# uploads, because the Render free tier has no persistent disk. SQLite remains
-# available for local development and rollback.
+# Production uses two services:
+# - optical-community-con: Node.js User Panel, API and database access.
+# - optical-community-admin: static Admin Panel that calls the User Panel API.
 #
-# Set all secret values in the Render dashboard (sync: false). Do not commit
-# them. APP_ENCRYPTION_KEY must be the SAME key already used by the existing
-# deployment; do not let Render generate a new one during migration.
+# Production data uses Neon PostgreSQL. Set all secret values in the Render
+# dashboard (sync: false). Do not commit them. APP_ENCRYPTION_KEY must be the
+# SAME key already used by the existing deployment; do not let Render generate
+# a new one.
 services:
   - type: web
-    name: optical-community
+    name: optical-community-con
     runtime: node
     plan: starter
     buildCommand: npm ci
@@ -31,16 +32,36 @@ services:
         sync: false
       - key: ADMIN_PASSWORD
         sync: false
-      # Supabase Session Pooler URL (port 5432), including ?sslmode=require.
+      # Neon production branch URL, including sslmode=require.
       - key: DATABASE_URL
         sync: false
       - key: DATABASE_SSL_CA_FILE
         sync: false
-      - key: SUPABASE_URL
-        sync: false
-      - key: SUPABASE_SERVICE_ROLE_KEY
-        sync: false
-      - key: SUPABASE_STORAGE_BUCKET
-        value: optical-uploads
       - key: DB_POOL_MAX
         value: "5"
+
+  - type: web
+    name: optical-community-admin
+    runtime: static
+    buildCommand: ""
+    staticPublishPath: ./public/admin-panel
+    autoDeploy: true
+    headers:
+      - path: /*
+        name: Content-Security-Policy
+        value: "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://optical-community-con.onrender.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+      - path: /*
+        name: X-Content-Type-Options
+        value: nosniff
+      - path: /*
+        name: X-Frame-Options
+        value: DENY
+      - path: /*
+        name: Referrer-Policy
+        value: strict-origin-when-cross-origin
+      - path: /*
+        name: Permissions-Policy
+        value: "geolocation=(), camera=(), microphone=()"
+      - path: /*
+        name: Cache-Control
+        value: no-cache

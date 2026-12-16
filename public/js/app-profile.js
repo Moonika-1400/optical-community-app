@@ -248,6 +248,20 @@
     const isSelf = data.isSelf;
     const isOrganization = organization || ORG_ROLES.includes(profile.role);
 
+    if (isSelf) {
+      const [networkResult, jobsResult] = await Promise.allSettled([
+        App.api('/api/network'),
+        App.api('/api/jobs')
+      ]);
+      if (networkResult.status === 'fulfilled') {
+        const counts = networkResult.value.counts || App.state.counts;
+        App.state.counts = counts || App.state.counts;
+      }
+      if (jobsResult.status === 'fulfilled') {
+        App.state.jobs = jobsResult.value.jobs || App.state.jobs || [];
+      }
+    }
+
     if (organization && !ORG_ROLES.includes(profile.role)) {
       window.location.replace(`/profile/${profile.id}`);
       return;
@@ -270,6 +284,7 @@
       ${profileHero(profile, data.relation, isSelf, isOrganization)}
       <div class="profile-layout">
         <div class="profile-main">
+          ${isSelf && window.OCRole ? window.OCRole.dashboard(profile, { demo: false }) : ''}
           ${profileDetails(profile, isOrganization)}
           ${window.OCRole ? window.OCRole.profilePanel(profile, { demo: false }) : ''}
           ${isOrganization ? orgJobsSection(jobs, isSelf) : ''}
@@ -549,7 +564,6 @@
               ${detailRow('◆', 'Role', App.esc(user.roleLabel))}
               ${detailRow('◷', 'Joined', App.esc(App.fullDate(user.createdAt)))}
             </ul>
-            <a class="rail-link" href="/dashboard">My Dashboard</a>
             ${user.isAdmin ? '<a class="rail-link" href="/admin">Open Admin Dashboard</a>' : ''}
             <label class="field" style="margin-top:8px"><span class="field-label">Account privacy</span>
               <select data-privacy-select>

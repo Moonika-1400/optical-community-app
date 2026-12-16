@@ -16,16 +16,16 @@
 
   function safeNextPath() {
     const next = params.get('next');
-    if (!next) return '/dashboard';
+    if (!next) return '/home';
     try {
       const target = new URL(next, window.location.origin);
-      if (target.origin !== window.location.origin) return '/dashboard';
+      if (target.origin !== window.location.origin) return '/home';
       if (target.pathname.startsWith('/login') || target.pathname.startsWith('/register')) {
-        return '/dashboard';
+        return '/home';
       }
       return `${target.pathname}${target.search}${target.hash}`;
     } catch {
-      return '/dashboard';
+      return '/home';
     }
   }
 
@@ -122,7 +122,7 @@
         method: 'POST',
         body: { identifier, password, remember }
       });
-      const nextPath = params.get('next') ? safeNextPath() : (data?.user?.isAdmin ? '/admin' : '/dashboard');
+      const nextPath = params.get('next') ? safeNextPath() : (data?.user?.isAdmin ? '/admin' : '/home');
       window.location.replace(nextPath);
     } catch (error) {
       if (error.fields) {
