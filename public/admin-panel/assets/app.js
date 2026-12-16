@@ -796,7 +796,33 @@
       });
     }
     $all('.admin-nav-item').forEach((btn) => {
-      btn.addEventListener('click', () => navigate(btn.dataset.section));
+      btn.addEventListener('click', () => {
+        navigate(btn.dataset.section);
+        const shell = $('#adminShell');
+        if (shell) shell.classList.remove('nav-open');
+        document.body.classList.remove('nav-locked');
+      });
+    });
+
+    const menuBtn = document.querySelector('[data-admin-menu]');
+    const scrim = document.querySelector('[data-admin-scrim]');
+    const shell = $('#adminShell');
+    function closeNav() {
+      if (shell) shell.classList.remove('nav-open');
+      document.body.classList.remove('nav-locked');
+    }
+    function openNav() {
+      if (shell) shell.classList.add('nav-open');
+      document.body.classList.add('nav-locked');
+    }
+    if (menuBtn) {
+      menuBtn.addEventListener('click', () => {
+        if (shell && shell.classList.contains('nav-open')) closeNav(); else openNav();
+      });
+    }
+    if (scrim) scrim.addEventListener('click', closeNav);
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeNav();
     });
     const logout = document.querySelector('[data-admin-logout]');
     if (logout) logout.addEventListener('click', async () => {
