@@ -144,7 +144,7 @@ const ROLE_LABELS = {
   employer: 'Employer' // legacy
 };
 
-const JOB_ELIGIBLE_ROLES = new Set(['company', 'trainer', 'recruiter']);
+const JOB_ELIGIBLE_ROLES = new Set(['company', 'trainer', 'recruiter', 'shop_owner']);
 const ORG_ROLES = new Set(['company', 'shop_owner', 'trainer', 'recruiter']);
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -3046,7 +3046,7 @@ app.post('/api/jobs/permission/request', requireAuth, async (req, res) => {
   }
   if (!isJobEligibleRole(req.user.role)) {
     return res.status(403).json({
-      error: 'Job publishing is limited to Optical Companies, Trainers and Recruiters.'
+      error: 'Job publishing is limited to Optical Companies, Trainers, Recruiters and Optical Shop Owners.'
     });
   }
   const existing = await getJobPermission(req.user.id);
@@ -3379,7 +3379,7 @@ app.post('/api/jobs', jobLimiter, requireAuth, async (req, res, next) => {
       }
       if (access.reason === 'role') {
         return res.status(403).json({
-          error: 'Job publishing is limited to Optical Companies, Trainers and Recruiters.'
+          error: 'Job publishing is limited to Optical Companies, Trainers, Recruiters and Optical Shop Owners.'
         });
       }
       if (access.reason === 'approval') {
@@ -6355,7 +6355,7 @@ app.patch('/api/admin/job-permissions/:userId', requireAdmin, async (req, res) =
   if (!target) return res.status(404).json({ error: 'User not found.' });
   if (!JOB_ELIGIBLE_ROLES.has(target.role) && !target.is_admin) {
     return res.status(400).json({
-      error: 'Only Optical Companies, Trainers and Recruiters can be approved to publish jobs.'
+      error: 'Only Optical Companies, Trainers, Recruiters and Optical Shop Owners can be approved to publish jobs.'
     });
   }
   const statusMap = {

@@ -60,7 +60,7 @@ role labels are only presentation.
 
 ### Jobs and publishers
 
-- Only users with the `company`, `trainer` or `recruiter` role can request job
+- Only users with the `company`, `trainer`, `recruiter` or `shop_owner` role can request job
   publishing access. Other roles cannot publish.
 - Eligible organizations must be **approved by an administrator** before publishing.
   Approval is request-based; the server returns `403` for unapproved organizations.

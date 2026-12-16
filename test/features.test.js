@@ -309,6 +309,7 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
     cookies.student = await login(EMAILS.student);
     cookies.optician = await login(EMAILS.optician);
     cookies.company = await login(EMAILS.company);
+    cookies.shop_owner = await login(EMAILS.shop_owner);
 
     const me = await api('/api/me', { cookie: cookies.admin });
     assert.equal(me.status, 200);
@@ -852,6 +853,55 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
     const adminView = await api(`/api/jobs/${firstJobId}`, { cookie: cookies.admin });
     assert.equal(adminView.status, 200);
   });
+  await t.test('shop_owner can publish jobs only after admin approval', async () => {
+    const studentAttempt = await api('/api/jobs', {
+      method: 'POST',
+      cookie: cookies.student,
+      body: jobBody({ title: 'Shop Owner Role Check' })
+    });
+    assert.equal(studentAttempt.status, 403);
+
+    const unapproved = await api('/api/jobs', {
+      method: 'POST',
+      cookie: cookies.shop_owner,
+      body: jobBody({ title: 'Shop Owner Unapproved' })
+    });
+    assert.equal(unapproved.status, 403);
+    assert.match(unapproved.json.error, /approved by an administrator/i);
+
+    const request = await api('/api/jobs/permission/request', {
+      method: 'POST',
+      cookie: cookies.shop_owner,
+      body: { note: 'Shop owner publishing test.' }
+    });
+    assert.equal(request.status, 201);
+    assert.equal(request.json.status, 'pending');
+
+    const pendingPost = await api('/api/jobs', {
+      method: 'POST',
+      cookie: cookies.shop_owner,
+      body: jobBody({ title: 'Shop Owner Pending' })
+    });
+    assert.equal(pendingPost.status, 403);
+
+    const approve = await api('/api/admin/job-permissions/' + ids.shop_owner, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'approve', jobLimit: null }
+    });
+    assert.equal(approve.status, 200);
+    assert.equal(approve.json.status, 'approved');
+
+    const published = await api('/api/jobs', {
+      method: 'POST',
+      cookie: cookies.shop_owner,
+      body: jobBody({ title: 'Shop Owner Approved Job' })
+    });
+    assert.equal(published.status, 201);
+    assert.equal(published.json.job.status, 'pending');
+  });
+
+
 
   await t.test('job eligibility limits applicants and only the owner can edit it', async () => {
     const optometristCookie = await login(EMAILS.optometrist);
