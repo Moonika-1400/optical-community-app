@@ -10,7 +10,7 @@
 .chat-layout {
   display: grid;
   grid-template-columns: 320px minmax(0, 1fr);
-  gap: 18px;
+  gap: 12px;
   align-items: start;
 }
 
@@ -118,6 +118,21 @@
 .chat-thread-head span {
   color: var(--muted);
   font-size: 0.76rem;
+}
+
+.chat-back-btn {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  margin-right: 8px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--sky-50);
+  color: var(--blue-700);
+  font-size: 1.1rem;
+  cursor: pointer;
 }
 
 .chat-messages {
@@ -933,6 +948,14 @@
 
   .chat-list {
     max-height: none;
+  }
+
+  .chat-back-btn {
+    display: inline-flex;
+  }
+
+  .chat-layout.is-thread-open .chat-panel {
+    display: none;
   }
 }
 

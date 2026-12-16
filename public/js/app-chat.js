@@ -361,6 +361,7 @@
 
   function threadHead(conversation) {
     return `<div class="chat-thread-head">
+      <button type="button" class="chat-back-btn" data-chat-back aria-label="Back to conversations">←</button>
       <div>
         <strong>${App.esc(conversation.title)}</strong>
         <span>${
@@ -763,6 +764,14 @@
     </div>`;
   }
 
+  function closeThread() {
+    activeConversation = null;
+    renderThreadPlaceholder();
+    const layout = document.querySelector('.chat-layout');
+    if (layout) layout.classList.remove('is-thread-open');
+    try { window.history.replaceState({}, '', '/messages'); } catch (e) { /* ignore */ }
+  }
+
   async function openConversation(id) {
     // A recording belongs to the thread it was started in.
     discardVoice();
@@ -780,6 +789,8 @@
       const messages = data.messages || [];
       lastMessageId = messages.length ? messages[messages.length - 1].id : 0;
       renderThreadShell(data.conversation, messages);
+      const layout = document.querySelector('.chat-layout');
+      if (layout) layout.classList.add('is-thread-open');
       // The messages above are on screen now, so they can be acknowledged.
       acknowledgeReceived(id, messages);
       await acknowledgeRead(id, lastMessageId);
@@ -1239,12 +1250,7 @@
     renderThreadPlaceholder();
 
     const requested = Number.parseInt(query.get('c'), 10);
-    const initial = Number.isFinite(requested)
-      ? requested
-      : conversations.length
-      ? conversations[0].id
-      : null;
-    if (initial) await openConversation(initial);
+    if (Number.isFinite(requested)) await openConversation(requested);
 
     startPolling();
   };
@@ -1265,6 +1271,12 @@
     if (addMember && activeConversation) {
       const conversation = conversationsCache.find((item) => item.id === activeConversation);
       if (conversation) openAddMemberModal(conversation);
+      return;
+    }
+    const back = event.target.closest('[data-chat-back]');
+    if (back) {
+      event.preventDefault();
+      closeThread();
       return;
     }
     const item = event.target.closest('[data-conversation-id]');

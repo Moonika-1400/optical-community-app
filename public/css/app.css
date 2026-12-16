@@ -1707,7 +1707,7 @@ body.modal-open {
 
 .jobs-main {
   display: grid;
-  gap: 16px;
+  gap: 8px;
   min-width: 0;
 }
 
@@ -1719,11 +1719,11 @@ body.modal-open {
 .job-filters {
   display: flex;
   flex-wrap: wrap;
-  padding: 12px;
+  padding: 8px;
   background: var(--white);
   border: 1px solid var(--line);
   border-radius: 14px;
-  gap: 8px;
+  gap: 4px;
 }
 
 .job-filters .search-input {
@@ -1731,7 +1731,7 @@ body.modal-open {
 }
 
 .jobs-results {
-  padding: 16px;
+  padding: 8px;
 }
 
 .jobs-results-head {
@@ -1758,7 +1758,7 @@ body.modal-open {
 }
 
 .job-card {
-  padding: 14px;
+  padding: 10px;
   background: var(--white);
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -1805,7 +1805,7 @@ body.modal-open {
 }
 
 .job-company {
-  margin: 2px 0 7px;
+  margin: 2px 0 4px;
   color: var(--muted);
   font-size: 0.8rem;
 }
@@ -1879,7 +1879,7 @@ body.modal-open {
 }
 
 .job-snippet {
-  margin: 10px 0 0;
+  margin: 6px 0 0;
   color: var(--muted);
   font-size: 0.8rem;
   line-height: 1.55;
@@ -1887,7 +1887,7 @@ body.modal-open {
 
 .job-card-actions {
   display: flex;
-  margin-top: 12px;
+  margin-top: 8px;
   flex-wrap: wrap;
   gap: 4px;
 }
