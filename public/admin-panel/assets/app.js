@@ -106,12 +106,13 @@
 
   async function renderDashboard(main) {
     const d = await request('/api/admin/stats');
+    const s = d.stats || d;
     main.innerHTML = '<div class="admin-cards">' +
-      card('Users', d.users) + card('Active', d.activeUsers) + card('Blocked', d.blockedUsers) +
-      card('Admins', d.admins) + card('Posts', d.posts) + card('Jobs', d.jobs) +
-      card('Active jobs', d.activeJobs) + card('Pending jobs', d.pendingJobs) +
-      card('Pending permissions', d.pendingPermissions) + card('Recruiters', d.recruiters) +
-      card('Trainers', d.trainingInstitutes) + '</div>';
+      card('Users', s.users) + card('Active', s.activeUsers) + card('Blocked', s.blockedUsers) +
+      card('Admins', s.admins) + card('Posts', s.posts) + card('Jobs', s.jobs) +
+      card('Active jobs', s.activeJobs) + card('Pending jobs', s.pendingJobs) +
+      card('Pending permissions', s.pendingPermissions) + card('Recruiters', s.recruiters) +
+      card('Trainers', s.trainingInstitutes) + '</div>';
   }
   function card(label, value) { return '<div class="side-card rail-card"><h3>' + escapeHtml(label) + '</h3><p style="font-size:24px;font-weight:700;">' + escapeHtml(value) + '</p></div>'; }
 
@@ -152,16 +153,20 @@
   async function renderOrganizations(main) {
     const d = await request('/api/admin/organizations');
     const rows = (d.organizations || []).map((o) => [
-      escapeHtml(o.name || o.organizationName || ''), escapeHtml(o.role), escapeHtml(o.status || ''),
-      '<button data-action="org-approve" data-id="' + o.id + '">Approve</button> ' +
-      '<button data-action="org-revoke" data-id="' + o.id + '">Revoke</button>'
+      escapeHtml(o.name || o.organizationName || ''), escapeHtml(o.role),
+      escapeHtml(o.organizationName || ''), escapeHtml(o.permissionStatus || 'none'),
+      '<button data-action="perm-approve" data-id="' + o.id + '">Approve jobs</button> ' +
+      '<button data-action="perm-revoke" data-id="' + o.id + '">Revoke jobs</button>'
     ]);
-    main.innerHTML = table(['Organization', 'Role', 'Status', 'Actions'], rows);
+    main.innerHTML = table(['Account', 'Role', 'Organization', 'Job access', 'Actions'], rows);
     main.querySelectorAll('[data-action]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const id = btn.dataset.id;
         try {
-          await request('/api/admin/users/' + id, { method: 'PATCH', body: { action: btn.dataset.action === 'org-approve' ? 'approve_organization' : 'revoke_organization' } });
+          await request('/api/admin/job-permissions/' + id, {
+            method: 'PATCH',
+            body: { action: btn.dataset.action === 'perm-approve' ? 'approve' : 'revoke' }
+          });
           toast('Done.');
           renderSection('organizations');
         } catch (e) { toast(e.message); }
@@ -172,7 +177,8 @@
   async function renderJobs(main) {
     const d = await request('/api/admin/jobs');
     const rows = (d.jobs || []).map((j) => [
-      escapeHtml(j.title), escapeHtml(j.company || ''), escapeHtml(j.status),
+      escapeHtml(j.title), escapeHtml(j.companyName || (j.author && j.author.name) || ''),
+      escapeHtml(j.effectiveStatus || j.status),
       '<button data-action="job-approve" data-id="' + j.id + '">Approve</button> ' +
       '<button data-action="job-reject" data-id="' + j.id + '">Reject</button>'
     ]);
@@ -191,7 +197,7 @@
 
   async function renderLive(main) {
     const d = await request('/api/admin/live-classes');
-    const rows = (d.liveClasses || d.items || []).map((c) => [
+    const rows = (d.classes || d.liveClasses || d.items || []).map((c) => [
       escapeHtml(c.title), escapeHtml(c.status || ''), escapeHtml(c.scheduledAt || '')
     ]);
     main.innerHTML = table(['Title', 'Status', 'Scheduled'], rows);
@@ -281,7 +287,7 @@
 
   async function renderActivity(main) {
     const d = await request('/api/admin/activity');
-    const rows = (d.activity || d.items || []).map((a) => [
+    const rows = (d.events || d.activity || d.items || []).map((a) => [
       escapeHtml(a.action || ''), escapeHtml(a.targetType || ''), escapeHtml(a.createdAt || '')
     ]);
     main.innerHTML = table(['Action', 'Target', 'When'], rows);

@@ -10,6 +10,8 @@ node_modules/
 *.sqlite3
 coverage/
 backups/
+mentor-delivery.local.md
+mentor-credentials.local.txt
 .DS_Store
 Thumbs.db
 npm-debug.log*

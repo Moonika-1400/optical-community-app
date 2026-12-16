@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Admin Panel — Optical Community</title>
   <meta name="robots" content="noindex, nofollow">
-  <meta name="description" content="Standalone administration panel for the Optical Community, running entirely on sample data.">
+  <meta name="description" content="Administration panel for the Optical Community, connected to the production backend.">
   <meta name="theme-color" content="#081f3b">
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -18,7 +18,7 @@
 <body>
   <a class="skip-link" href="#adminMain">Skip to content</a>
 
-  <!-- Mock login ---------------------------------------------------------- -->
+  <!-- Administrator login ------------------------------------------------ -->
   <section class="login-view" id="loginView">
     <div class="login-card">
       <div class="login-brand">
@@ -29,11 +29,11 @@
         </div>
       </div>
 
-      <span class="demo-tag">Demo build · sample data only</span>
+      <span class="demo-tag">Live administration · real data</span>
       <h1>Administrator sign in</h1>
       <p class="login-sub">
-        This panel is a standalone front end. The sign in is simulated, no credentials are checked
-        against the server, and every change stays in this browser.
+        Sign in with your administrator account. This panel uses the User Panel API and the
+        production database.
       </p>
 
       <form id="loginForm" novalidate>
@@ -43,15 +43,15 @@
         </label>
         <label class="field">
           <span>Password</span>
-          <input type="password" name="password" autocomplete="current-password" placeholder="Enter any password" required>
+          <input type="password" name="password" autocomplete="current-password" placeholder="Enter your password" required>
         </label>
         <p class="field-error" id="loginError" role="alert" hidden></p>
         <button class="btn btn-primary btn-block" type="submit">Enter admin panel</button>
       </form>
 
       <p class="login-note">
-        Sign in with any email and password. Nothing is sent anywhere.
-        <a class="login-exit" href="/">Back to the community</a>
+        Use the administrator account supplied for evaluation.
+        <a class="login-exit" href="https://optical-community-con.onrender.com/">Open the community</a>
       </p>
     </div>
 
@@ -64,8 +64,8 @@
         <li>Moderation, reports and audit trail</li>
       </ul>
       <p class="login-aside-note">
-        In production this panel would sit behind real authentication and server-side authorization.
-        This demo build is intentionally static so it can be hosted on its own.
+        Every action is checked by the server. Member data, job approvals and moderation decisions
+        come from the production database.
       </p>
     </aside>
   </section>
@@ -122,8 +122,8 @@
       </nav>
 
       <div class="admin-sidebar-foot">
-        <p>Sample data · demo build</p>
-        <a href="/">Open the community</a>
+        <p>Connected to the production database</p>
+        <a href="https://optical-community-con.onrender.com/">Open the community</a>
         <button type="button" data-admin-logout>Sign out</button>
       </div>
     </aside>
@@ -140,7 +140,7 @@
           <span id="adminSectionSub">Community overview</span>
         </div>
         <div class="admin-topbar-right">
-          <span class="demo-pill">Demo mode</span>
+          <span class="demo-pill">Live data</span>
           <span class="admin-avatar" aria-hidden="true">AD</span>
         </div>
       </header>
