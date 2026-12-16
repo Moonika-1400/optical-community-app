@@ -293,9 +293,13 @@ function parseOriginList(value) {
 
 const MOBILE_ORIGINS = parseOriginList(process.env.APP_MOBILE_ORIGINS);
 // Separate browser origins allowed to call the admin APIs with a session cookie.
-// Configure with ADMIN_PANEL_ORIGINS (comma-separated). The main app origin is
-// always allowed so the in-app /admin console keeps working.
-const ADMIN_PANEL_ORIGINS = parseOriginList(process.env.ADMIN_PANEL_ORIGINS);
+// Configure with ADMIN_PANEL_ORIGINS (comma-separated). The confirmed separate
+// Admin Panel URL is the default, so a missing dashboard value does not break
+// cross-origin sign-in. The main app origin is always allowed too.
+const DEFAULT_ADMIN_PANEL_ORIGIN = 'https://optical-community-admin.onrender.com';
+const ADMIN_PANEL_ORIGINS = parseOriginList(
+  process.env.ADMIN_PANEL_ORIGINS || DEFAULT_ADMIN_PANEL_ORIGIN
+);
 const ADMIN_ORIGINS = new Set([
   ...ADMIN_PANEL_ORIGINS,
   ...parseOriginList(process.env.APP_ORIGIN),
