@@ -2671,8 +2671,10 @@ function activitySelect() {
       (SELECT c.content FROM post_comments c
         WHERE c.id = a.target_id AND a.target_type = 'comment') AS comment_content,
       CASE
-        WHEN a.target_type = 'post' THEN EXISTS(SELECT 1 FROM posts p WHERE p.id = a.target_id)
-        WHEN a.target_type = 'comment' THEN EXISTS(SELECT 1 FROM post_comments c WHERE c.id = a.target_id)
+        WHEN a.target_type = 'post' THEN
+          CASE WHEN EXISTS(SELECT 1 FROM posts p WHERE p.id = a.target_id) THEN 1 ELSE 0 END
+        WHEN a.target_type = 'comment' THEN
+          CASE WHEN EXISTS(SELECT 1 FROM post_comments c WHERE c.id = a.target_id) THEN 1 ELSE 0 END
         ELSE 0
       END AS target_exists
     FROM activity_events a`;
