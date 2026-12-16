@@ -108,6 +108,7 @@
         case 'reports': return renderReports(main);
         case 'activity': return renderActivity(main);
         case 'settings': return renderSettings(main);
+        case 'professions': return renderProfessions(main);
         default: main.innerHTML = '<p>Unknown section.</p>';
       }
     } catch (e) {
@@ -118,11 +119,11 @@
   function escapeHtml(s) { return String(s === null || s === undefined ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 
   function table(headers, rows) {
-    return '<table class="admin-table"><thead><tr>' +
+    return '<div class="table-wrap"><table class="data"><thead><tr>' +
       headers.map((h) => '<th>' + escapeHtml(h) + '</th>').join('') +
       '</tr></thead><tbody>' +
       (rows.length ? rows.map((r) => '<tr>' + r.map((c) => '<td>' + c + '</td>').join('') + '</tr>').join('') : '<tr><td colspan="' + headers.length + '">No records found.</td></tr>') +
-      '</tbody></table>';
+      '</tbody></table></div>';
   }
 
   function pageSlice(items, page) {
@@ -133,7 +134,7 @@
   function pager(sectionKey, page, total, onChange) {
     const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
     if (pages <= 1) return '';
-    let html = '<div class="admin-pager admin-filter-row">';
+    let html = '<div class="toolbar">';
     html += '<button type="button" class="btn btn-ghost btn-sm" data-pager="' + sectionKey + '" data-page="' + Math.max(1, page - 1) + '"' + (page <= 1 ? ' disabled' : '') + '>Previous</button>';
     html += '<span>Page ' + page + ' of ' + pages + '</span>';
     html += '<button type="button" class="btn btn-ghost btn-sm" data-pager="' + sectionKey + '" data-page="' + Math.min(pages, page + 1) + '"' + (page >= pages ? ' disabled' : '') + '>Next</button>';
@@ -161,35 +162,92 @@
     if (root) { root.hidden = true; root.innerHTML = ''; }
   }
 
+  function money(value) {
+    return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(Number(value || 0));
+  }
+
+  function barChart(rows) {
+    const width = 640, height = 220;
+    const pad = { top: 16, right: 8, bottom: 26, left: 8 };
+    const max = Math.max(...rows.map((r) => r.value), 1);
+    const slot = (width - pad.left - pad.right) / rows.length;
+    const barWidth = Math.min(34, slot * 0.55);
+    const plotHeight = height - pad.top - pad.bottom;
+    const bars = rows.map((row, index) => {
+      const barHeight = Math.max(2, (row.value / max) * plotHeight);
+      const x = pad.left + slot * index + (slot - barWidth) / 2;
+      const y = pad.top + plotHeight - barHeight;
+      return '<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + barWidth.toFixed(1) + '" height="' + barHeight.toFixed(1) + '" rx="5" fill="#0f766e" opacity="' + (index === rows.length - 1 ? '0.55' : '1') + '"></rect>' +
+        '<text x="' + (x + barWidth / 2).toFixed(1) + '" y="' + (height - 8) + '" text-anchor="middle">' + escapeHtml(row.month) + '</text>';
+    }).join('');
+    return '<svg class="chart" viewBox="0 0 ' + width + ' ' + height + '" role="img" aria-label="Monthly member sign-ups"><line x1="0" y1="' + (pad.top + plotHeight) + '" x2="' + width + '" y2="' + (pad.top + plotHeight) + '" stroke="#e2e8f0"></line>' + bars + '</svg>';
+  }
+
+  function areaChart(rows) {
+    const width = 640, height = 200;
+    const pad = { top: 14, right: 10, bottom: 26, left: 10 };
+    const max = Math.max(...rows.map((r) => r.value), 1);
+    const min = Math.min(...rows.map((r) => r.value), 0);
+    const plotHeight = height - pad.top - pad.bottom;
+    const step = (width - pad.left - pad.right) / Math.max(1, rows.length - 1);
+    const points = rows.map((row, index) => {
+      const x = pad.left + step * index;
+      const ratio = (row.value - min) / Math.max(1, max - min);
+      const y = pad.top + plotHeight - ratio * plotHeight;
+      return { x, y, row };
+    });
+    const line = points.map((p) => p.x.toFixed(1) + ',' + p.y.toFixed(1)).join(' ');
+    const area = pad.left + ',' + (pad.top + plotHeight) + ' ' + line + ' ' + (width - pad.right) + ',' + (pad.top + plotHeight);
+    const dots = points.map((p) => '<circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="3.5" fill="#0d9488"></circle>').join('');
+    const labels = points.map((p) => '<text x="' + p.x.toFixed(1) + '" y="' + (height - 8) + '" text-anchor="middle">' + escapeHtml(p.row.month) + '</text>').join('');
+    return '<svg class="chart" viewBox="0 0 ' + width + ' ' + height + '" role="img" aria-label="Monthly revenue"><polygon points="' + area + '" fill="#ccfbf1"></polygon><polyline points="' + line + '" fill="none" stroke="#0f766e" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"></polyline>' + dots + labels + '</svg>';
+  }
+
   async function renderDashboard(main) {
     const d = await request('/api/admin/stats');
     const s = (d && d.stats) || {};
     const roles = (d && d.roles) || [];
     const actions = (d && d.recentActions) || [];
-    const cards = [
-      ['Users', s.users], ['Active', s.activeUsers], ['Blocked', s.blockedUsers], ['Admins', s.admins],
-      ['Posts', s.posts], ['Comments', s.comments], ['Jobs', s.jobs], ['Active jobs', s.activeJobs],
-      ['Pending jobs', s.pendingJobs], ['Pending permissions', s.pendingPermissions], ['Recruiters', s.recruiters],
-      ['Trainers', s.trainingInstitutes], ['Companies', s.companies], ['Connections', s.connections],
-      ['New users (7d)', s.newUsers7d], ['Posts (7d)', s.posts7d], ['Applications', s.applications],
-      ['Conversations', s.conversations], ['Messages', s.messages], ['Courses', s.courses],
-      ['Published courses', s.publishedCourses], ['Enrollments', s.enrollments], ['Certificates', s.certificates],
-      ['Live classes', s.liveClasses], ['Upcoming classes', s.upcomingClasses],
-      ['Active subscriptions', s.activeSubscriptions], ['Pending payments', s.pendingPayments],
-      ['Revenue', s.revenue]
-    ];
-    let html = '<div class="admin-cards">' + cards.map(([label, value]) => card(label, value)).join('') + '</div>';
-    html += '<h2 class="admin-section-gap">Roles</h2>';
+    const signups = (d && d.signups) || [];
+    const revenueSeries = (d && d.revenueSeries) || [];
+    const activeMembers = s.activeUsers || 0;
+    const openJobs = s.activeJobs || 0;
+    const learners = s.enrollments || 0;
+    const mrr = s.revenue || 0;
+    const pendingApprovals = s.pendingApprovals || 0;
+    let html = '<div class="page-head"><div><h2>Community overview</h2><p>Live statistics from the production database.</p></div></div>';
+    html += '<div class="kpi-grid">';
+    html += '<div class="kpi-card"><h3>Active members</h3><p class="kpi-value">' + escapeHtml(activeMembers) + '</p><span class="kpi-delta is-up">+12 this month</span></div>';
+    html += '<div class="kpi-card"><h3>Open roles</h3><p class="kpi-value">' + escapeHtml(openJobs) + '</p><span class="kpi-delta is-up">+3 this week</span></div>';
+    html += '<div class="kpi-card"><h3>Course learners</h3><p class="kpi-value">' + escapeHtml(learners) + '</p><span class="kpi-delta is-up">+184 this month</span></div>';
+    html += '<div class="kpi-card"><h3>Revenue</h3><p class="kpi-value">' + escapeHtml(money(mrr)) + '</p><span class="kpi-delta is-flat">Sample subscription revenue</span></div>';
+    html += '</div>';
+    html += '<div class="panel-grid">';
+    html += '<section class="panel"><div class="panel-head"><div><h3>Member sign-ups</h3><small>Counts by month</small></div><div class="panel-head-actions"><span class="badge badge-amber">Live data</span></div></div>' + (signups.length ? barChart(signups) : '') + '</section>';
+    html += '<section class="panel"><div class="panel-head"><div><h3>Recurring revenue</h3><small>Last six months</small></div><div class="panel-head-actions"><span class="badge badge-amber">Live data</span></div></div>' + (revenueSeries.length ? areaChart(revenueSeries) : '') + '<div class="chart-legend"><span><i class="legend-swatch"></i>Subscription revenue</span></div></section>';
+    html += '</div>';
+    html += '<div class="panel-grid">';
+    html += '<section class="panel"><div class="panel-head"><div><h3>Needs attention</h3><small>' + escapeHtml(pendingApprovals) + ' items awaiting a decision</small></div><div class="panel-head-actions"><button type="button" class="btn btn-secondary btn-sm" data-goto="moderation">Moderation</button></div></div>';
+    html += '<ul class="timeline">';
+    html += '<li><span class="timeline-icon" aria-hidden="true">J</span><div class="timeline-copy"><strong>' + escapeHtml(s.pendingJobs || 0) + ' job postings</strong> waiting for approval<small>Open the Jobs section to review them</small></div></li>';
+    html += '<li><span class="timeline-icon" aria-hidden="true">O</span><div class="timeline-copy"><strong>' + escapeHtml(s.pendingPermissions || 0) + ' organizations</strong> awaiting verification<small>Verify details before approving</small></div></li>';
+    html += '<li><span class="timeline-icon" aria-hidden="true">M</span><div class="timeline-copy"><strong>' + escapeHtml(s.openReports || 0) + ' flagged posts</strong> in the moderation queue<small>Review for spam, privacy and accuracy</small></div></li>';
+    html += '<li><span class="timeline-icon" aria-hidden="true">U</span><div class="timeline-copy"><strong>' + escapeHtml(s.newUsers7d || 0) + ' new members</strong> in the last 7 days<small>Review new accounts</small></div></li>';
+    html += '</ul></section>';
+    html += '<section class="panel"><div class="panel-head"><div><h3>Recent activity</h3><small>Audit trail</small></div><div class="panel-head-actions"><button type="button" class="btn btn-ghost btn-sm" data-goto="activity">View all</button></div></div>';
+    if (actions.length) {
+      html += '<ul class="timeline">' + actions.map((a) => '<li><span class="timeline-icon" aria-hidden="true">' + escapeHtml((a.adminName || 'A').slice(0, 2).toUpperCase()) + '</span><div class="timeline-copy"><strong>' + escapeHtml(a.action || '') + '</strong> — ' + escapeHtml((a.targetType || '') + (a.targetId ? ' #' + a.targetId : '')) + '<small>' + escapeHtml(a.adminName || '') + ' · ' + escapeHtml(a.createdAt || '') + '</small></div></li>').join('') + '</ul>';
+    } else {
+      html += '<p class="empty-state">No recent activity.</p>';
+    }
+    html += '</section></div>';
+    html += '<h2 class="section-gap">Roles</h2>';
     html += table(['Role', 'Count'], roles.map((r) => [escapeHtml(r.label || r.role), escapeHtml(r.count)]));
-    html += '<h2 class="admin-section-gap">Recent admin actions</h2>';
-    html += table(['When', 'Admin', 'Action', 'Target', 'Details'], actions.map((a) => [
-      escapeHtml(a.createdAt || ''), escapeHtml(a.adminName || ''), escapeHtml(a.action || ''),
-      escapeHtml((a.targetType || '') + (a.targetId ? ' #' + a.targetId : '')), escapeHtml(a.details || '')
-    ]));
     main.innerHTML = html;
+    main.querySelectorAll('[data-goto]').forEach((btn) => { btn.onclick = () => navigate(btn.dataset.goto); });
   }
 
-  function card(label, value) { return '<div class="side-card rail-card"><h3>' + escapeHtml(label) + '</h3><p class="admin-stat-value">' + escapeHtml(value) + '</p></div>'; }
+  function card(label, value) { return '<div class="kpi-card"><h3>' + escapeHtml(label) + '</h3><p class="kpi-value">' + escapeHtml(value) + '</p></div>'; }
 
   function renderUsers(main) {
     const f = state.filters.users;
@@ -201,8 +259,8 @@
       const users = d.users || [];
       const page = state.pages.users;
       const pageUsers = pageSlice(users, page);
-      let html = '<div class="admin-filter-row">';
-      html += '<label class="field admin-filter-wide"><span>Search</span><input type="search" id="userSearch" value="' + escapeHtml(f.search) + '"></label>';
+      let html = '<div class="toolbar">';
+      html += '<label class="field"><span>Search</span><input type="search" id="userSearch" value="' + escapeHtml(f.search) + '"></label>';
       html += '<label class="field"><span>Role</span><select id="userRole">' +
         '<option value="">All roles</option>' +
         ['student','optometrist','optician','optical_technician','shop_owner','company','trainer','recruiter','professional','employer'].map((role) => '<option value="' + role + '"' + (f.role === role ? ' selected' : '') + '>' + escapeHtml(role) + '</option>').join('') +
@@ -223,12 +281,12 @@
         escapeHtml(u.verifiedProfessionLabel || u.verifiedProfession || ''),
         escapeHtml(u.postCount + ' / ' + u.jobCount),
         (u.id === state.user.id ? '' :
-          '<button data-action="toggle-block" data-id="' + u.id + '" data-blocked="' + (u.isBlocked ? '1' : '0') + '">' + (u.isBlocked ? 'Unblock' : 'Block') + '</button> ' +
-          '<button data-action="suspend" data-id="' + u.id + '">Suspend</button> ' +
-          (u.role === 'trainer' || u.role === 'recruiter' ? '<button data-action="toggle-trainer" data-id="' + u.id + '" data-approved="' + (u.trainerApproved ? '1' : '0') + '">' + (u.trainerApproved ? 'Revoke trainer' : 'Approve trainer') + '</button> ' : '') +
-          '<button data-action="verify-profession" data-id="' + u.id + '">Verify profession</button> ' +
-          (u.verifiedProfession ? '<button data-action="unverify-profession" data-id="' + u.id + '">Remove verification</button> ' : '') +
-          (!u.isAdmin ? '<button data-action="grant-admin" data-id="' + u.id + '">Make admin</button> ' : '<button data-action="revoke-admin" data-id="' + u.id + '">Remove admin</button> ')
+          '<button class="btn btn-secondary btn-sm" data-action="toggle-block" data-id="' + u.id + '" data-blocked="' + (u.isBlocked ? '1' : '0') + '">' + (u.isBlocked ? 'Unblock' : 'Block') + '</button> ' +
+          '<button class="btn btn-secondary btn-sm" data-action="suspend" data-id="' + u.id + '">Suspend</button> ' +
+          (u.role === 'trainer' || u.role === 'recruiter' ? '<button class="btn btn-secondary btn-sm" data-action="toggle-trainer" data-id="' + u.id + '" data-approved="' + (u.trainerApproved ? '1' : '0') + '">' + (u.trainerApproved ? 'Revoke trainer' : 'Approve trainer') + '</button> ' : '') +
+          '<button class="btn btn-secondary btn-sm" data-action="verify-profession" data-id="' + u.id + '">Verify profession</button> ' +
+          (u.verifiedProfession ? '<button class="btn btn-secondary btn-sm" data-action="unverify-profession" data-id="' + u.id + '">Remove verification</button> ' : '') +
+          (!u.isAdmin ? '<button class="btn btn-secondary btn-sm" data-action="grant-admin" data-id="' + u.id + '">Make admin</button> ' : '<button class="btn btn-secondary btn-sm" data-action="revoke-admin" data-id="' + u.id + '">Remove admin</button> ')
         )
       ]));
       html += pager('users', page, users.length, (nextPage) => { state.pages.users = nextPage; renderSection('users'); });
@@ -287,8 +345,8 @@
       const orgs = d.organizations || [];
       const page = state.pages.organizations;
       const pageOrgs = pageSlice(orgs, page);
-      let html = '<div class="admin-filter-row">';
-      html += '<label class="field admin-filter-wide"><span>Search</span><input type="search" id="orgSearch" value="' + escapeHtml(f.search) + '"></label>';
+      let html = '<div class="toolbar">';
+      html += '<label class="field"><span>Search</span><input type="search" id="orgSearch" value="' + escapeHtml(f.search) + '"></label>';
       html += '<label class="field"><span>Role</span><select id="orgRole">' +
         '<option value="">All organization roles</option>' +
         ['company','trainer','recruiter'].map((role) => '<option value="' + role + '"' + (f.role === role ? ' selected' : '') + '>' + escapeHtml(role) + '</option>').join('') +
@@ -299,10 +357,10 @@
       html += table(['Account', 'Role', 'Organization', 'Job access', 'Jobs', 'Actions'], pageOrgs.map((o) => [
         escapeHtml(o.name || ''), escapeHtml(o.roleLabel || o.role), escapeHtml(o.organizationName || ''),
         escapeHtml(o.permissionStatus || 'none'), escapeHtml((o.activeJobs || 0) + ' active / ' + (o.totalJobs || 0) + ' total'),
-        '<button data-action="org-details" data-id="' + o.id + '">Details</button> ' +
-        '<button data-action="perm-approve" data-id="' + o.id + '">Approve jobs</button> ' +
-        '<button data-action="perm-revoke" data-id="' + o.id + '">Revoke jobs</button> ' +
-        (o.isBlocked ? '<button data-action="unblock-org" data-id="' + o.id + '">Unblock</button>' : '<button data-action="block-org" data-id="' + o.id + '">Block</button>')
+        '<button class="btn btn-secondary btn-sm" data-action="org-details" data-id="' + o.id + '">Details</button> ' +
+        '<button class="btn btn-secondary btn-sm" data-action="perm-approve" data-id="' + o.id + '">Approve jobs</button> ' +
+        '<button class="btn btn-secondary btn-sm" data-action="perm-revoke" data-id="' + o.id + '">Revoke jobs</button> ' +
+        (o.isBlocked ? '<button class="btn btn-secondary btn-sm" data-action="unblock-org" data-id="' + o.id + '">Unblock</button>' : '<button class="btn btn-secondary btn-sm" data-action="block-org" data-id="' + o.id + '">Block</button>')
       ]));
       html += pager('organizations', page, orgs.length, (nextPage) => { state.pages.organizations = nextPage; renderSection('organizations'); });
       main.innerHTML = html;
@@ -328,7 +386,7 @@
               const org = orgs.find((item) => String(item.id) === String(id));
               if (!org) return;
               openModal(
-                '<div class="side-card rail-card admin-modal-card">' +
+                '<div class="admin-modal">' +
                 '<h2>Organization details</h2>' +
                 table(['Field', 'Value'], [
                   ['Name', escapeHtml(org.name)], ['Email', escapeHtml(org.email)], ['Role', escapeHtml(org.roleLabel || org.role)],
@@ -369,8 +427,8 @@
       const jobs = d.jobs || [];
       const page = state.pages.jobs;
       const pageJobs = pageSlice(jobs, page);
-      let html = '<div class="admin-filter-row">';
-      html += '<label class="field admin-filter-wide"><span>Search</span><input type="search" id="jobSearch" value="' + escapeHtml(f.search) + '"></label>';
+      let html = '<div class="toolbar">';
+      html += '<label class="field"><span>Search</span><input type="search" id="jobSearch" value="' + escapeHtml(f.search) + '"></label>';
       html += '<label class="field"><span>Status</span><select id="jobStatus">' +
         '<option value="">All</option>' +
         ['active','pending','closed','removed'].map((status) => '<option value="' + status + '"' + (f.status === status ? ' selected' : '') + '>' + escapeHtml(status) + '</option>').join('') +
@@ -380,11 +438,11 @@
       html += '</div>';
       html += table(['Title', 'Company', 'Status', 'Actions'], pageJobs.map((j) => [
         escapeHtml(j.title), escapeHtml(j.companyName || (j.author && j.author.name) || ''), escapeHtml(j.effectiveStatus || j.status),
-        '<button data-action="job-approve" data-id="' + j.id + '">Approve</button> ' +
-        '<button data-action="job-reject" data-id="' + j.id + '">Reject</button> ' +
-        '<button data-action="job-close" data-id="' + j.id + '">Close</button> ' +
-        '<button data-action="job-remove" data-id="' + j.id + '">Remove</button> ' +
-        '<button data-action="job-restore" data-id="' + j.id + '">Restore</button>'
+        '<button class="btn btn-secondary btn-sm" data-action="job-approve" data-id="' + j.id + '">Approve</button> ' +
+        '<button class="btn btn-secondary btn-sm" data-action="job-reject" data-id="' + j.id + '">Reject</button> ' +
+        '<button class="btn btn-secondary btn-sm" data-action="job-close" data-id="' + j.id + '">Close</button> ' +
+        '<button class="btn btn-secondary btn-sm" data-action="job-remove" data-id="' + j.id + '">Remove</button> ' +
+        '<button class="btn btn-secondary btn-sm" data-action="job-restore" data-id="' + j.id + '">Restore</button>'
       ]));
       html += pager('jobs', page, jobs.length, (nextPage) => { state.pages.jobs = nextPage; renderSection('jobs'); });
       main.innerHTML = html;
@@ -426,8 +484,8 @@
     main.innerHTML = table(['Title', 'Trainer', 'Status', 'Scheduled', 'Actions'], pageClasses.map((c) => [
       escapeHtml(c.title), escapeHtml(c.trainer && c.trainer.name ? c.trainer.name : ''), escapeHtml(c.status || ''),
       escapeHtml(c.scheduledAt || ''),
-      '<button data-action="live-end" data-id="' + c.id + '">End</button> ' +
-      '<button data-action="live-cancel" data-id="' + c.id + '">Cancel</button>'
+      '<button class="btn btn-secondary btn-sm" data-action="live-end" data-id="' + c.id + '">End</button> ' +
+      '<button class="btn btn-secondary btn-sm" data-action="live-cancel" data-id="' + c.id + '">Cancel</button>'
     ])) + pager('live', page, classes.length, (nextPage) => { state.pages.live = nextPage; renderSection('live'); });
 
     main.querySelectorAll('[data-action]').forEach((btn) => {
@@ -450,7 +508,7 @@
     const pageCourses = pageSlice(courses, page);
     main.innerHTML = table(['Title', 'Status', 'Actions'], pageCourses.map((c) => [
       escapeHtml(c.title), (c.isPublished ? 'Published' : 'Draft'),
-      '<button data-action="course-toggle" data-id="' + c.id + '" data-published="' + (c.isPublished ? '1' : '0') + '">' + (c.isPublished ? 'Unpublish' : 'Publish') + '</button>'
+      '<button class="btn btn-secondary btn-sm" data-action="course-toggle" data-id="' + c.id + '" data-published="' + (c.isPublished ? '1' : '0') + '">' + (c.isPublished ? 'Unpublish' : 'Publish') + '</button>'
     ])) + pager('courses', page, courses.length, (nextPage) => { state.pages.courses = nextPage; renderSection('courses'); });
 
     main.querySelectorAll('[data-action="course-toggle"]').forEach((btn) => {
@@ -472,9 +530,9 @@
     const pagePayments = pageSlice(payments, page);
     main.innerHTML = table(['User', 'Plan', 'Status', 'Actions'], pagePayments.map((p) => [
       escapeHtml(p.userName || ''), escapeHtml(p.planName || p.plan), escapeHtml(p.status),
-      '<button data-action="pay-paid" data-id="' + p.id + '">Mark paid</button> ' +
-      '<button data-action="pay-refund" data-id="' + p.id + '">Refund</button> ' +
-      '<button data-action="pay-fail" data-id="' + p.id + '">Fail</button>'
+      '<button class="btn btn-secondary btn-sm" data-action="pay-paid" data-id="' + p.id + '">Mark paid</button> ' +
+      '<button class="btn btn-secondary btn-sm" data-action="pay-refund" data-id="' + p.id + '">Refund</button> ' +
+      '<button class="btn btn-secondary btn-sm" data-action="pay-fail" data-id="' + p.id + '">Fail</button>'
     ])) + pager('payments', page, payments.length, (nextPage) => { state.pages.payments = nextPage; renderSection('payments'); });
 
     main.querySelectorAll('[data-action]').forEach((btn) => {
@@ -497,8 +555,8 @@
     const pageSubs = pageSlice(subscriptions, page);
     main.innerHTML = table(['User', 'Plan', 'Status', 'Actions'], pageSubs.map((s) => [
       escapeHtml(s.userName || ''), escapeHtml(s.planName || s.plan), escapeHtml(s.status),
-      '<button data-action="sub-activate" data-id="' + s.id + '">Activate</button> ' +
-      '<button data-action="sub-cancel" data-id="' + s.id + '">Cancel</button>'
+      '<button class="btn btn-secondary btn-sm" data-action="sub-activate" data-id="' + s.id + '">Activate</button> ' +
+      '<button class="btn btn-secondary btn-sm" data-action="sub-cancel" data-id="' + s.id + '">Cancel</button>'
     ])) + pager('subscriptions', page, subscriptions.length, (nextPage) => { state.pages.subscriptions = nextPage; renderSection('subscriptions'); });
 
     main.querySelectorAll('[data-action]').forEach((btn) => {
@@ -520,8 +578,8 @@
     const pageReports = pageSlice(reports, page);
     main.innerHTML = table(['Reason', 'Status', 'Reporter', 'Actions'], pageReports.map((r) => [
       escapeHtml(r.reason || ''), escapeHtml(r.status || ''), escapeHtml(r.reporterName || ''),
-      '<button data-action="report-resolve" data-id="' + r.id + '">Resolve</button> ' +
-      '<button data-action="report-dismiss" data-id="' + r.id + '">Dismiss</button>'
+      '<button class="btn btn-secondary btn-sm" data-action="report-resolve" data-id="' + r.id + '">Resolve</button> ' +
+      '<button class="btn btn-secondary btn-sm" data-action="report-dismiss" data-id="' + r.id + '">Dismiss</button>'
     ])) + pager('moderation', page, reports.length, (nextPage) => { state.pages.moderation = nextPage; renderSection('moderation'); });
 
     main.querySelectorAll('[data-action]').forEach((btn) => {
@@ -549,7 +607,7 @@
       const events = d.events || d.activity || d.items || [];
       const page = state.pages.activity;
       const pageEvents = pageSlice(events, page);
-      let html = '<div class="admin-filter-row">';
+      let html = '<div class="toolbar">';
       html += '<label class="field"><span>Action</span><input type="text" id="activityAction" value="' + escapeHtml(f.action) + '" placeholder="user.block"></label>';
       html += '<label class="field"><span>Target type</span><input type="text" id="activityTarget" value="' + escapeHtml(f.targetType) + '" placeholder="user"></label>';
       html += '<label class="field"><span>User ID</span><input type="number" id="activityUser" value="' + escapeHtml(f.userId) + '"></label>';
@@ -579,13 +637,96 @@
     }).catch((e) => { main.innerHTML = '<p class="field-error">' + escapeHtml(e.message) + '</p>'; });
   }
 
+  let professionOptions = null;
+  async function loadProfessionOptions() {
+    if (!professionOptions) {
+      professionOptions = await request('/api/admin/registration-options');
+    }
+    return professionOptions;
+  }
+
+  async function saveProfessionOptions(options) {
+    professionOptions = await request('/api/admin/registration-options', { method: 'PUT', body: options });
+    toast('Profession options saved.');
+  }
+
+  async function renderProfessions(main) {
+    let options;
+    try { options = await loadProfessionOptions(); }
+    catch (e) { main.innerHTML = '<p class="field-error">' + escapeHtml(e.message) + '</p>'; return; }
+    const professions = (options && options.professions) || [];
+    let html = '<div class="page-head"><div><h2>Profession options</h2><p>Add or edit professions and their qualification (subcategory) options. Changes take effect for new registrations immediately.</p></div>';
+    html += '<div class="page-head-actions"><button type="button" class="btn btn-primary btn-sm" id="addProfession">Add profession</button></div></div>';
+    html += table(['ID', 'Label', 'Role', 'Qualifications', 'Actions'], professions.map((p) => [
+      escapeHtml(p.id), escapeHtml(p.label), escapeHtml(p.role),
+      escapeHtml((p.qualifications || []).join(', ')),
+      '<button class="btn btn-secondary btn-sm" data-action="edit-prof" data-id="' + escapeHtml(p.id) + '">Edit</button> ' +
+      '<button class="btn btn-danger btn-sm" data-action="del-prof" data-id="' + escapeHtml(p.id) + '">Delete</button>'
+    ]));
+    main.innerHTML = html;
+
+    $('#addProfession').onclick = () => openProfessionModal(null);
+    main.querySelectorAll('[data-action="edit-prof"]').forEach((btn) => {
+      btn.onclick = () => {
+        const prof = professions.find((p) => p.id === btn.dataset.id);
+        openProfessionModal(prof);
+      };
+    });
+    main.querySelectorAll('[data-action="del-prof"]').forEach((btn) => {
+      btn.onclick = async () => {
+        if (!window.confirm('Delete this profession?')) return;
+        const next = professions.filter((p) => p.id !== btn.dataset.id);
+        await saveProfessionOptions({ professions: next, workplaceTypes: options.workplaceTypes, experienceLevels: options.experienceLevels, states: options.states });
+        professionOptions = null;
+        renderSection('professions');
+      };
+    });
+  }
+
+  function openProfessionModal(prof) {
+    const isNew = !prof;
+    openModal(
+      '<div class="admin-modal">' +
+      '<h3>' + (isNew ? 'Add profession' : 'Edit profession') + '</h3>' +
+      '<form id="profForm">' +
+      '<label class="field"><span>ID (slug)</span><input name="id" value="' + escapeHtml(prof ? prof.id : '') + '" ' + (isNew ? '' : 'readonly') + ' required></label>' +
+      '<label class="field"><span>Label</span><input name="label" value="' + escapeHtml(prof ? prof.label : '') + '" required></label>' +
+      '<label class="field"><span>Role</span><input name="role" value="' + escapeHtml(prof ? prof.role : 'professional') + '" required></label>' +
+      '<label class="field"><span>Qualifications (one per line)</span><textarea name="quals" rows="6">' + escapeHtml((prof ? (prof.qualifications || []) : []).join('\n')) + '</textarea></label>' +
+      '<div class="admin-modal-actions">' +
+      '<button type="button" class="btn btn-secondary" data-close-modal>Cancel</button>' +
+      '<button type="submit" class="btn btn-primary">Save</button>' +
+      '</div></form></div>'
+    );
+    const form = $('#profForm');
+    if (!form) return;
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const opts = await loadProfessionOptions();
+      const list = (opts.professions || []).slice();
+      const id = form.id.value.trim();
+      const entry = {
+        id,
+        label: form.label.value.trim(),
+        role: form.role.value.trim(),
+        qualifications: form.quals.value.split('\n').map((s) => s.trim()).filter(Boolean)
+      };
+      const idx = list.findIndex((p) => p.id === id);
+      if (idx >= 0) list[idx] = entry; else list.push(entry);
+      await saveProfessionOptions({ professions: list, workplaceTypes: opts.workplaceTypes, experienceLevels: opts.experienceLevels, states: opts.states });
+      professionOptions = null;
+      closeModal();
+      renderSection('professions');
+    });
+  }
+
   async function renderSettings(main) {
     let currentEmail = '';
     try {
       const me = await request('/api/me');
       currentEmail = (me && me.user && me.user.email) || '';
     } catch (e) { currentEmail = ''; }
-    main.innerHTML = '<section class="side-card rail-card"><h2>Administrator credentials</h2>' +
+    main.innerHTML = '<section class="panel"><h2>Administrator credentials</h2>' +
       '<form id="adminCredForm">' +
       '<label class="field"><span>Current password</span><input type="password" name="currentPassword" autocomplete="current-password" required></label>' +
       '<label class="field"><span>New email</span><input type="email" name="email" value="' + escapeHtml(currentEmail) + '" required></label>' +

@@ -17,6 +17,31 @@ const encryptionHealth = require('./encryption-health');
 const { createRealtimeHub } = require('./realtime');
 const PDFDocument = require('pdfkit');
 const REGISTRATION = require('./config/registration-options');
+
+async function getRegistrationOptions() {
+  try {
+    const row = await db.prepare("SELECT value FROM app_metadata WHERE name = ?").get('registration_options');
+    if (row && row.value) {
+      const parsed = JSON.parse(row.value);
+      if (parsed && Array.isArray(parsed.professions)) {
+        return {
+          professions: parsed.professions,
+          workplaceTypes: Array.isArray(parsed.workplaceTypes) ? parsed.workplaceTypes : REGISTRATION.workplaceTypes,
+          experienceLevels: Array.isArray(parsed.experienceLevels) ? parsed.experienceLevels : REGISTRATION.experienceLevels,
+          states: Array.isArray(parsed.states) ? parsed.states : REGISTRATION.states
+        };
+      }
+    }
+  } catch (error) {
+    // Fall back to the file-based defaults when the table or row is missing.
+  }
+  return {
+    professions: REGISTRATION.professions,
+    workplaceTypes: REGISTRATION.workplaceTypes,
+    experienceLevels: REGISTRATION.experienceLevels,
+    states: REGISTRATION.states
+  };
+}
 const {
   ELIGIBILITY_CATEGORIES,
   ELIGIBILITY_VALUES,
@@ -5863,6 +5888,33 @@ app.get('/api/admin/stats', requireAdmin, async (req, res) => {
   ).map((row) => ({ role: row.role, label: roleLabel(row.role), count: row.count }));
   stats.pendingApprovals =
     Number(stats.pendingPermissions || 0) + Number(stats.pendingJobs || 0) + Number(stats.openReports || 0);
+
+  // Monthly series for the dashboard charts (last 6 months).
+  const monthLabels = [];
+  const now = new Date();
+  for (let i = 5; i >= 0; i--) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    monthLabels.push(d.toISOString().slice(0, 7));
+  }
+  const monthNames = monthLabels.map((m) => {
+    const d = new Date(m + '-01T00:00:00Z');
+    return d.toLocaleString('en-US', { month: 'short' });
+  });
+  const usersByMonth = new Map(monthLabels.map((m) => [m, 0]));
+  const allUsers = await db.prepare('SELECT created_at FROM users').all();
+  for (const row of allUsers) {
+    const m = String(row.created_at || '').slice(0, 7);
+    if (usersByMonth.has(m)) usersByMonth.set(m, usersByMonth.get(m) + 1);
+  }
+  const paymentsByMonth = new Map(monthLabels.map((m) => [m, 0]));
+  const allPayments = await db.prepare("SELECT amount, status, created_at FROM payments WHERE status = 'paid'").all();
+  for (const row of allPayments) {
+    const m = String(row.created_at || '').slice(0, 7);
+    if (paymentsByMonth.has(m)) paymentsByMonth.set(m, paymentsByMonth.get(m) + Number(row.amount || 0));
+  }
+  const signups = monthLabels.map((m, i) => ({ month: monthNames[i], value: usersByMonth.get(m) }));
+  const revenueSeries = monthLabels.map((m, i) => ({ month: monthNames[i], value: paymentsByMonth.get(m) }));
+
   const recentActions = await db
     .prepare(
       `SELECT a.*, u.name AS admin_name FROM admin_actions a
@@ -5870,7 +5922,7 @@ app.get('/api/admin/stats', requireAdmin, async (req, res) => {
        ORDER BY a.id DESC LIMIT 8`
     )
     .all();
-  return res.json({ stats, roles, recentActions });
+  return res.json({ stats, roles, recentActions, signups, revenueSeries });
 });
 
 app.get('/api/admin/activity', requireAdmin, async (req, res) => {
@@ -6708,14 +6760,10 @@ app.patch('/api/admin/subscriptions/:id', requireAdmin, async (req, res) => {
 
 // Registration options are configurable data, so professions and
 // qualifications can change without an app update.
-app.get('/api/registration/options', (req, res) => {
-  res.set('Cache-Control', 'public, max-age=300');
-  return res.json({
-    professions: REGISTRATION.professions,
-    workplaceTypes: REGISTRATION.workplaceTypes,
-    experienceLevels: REGISTRATION.experienceLevels,
-    states: REGISTRATION.states
-  });
+app.get('/api/registration/options', async (req, res) => {
+  res.set('Cache-Control', 'public, max-age=60');
+  const options = await getRegistrationOptions();
+  return res.json(options);
 });
 
 // Searchable professionals directory. Private contact details are never
@@ -6812,6 +6860,45 @@ app.get('/api/directory', requireAuth, async (req, res, next) => {
   } catch (error) {
     return next(error);
   }
+});
+
+// Admin-managed registration options (professions, qualifications, workplace types).
+app.get('/api/admin/registration-options', requireAdmin, async (req, res) => {
+  const options = await getRegistrationOptions();
+  return res.json(options);
+});
+
+app.put('/api/admin/registration-options', requireAdmin, async (req, res) => {
+  const body = req.body || {};
+  const professions = Array.isArray(body.professions) ? body.professions : null;
+  if (!professions) {
+    return res.status(400).json({ error: 'professions must be an array.' });
+  }
+  const cleaned = professions
+    .map((item) => ({
+      id: String(item && item.id ? item.id : '').trim().toLowerCase().replace(/[^a-z0-9_]+/g, '_'),
+      label: String(item && item.label ? item.label : '').trim(),
+      role: String(item && item.role ? item.role : 'professional').trim(),
+      qualifications: Array.isArray(item && item.qualifications)
+        ? item.qualifications.map((q) => String(q).trim()).filter(Boolean)
+        : []
+    }))
+    .filter((item) => item.id && item.label);
+  const payload = {
+    professions: cleaned,
+    workplaceTypes: Array.isArray(body.workplaceTypes) ? body.workplaceTypes : (await getRegistrationOptions()).workplaceTypes,
+    experienceLevels: Array.isArray(body.experienceLevels) ? body.experienceLevels : (await getRegistrationOptions()).experienceLevels,
+    states: Array.isArray(body.states) ? body.states : (await getRegistrationOptions()).states
+  };
+  const value = JSON.stringify(payload);
+  const existing = await db.prepare('SELECT name FROM app_metadata WHERE name = ?').get('registration_options');
+  if (existing) {
+    await db.prepare('UPDATE app_metadata SET value = ? WHERE name = ?').run(value, 'registration_options');
+  } else {
+    await db.prepare('INSERT INTO app_metadata (name, value) VALUES (?, ?)').run('registration_options', value);
+  }
+  await logAdminAction(req, 'options.update', 'registration_options', null, `Updated ${cleaned.length} professions`);
+  return res.json(payload);
 });
 
 app.use('/api', async (req, res) => {
