@@ -6,6 +6,11 @@
   const API_BASE = (cfg.API_BASE_URL || '').replace(/\/+$/, '');
   const api = (path) => API_BASE + path;
 
+  const TOKEN_KEY = 'oc_admin_token';
+  function getAdminToken() { try { return sessionStorage.getItem(TOKEN_KEY) || ''; } catch (e) { return ''; } }
+  function setAdminToken(token) { try { if (token) sessionStorage.setItem(TOKEN_KEY, token); else sessionStorage.removeItem(TOKEN_KEY); } catch (e) { /* ignore */ } }
+  function clearAdminToken() { setAdminToken(''); }
+
   const PAGE_SIZE = 15;
   const state = {
     user: null,
@@ -35,12 +40,24 @@
   async function request(path, opts) {
     opts = opts || {};
     const headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
-    const res = await fetch(api(path), {
-      method: opts.method || 'GET',
-      headers,
-      credentials: 'include',
-      body: opts.body ? JSON.stringify(opts.body) : undefined
-    });
+    const token = getAdminToken();
+    if (token) headers['Authorization'] = 'Bearer ' + token;
+    const controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 25000) : null;
+    let res;
+    try {
+      res = await fetch(api(path), {
+        method: opts.method || 'GET',
+        headers,
+        credentials: 'include',
+        body: opts.body ? JSON.stringify(opts.body) : undefined,
+        signal: controller ? controller.signal : undefined
+      });
+    } catch (e) {
+      if (timer) clearTimeout(timer);
+      throw new Error('Network error: ' + (e && e.message ? e.message : 'request failed'));
+    }
+    if (timer) clearTimeout(timer);
     const text = await res.text();
     let json = null;
     try { json = JSON.parse(text); } catch (e) { /* non-json */ }
@@ -74,11 +91,12 @@
   }
 
   async function doLogin(email, password) {
-    const data = await request('/api/login', { method: 'POST', body: { email, password } });
+    const data = await request('/api/login', { method: 'POST', headers: { 'X-Client-Type': 'mobile' }, body: { email, password, client: 'mobile' } });
     if (!data || !data.user || !data.user.isAdmin) {
       try { await request('/api/logout', { method: 'POST' }); } catch (e) { /* ignore */ }
       throw new Error('This account is not an administrator.');
     }
+    if (data.token) setAdminToken(data.token);
     state.user = data.user;
     showShell();
     navigate('dashboard');
@@ -783,12 +801,13 @@
     const logout = document.querySelector('[data-admin-logout]');
     if (logout) logout.addEventListener('click', async () => {
       try { await request('/api/logout', { method: 'POST' }); } catch (e) { /* ignore */ }
+      clearAdminToken();
       state.user = null;
       showLogin();
     });
     request('/api/me').then((d) => {
       if (d && d.user && d.user.isAdmin) { state.user = d.user; showShell(); navigate('dashboard'); }
-      else showLogin();
-    }).catch(() => showLogin());
+      else { clearAdminToken(); showLogin(); }
+    }).catch(() => { clearAdminToken(); showLogin(); });
   });
 })();
