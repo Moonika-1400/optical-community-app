@@ -373,6 +373,29 @@ function allowedOriginsForRequest(req) {
   return origins;
 }
 
+// The separate Admin Panel runs on its own origin and may call only the
+// authentication, own-password and admin API paths. It never gains access to
+// the rest of the member API through its configured origin.
+function isAdminPanelOrigin(origin) {
+  if (!origin) return false;
+  try {
+    return ADMIN_PANEL_ORIGINS.has(new URL(origin).origin);
+  } catch {
+    return false;
+  }
+}
+
+function isAdminPanelPath(req) {
+  const route = req.path || '';
+  return (
+    route === '/api/login' ||
+    route === '/api/logout' ||
+    route === '/api/profile/password' ||
+    route === '/api/admin' ||
+    route.startsWith('/api/admin/')
+  );
+}
+
 // State-changing requests must be JSON and same-origin. Combined with the
 // SameSite=Lax session cookie this blocks common CSRF and form-based attacks.
 app.use(async (req, res, next) => {
@@ -416,7 +439,15 @@ app.use(async (req, res, next) => {
     // cookie-authenticated web surface.
     const isMobileOrigin = MOBILE_ORIGINS.has(parsedOrigin) && Boolean(bearerToken(req));
 
-    if (!allowedOrigins.has(parsedOrigin) && !isLoopbackDevelopmentOrigin && !isMobileOrigin) {
+    const isAdminPanelRequest =
+      ADMIN_PANEL_ORIGINS.has(parsedOrigin) && isAdminPanelPath(req);
+
+    if (
+      !allowedOrigins.has(parsedOrigin) &&
+      !isLoopbackDevelopmentOrigin &&
+      !isMobileOrigin &&
+      !isAdminPanelRequest
+    ) {
       return res.status(403).json({ error: 'Request origin is not allowed.' });
     }
   }
@@ -1703,25 +1734,25 @@ async function createSession(userId, remember) {
   return { token, remember, expiresAt };
 }
 
-function sessionCookieOptions(remember) {
+function sessionCookieOptions(remember, crossSite = false) {
   return {
     httpOnly: true,
-    secure: IS_PRODUCTION,
-    sameSite: 'lax',
+    secure: IS_PRODUCTION || crossSite,
+    sameSite: crossSite ? 'none' : 'lax',
     path: '/',
     maxAge: remember ? REMEMBER_DURATION_MS : SESSION_DURATION_MS
   };
 }
 
-function setSessionCookie(res, session) {
-  res.cookie(SESSION_COOKIE, session.token, sessionCookieOptions(session.remember));
+function setSessionCookie(res, session, crossSite = false) {
+  res.cookie(SESSION_COOKIE, session.token, sessionCookieOptions(session.remember, crossSite));
 }
 
-function clearSessionCookie(res) {
+function clearSessionCookie(res, crossSite = false) {
   res.clearCookie(SESSION_COOKIE, {
     httpOnly: true,
-    secure: IS_PRODUCTION,
-    sameSite: 'lax',
+    secure: IS_PRODUCTION || crossSite,
+    sameSite: crossSite ? 'none' : 'lax',
     path: '/'
   });
 }
@@ -2069,7 +2100,7 @@ app.post('/api/login', loginLimiter, async (req, res, next) => {
     }
 
     const session = await createSession(user.id, remember);
-    setSessionCookie(res, session);
+    setSessionCookie(res, session, isAdminPanelOrigin(req.get('origin')));
     res.set('Cache-Control', 'no-store');
 
     // Browsers keep using the cookie only, so the web response is unchanged.
@@ -2099,7 +2130,7 @@ app.post('/api/logout', async (req, res, next) => {
     }
     // Close the SSE streams that belonged to this session right away.
     if (session) realtime.closeSession(session.id);
-    clearSessionCookie(res);
+    clearSessionCookie(res, isAdminPanelOrigin(req.get('origin')));
     res.set('Cache-Control', 'no-store');
     return res.json({ ok: true });
   } catch (error) {
