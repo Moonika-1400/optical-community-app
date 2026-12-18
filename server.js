@@ -483,11 +483,15 @@ app.use(async (req, res, next) => {
   return next();
 });
 
-function createRateLimiter({ windowMs, max, message }) {
+function createRateLimiter({ windowMs, max, message, keyFn }) {
   const buckets = new Map();
   return function rateLimiter(req, res, next) {
     const now = Date.now();
-    const key = req.ip || req.socket.remoteAddress || 'unknown';
+    const key =
+      (typeof keyFn === 'function' ? keyFn(req) : '') ||
+      req.ip ||
+      req.socket.remoteAddress ||
+      'unknown';
     let bucket = buckets.get(key);
 
     if (!bucket || bucket.resetAt <= now) {
@@ -539,6 +543,13 @@ const adminLimiter = createRateLimiter({
   windowMs: 60 * 1000,
   max: 120,
   message: 'Too many administrative requests. Please try again later.'
+});
+const storyLimiter = createRateLimiter({
+  windowMs: 60 * 60 * 1000,
+  max: 20,
+  message: 'Too many story uploads. Please try again later.',
+  keyFn: (req) =>
+    req.user && req.user.id ? `user:${req.user.id}` : req.ip || req.socket.remoteAddress || ''
 });
 
 function normalizeEmail(value) {
@@ -5562,6 +5573,17 @@ app.patch('/api/live-classes/:id/questions/:questionId', requireAuth, async (req
 // ---------------------------------------------------------------------------
 
 const STORY_EXPIRY_MS = 24 * 60 * 60 * 1000;
+const STORY_MEDIA_PREFIX = '/uploads/chat/';
+const STORY_MIMES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'video/mp4',
+  'video/webm'
+]);
+const STORY_CLEANUP_ENABLED = process.env.STORY_CLEANUP_ENABLED === 'true';
+const STORY_CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
+let storyCleanupTimer = null;
 
 function storyExpired(expiresAt) {
   if (!expiresAt) return true;
@@ -5569,12 +5591,68 @@ function storyExpired(expiresAt) {
   return !Number.isFinite(t) || t <= Date.now();
 }
 
+// One audience rule for story feeds, views, viewers and media downloads.
+async function viewerCanSeeStory({ viewerId, viewerIsAdmin, authorId, authorIsPrivate, authorIsBlocked }) {
+  if (authorIsBlocked) return false;
+  if (viewerId === authorId || viewerIsAdmin) return true;
+  if (!authorIsPrivate) return true;
+  const connected = await db
+    .prepare(
+      "SELECT 1 FROM connections WHERE status = 'accepted' AND ((requester_id = ? AND receiver_id = ?) OR (requester_id = ? AND receiver_id = ?))"
+    )
+    .get(viewerId, authorId, authorId, viewerId);
+  return Boolean(connected);
+}
+
+// Remove a story media file only when no story, chat message or lesson material
+// still points at it. Missing files are treated as already cleaned up.
+async function removeStoryMediaIfUnused(mediaPath) {
+  if (typeof mediaPath !== 'string' || !mediaPath.startsWith(STORY_MEDIA_PREFIX)) return false;
+  const filename = mediaPath.slice(STORY_MEDIA_PREFIX.length);
+  if (!/^[A-Za-z0-9._-]+$/.test(filename)) return false;
+  const stillStory = await db.prepare('SELECT 1 AS used FROM stories WHERE media_path = ? LIMIT 1').get(mediaPath);
+  if (stillStory) return false;
+  const message = await db.prepare('SELECT 1 AS used FROM messages WHERE attachment_path = ? LIMIT 1').get(mediaPath);
+  if (message) return false;
+  const material = await db.prepare('SELECT 1 AS used FROM lessons WHERE material_path = ? LIMIT 1').get(mediaPath);
+  if (material) return false;
+  try {
+    await storage.remove(`chat/${filename}`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+let storyCleanupRunning = false;
+
+// Deletes expired story rows and their unused media. Safe to run again: a
+// second run finds no expired rows and ignores missing files.
+async function cleanupExpiredStories(now = new Date()) {
+  if (storyCleanupRunning) return { removed: 0 };
+  storyCleanupRunning = true;
+  let removed = 0;
+  try {
+    const rows = await db
+      .prepare('SELECT id, media_path FROM stories WHERE expires_at <= ?')
+      .all(now.toISOString());
+    for (const row of rows) {
+      await db.prepare('DELETE FROM stories WHERE id = ?').run(row.id);
+      await removeStoryMediaIfUnused(row.media_path);
+      removed += 1;
+    }
+  } finally {
+    storyCleanupRunning = false;
+  }
+  return { removed };
+}
+
 app.get('/api/stories', requireAuth, async (req, res) => {
   const now = new Date().toISOString();
   const rows = await db
     .prepare(
       `SELECT s.*, u.name AS author_name, u.profile_picture AS author_picture,
-              u.is_private AS author_is_private
+              u.is_private AS author_is_private, u.is_blocked AS author_is_blocked
        FROM stories s JOIN users u ON u.id = s.user_id
        WHERE u.is_blocked = 0 AND s.expires_at > ?
        ORDER BY s.created_at DESC LIMIT 200`
@@ -5582,18 +5660,14 @@ app.get('/api/stories', requireAuth, async (req, res) => {
     .all(now);
   const result = [];
   for (const row of rows) {
-    const isSelf = row.user_id === req.user.id;
-    const isAdmin = req.user.isAdmin;
-    const connected = isSelf || isAdmin
-      ? true
-      : Boolean(
-          await db
-            .prepare(
-              "SELECT 1 FROM connections WHERE status = 'accepted' AND ((requester_id = ? AND receiver_id = ?) OR (requester_id = ? AND receiver_id = ?))"
-            )
-            .get(req.user.id, row.user_id, row.user_id, req.user.id)
-        );
-    if (row.author_is_private && !isSelf && !isAdmin && !connected) continue;
+    const allowed = await viewerCanSeeStory({
+      viewerId: req.user.id,
+      viewerIsAdmin: Boolean(req.user.isAdmin),
+      authorId: row.user_id,
+      authorIsPrivate: Boolean(row.author_is_private),
+      authorIsBlocked: Boolean(row.author_is_blocked)
+    });
+    if (!allowed) continue;
     const viewed = await db
       .prepare('SELECT 1 FROM story_views WHERE story_id = ? AND viewer_id = ?')
       .get(row.id, req.user.id);
@@ -5617,14 +5691,24 @@ app.get('/api/stories', requireAuth, async (req, res) => {
   return res.json({ stories: result });
 });
 
-app.post('/api/stories', requireAuth, async (req, res, next) => {
+app.post('/api/stories', requireAuth, storyLimiter, async (req, res, next) => {
   try {
     const mediaInput = req.body?.media;
     if (typeof mediaInput !== 'string' || !mediaInput.startsWith('data:')) {
       return res.status(400).json({ error: 'Add a photo or short video.' });
     }
+    // Check the declared type before saving so unsupported files never create
+    // orphan files in storage.
+    const mimeMatch = /^data:([^;,]+);base64,/i.exec(mediaInput);
+    const declaredMime = mimeMatch ? mimeMatch[1].toLowerCase() : '';
+    if (!STORY_MIMES.has(declaredMime)) {
+      return res.status(400).json({
+        error: 'Stories support JPEG, PNG and WebP images, and MP4 and WebM videos only.'
+      });
+    }
     const attachment = await saveAttachmentDataUrl(mediaInput, { name: req.body?.name || '' });
     if (attachment.type !== 'image' && attachment.type !== 'video') {
+      await removeStoryMediaIfUnused(attachment.path);
       return res.status(400).json({ error: 'Stories support photos and short videos only.' });
     }
     const caption = optionalText(req.body?.caption, 300);
@@ -5648,6 +5732,9 @@ app.post('/api/stories', requireAuth, async (req, res, next) => {
       }
     });
   } catch (error) {
+    if (error && Number.isInteger(error.status) && error.status >= 400 && error.status < 500) {
+      return res.status(error.status).json({ error: error.message });
+    }
     return next(error);
   }
 });
@@ -5661,6 +5748,7 @@ app.delete('/api/stories/:id', requireAuth, async (req, res) => {
     return res.status(403).json({ error: 'You can only delete your own stories.' });
   }
   await db.prepare('DELETE FROM stories WHERE id = ?').run(id);
+  await removeStoryMediaIfUnused(row.media_path);
   return res.json({ ok: true });
 });
 
@@ -5668,16 +5756,20 @@ app.post('/api/stories/:id/view', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
   if (!Number.isFinite(id)) return res.status(404).json({ error: 'Story not found.' });
   const row = await db
-    .prepare('SELECT s.id, s.user_id, s.expires_at, u.is_private FROM stories s JOIN users u ON u.id = s.user_id WHERE s.id = ?')
+    .prepare(
+      `SELECT s.id, s.user_id, s.expires_at, u.is_private, u.is_blocked
+       FROM stories s JOIN users u ON u.id = s.user_id WHERE s.id = ?`
+    )
     .get(id);
   if (!row || storyExpired(row.expires_at)) return res.status(404).json({ error: 'Story not found.' });
-  // Enforce audience: private accounts' stories are only viewable by connections.
-  if (row.is_private && row.user_id !== req.user.id && !req.user.isAdmin) {
-    const connected = await db
-      .prepare("SELECT 1 FROM connections WHERE status = 'accepted' AND ((requester_id = ? AND receiver_id = ?) OR (requester_id = ? AND receiver_id = ?))")
-      .get(req.user.id, row.user_id, row.user_id, req.user.id);
-    if (!connected) return res.status(404).json({ error: 'Story not found.' });
-  }
+  const allowed = await viewerCanSeeStory({
+    viewerId: req.user.id,
+    viewerIsAdmin: Boolean(req.user.isAdmin),
+    authorId: row.user_id,
+    authorIsPrivate: Boolean(row.is_private),
+    authorIsBlocked: Boolean(row.is_blocked)
+  });
+  if (!allowed) return res.status(404).json({ error: 'Story not found.' });
   if (row.user_id === req.user.id) return res.json({ ok: true });
   await db
     .prepare(
@@ -5690,8 +5782,8 @@ app.post('/api/stories/:id/view', requireAuth, async (req, res) => {
 app.get('/api/stories/:id/viewers', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
   if (!Number.isFinite(id)) return res.status(404).json({ error: 'Story not found.' });
-  const row = await db.prepare('SELECT user_id FROM stories WHERE id = ?').get(id);
-  if (!row) return res.status(404).json({ error: 'Story not found.' });
+  const row = await db.prepare('SELECT user_id, expires_at FROM stories WHERE id = ?').get(id);
+  if (!row || storyExpired(row.expires_at)) return res.status(404).json({ error: 'Story not found.' });
   if (row.user_id !== req.user.id && !req.user.isAdmin) {
     return res.status(403).json({ error: 'Only the owner can see viewers.' });
   }
@@ -7006,8 +7098,29 @@ app.get('/uploads/:folder/:filename', requireAuth, async (req, res, next) => {
            WHERE l.material_path = ?
              AND (c.user_id = ? OR e.id IS NOT NULL OR ? = 1)`
         ).get(req.user.id, relativePath, req.user.id, req.user.isAdmin ? 1 : 0);
-        if (!material) return res.status(404).end();
-        if (material.material_name) storedName = material.material_name;
+        if (material) {
+          if (material.material_name) storedName = material.material_name;
+        } else {
+          // Stories share the chat/ key prefix. Use the same expiry and
+          // audience rules as the Stories API. Unauthorized requests get the
+          // same empty 404 as missing files.
+          const story = await db
+            .prepare(
+              `SELECT s.user_id, s.expires_at, u.is_private, u.is_blocked
+               FROM stories s JOIN users u ON u.id = s.user_id
+               WHERE s.media_path = ? LIMIT 1`
+            )
+            .get(relativePath);
+          if (!story || storyExpired(story.expires_at)) return res.status(404).end();
+          const allowed = await viewerCanSeeStory({
+            viewerId: req.user.id,
+            viewerIsAdmin: Boolean(req.user.isAdmin),
+            authorId: story.user_id,
+            authorIsPrivate: Boolean(story.is_private),
+            authorIsBlocked: Boolean(story.is_blocked)
+          });
+          if (!allowed) return res.status(404).end();
+        }
       } else {
         if (message.attachment_name) storedName = message.attachment_name;
         if (String(message.attachment_type) === 'audio') {
@@ -7104,6 +7217,22 @@ if (require.main === module) {
       process.exit(1);
     }
 
+    // Expired-story cleanup is opt-in and never runs automatically in
+    // production. Enable it for local/test use with STORY_CLEANUP_ENABLED=true.
+    if (STORY_CLEANUP_ENABLED && !IS_PRODUCTION) {
+      try {
+        await cleanupExpiredStories();
+      } catch {
+        console.error('Expired story cleanup failed.');
+      }
+      storyCleanupTimer = setInterval(() => {
+        cleanupExpiredStories().catch(() => {
+          console.error('Expired story cleanup failed.');
+        });
+      }, STORY_CLEANUP_INTERVAL_MS);
+      if (typeof storyCleanupTimer.unref === 'function') storyCleanupTimer.unref();
+    }
+
     server = app.listen(PORT, () => {
       console.log(`Optical Community is running at http://localhost:${PORT}`);
       console.log(`Environment: ${IS_PRODUCTION ? "production" : "development"}`);
@@ -7113,6 +7242,7 @@ if (require.main === module) {
 
     const shutdown = () => {
       clearInterval(realtimeSessionCheck);
+      if (storyCleanupTimer) clearInterval(storyCleanupTimer);
       realtime.stopHeartbeat();
       realtime.closeAll();
       const finish = async () => {
