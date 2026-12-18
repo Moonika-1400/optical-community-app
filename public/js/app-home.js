@@ -498,33 +498,59 @@
     if (document.querySelector('[data-story-composer]')) return;
     const restoreFocus = document.activeElement;
     const dialog = App.modal(`
-      <div class="oc-modal-head">
-        <div>
+      <div class="oc-modal-head story-composer-head">
+        <div class="story-composer-heading">
           <h2 id="storyComposerTitle">Add to your story</h2>
           <p class="oc-modal-text">Your story is visible for 24 hours. Images up to 3 MB, videos up to 8 MB.</p>
         </div>
-        <button type="button" class="story-composer-close" data-story-cancel aria-label="Close story composer">×</button>
+        <button type="button" class="story-composer-close" data-story-cancel aria-label="Close story composer"><span aria-hidden="true">×</span></button>
       </div>
-      <form data-story-form data-story-composer novalidate>
-        <input type="file" class="sr-only" accept="${STORY_ACCEPT}" data-story-file aria-label="Choose a photo or video">
-        <div class="story-choose-row">
-          <button type="button" class="btn btn-secondary" data-story-choose>Choose photo or video</button>
-          <span class="story-choose-hint" data-story-file-name>JPEG, PNG, WebP, MP4 or WebM</span>
+      <form class="story-composer-form" data-story-form data-story-composer novalidate>
+        <div class="story-composer-body">
+          <input type="file" class="sr-only" accept="${STORY_ACCEPT}" data-story-file aria-label="Choose a photo or video">
+          <div class="story-media-stage">
+            <div class="story-dropzone">
+              <button type="button" class="story-choose-btn" data-story-choose>
+                <span class="story-initial-visual" aria-hidden="true">
+                  <span class="story-initial-card story-initial-card-photo">
+                    <span class="story-initial-card-art">${icon.image}</span>
+                    <span class="story-initial-card-label">Photo</span>
+                  </span>
+                  <span class="story-initial-card story-initial-card-video">
+                    <span class="story-initial-card-art"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5-11-6.5Z"/></svg></span>
+                    <span class="story-initial-card-label">Video</span>
+                  </span>
+                </span>
+                <span class="story-choose-icon" aria-hidden="true">${icon.image}</span>
+                <span class="story-choose-copy">
+                  <strong data-story-choose-label>Choose a photo or video</strong>
+                  <span class="story-choose-hint" data-story-file-name>JPEG, PNG, WebP, MP4 or WebM</span>
+                  <span class="story-initial-helper">Select from your device</span>
+                </span>
+                <span class="story-choose-action" data-story-choose-action aria-hidden="true">Browse files</span>
+              </button>
+            </div>
+            <div class="story-preview" data-story-preview hidden></div>
+          </div>
+          <div class="story-field">
+            <div class="story-field-head">
+              <label for="storyCaption">Caption <span class="story-optional">Optional</span></label>
+              <span class="story-counter" data-story-caption-count>0 / ${STORY_CAPTION_MAX}</span>
+            </div>
+            <textarea id="storyCaption" name="caption" rows="3" maxlength="${STORY_CAPTION_MAX}" data-story-caption placeholder="Add a short caption…"></textarea>
+          </div>
+          <div class="story-upload" data-story-upload hidden>
+            <div class="story-upload-head">
+              <span class="story-upload-spinner" aria-hidden="true"></span>
+              <span class="story-upload-label" data-story-progress-label role="status">Uploading… 0%</span>
+            </div>
+            <progress class="story-progress" max="100" value="0" data-story-progress aria-label="Story upload progress"></progress>
+          </div>
+          <p class="story-form-error" role="alert" data-story-error hidden></p>
         </div>
-        <div class="story-preview" data-story-preview hidden></div>
-        <div class="story-field">
-          <label for="storyCaption">Caption <span class="story-optional">(optional)</span></label>
-          <textarea id="storyCaption" name="caption" rows="3" maxlength="${STORY_CAPTION_MAX}" data-story-caption placeholder="Add a short caption…"></textarea>
-          <span class="story-counter" data-story-caption-count>0 / ${STORY_CAPTION_MAX}</span>
-        </div>
-        <div class="story-upload" data-story-upload hidden>
-          <progress class="story-progress" max="100" value="0" data-story-progress aria-label="Story upload progress"></progress>
-          <span class="story-upload-label" data-story-progress-label role="status">Uploading… 0%</span>
-        </div>
-        <p class="story-form-error" role="alert" data-story-error hidden></p>
         <div class="story-composer-actions">
-          <button type="button" class="btn btn-ghost" data-story-cancel>Cancel</button>
-          <button type="submit" class="btn btn-primary" data-story-publish disabled>Publish story</button>
+          <button type="button" class="btn btn-ghost story-cancel-btn" data-story-cancel>Cancel</button>
+          <button type="submit" class="btn btn-primary story-share-btn" data-story-publish disabled>Share story</button>
         </div>
       </form>
     `);
@@ -536,6 +562,8 @@
     const fileInput = dialog.querySelector('[data-story-file]');
     const chooseBtn = dialog.querySelector('[data-story-choose]');
     const fileName = dialog.querySelector('[data-story-file-name]');
+    const chooseLabel = dialog.querySelector('[data-story-choose-label]');
+    const chooseAction = dialog.querySelector('[data-story-choose-action]');
     const preview = dialog.querySelector('[data-story-preview]');
     const captionInput = dialog.querySelector('[data-story-caption]');
     const captionCount = dialog.querySelector('[data-story-caption-count]');
@@ -546,7 +574,7 @@
     const publish = dialog.querySelector('[data-story-publish]');
     const defaultHint = 'JPEG, PNG, WebP, MP4 or WebM';
     let selectedFile = null;
-    let previewUrl = '';
+    let previewRequest = 0;
     let activeXhr = null;
     let uploading = false;
     let closed = false;
@@ -557,15 +585,16 @@
     }
 
     function clearPreview() {
-      if (previewUrl) {
-        URL.revokeObjectURL(previewUrl);
-        previewUrl = '';
-      }
+      previewRequest += 1;
       selectedFile = null;
       preview.innerHTML = '';
       preview.hidden = true;
+      preview.classList.remove('is-loading', 'is-video');
       fileInput.value = '';
       fileName.textContent = defaultHint;
+      chooseLabel.textContent = 'Choose a photo or video';
+      chooseAction.textContent = 'Browse files';
+      dialog.classList.remove('has-media');
       publish.disabled = true;
     }
 
@@ -580,10 +609,7 @@
         }
         activeXhr = null;
       }
-      if (previewUrl) {
-        URL.revokeObjectURL(previewUrl);
-        previewUrl = '';
-      }
+      previewRequest += 1;
       document.removeEventListener('keydown', onKeydown);
       App.closeModal();
       if (restoreFocus && restoreFocus.isConnected && typeof restoreFocus.focus === 'function') {
@@ -609,7 +635,9 @@
 
     chooseBtn.addEventListener('click', () => fileInput.click());
     captionInput.addEventListener('input', () => {
-      captionCount.textContent = `${captionInput.value.length} / ${STORY_CAPTION_MAX}`;
+      const length = captionInput.value.length;
+      captionCount.textContent = `${length} / ${STORY_CAPTION_MAX}`;
+      captionCount.classList.toggle('is-near-limit', length >= STORY_CAPTION_MAX - 30);
     });
     fileInput.addEventListener('change', () => {
       const file = fileInput.files && fileInput.files[0];
@@ -625,20 +653,38 @@
       clearPreview();
       selectedFile = file;
       fileName.textContent = `${file.name} · ${formatStorySize(file.size)}`;
-      previewUrl = URL.createObjectURL(file);
       const rule = STORY_FILE_RULES[String(file.type || '').toLowerCase()];
-      const node = document.createElement(rule.kind === 'video' ? 'video' : 'img');
-      node.src = previewUrl;
+      const requestId = previewRequest;
       if (rule.kind === 'video') {
-        node.muted = true;
-        node.playsInline = true;
-        node.controls = true;
-        node.preload = 'metadata';
+        const card = document.createElement('div');
+        card.className = 'story-video-preview';
+        const kind = String(file.type).toLowerCase() === 'video/webm' ? 'WebM' : 'MP4';
+        card.innerHTML = `<span class="story-video-play" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5-11-6.5Z"/></svg></span>
+          <strong>Video ready to share</strong>
+          <span>${kind} video · ${formatStorySize(file.size)}</span>`;
+        preview.classList.add('is-video');
+        preview.appendChild(card);
+        preview.hidden = false;
       } else {
+        const node = document.createElement('img');
         node.alt = 'Selected story preview';
+        preview.classList.add('is-loading');
+        preview.appendChild(node);
+        preview.hidden = false;
+        readStoryFile(file)
+          .then((dataUrl) => {
+            if (requestId !== previewRequest || closed) return;
+            node.src = dataUrl;
+            preview.classList.remove('is-loading');
+          })
+          .catch(() => {
+            if (requestId !== previewRequest || closed) return;
+            preview.classList.remove('is-loading');
+          });
       }
-      preview.appendChild(node);
-      preview.hidden = false;
+      dialog.classList.add('has-media');
+      chooseLabel.textContent = 'Change photo or video';
+      chooseAction.textContent = 'Replace';
       publish.disabled = false;
     });
 
@@ -654,8 +700,11 @@
       }
       uploading = true;
       setError('');
+      dialog.classList.add('is-uploading');
       publish.disabled = true;
+      publish.textContent = 'Sharing…';
       chooseBtn.disabled = true;
+      uploadBox.classList.remove('is-success');
       uploadBox.hidden = false;
       progress.value = 0;
       progressLabel.textContent = 'Uploading… 0%';
@@ -675,16 +724,26 @@
         );
         uploading = false;
         activeXhr = null;
-        closeComposer();
+        dialog.classList.remove('is-uploading');
+        dialog.classList.add('is-success');
+        uploadBox.classList.add('is-success');
+        progress.value = 100;
+        progressLabel.textContent = 'Story shared successfully.';
+        publish.textContent = 'Shared';
+        await new Promise((resolve) => window.setTimeout(resolve, 650));
+        if (!closed) closeComposer();
         App.toast('Story added.');
         await loadStories();
       } catch (error) {
         uploading = false;
         activeXhr = null;
         if (error && error.aborted) return;
+        dialog.classList.remove('is-uploading', 'is-success');
+        uploadBox.classList.remove('is-success');
         uploadBox.hidden = true;
         chooseBtn.disabled = false;
         publish.disabled = false;
+        publish.textContent = 'Share story';
         const text = (error && error.message) || 'Could not add story.';
         setError(text);
         App.toast(text, 'error');
