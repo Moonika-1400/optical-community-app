@@ -784,14 +784,19 @@ button {
   background: #fff;
   border: 1px solid var(--line);
   border-radius: var(--radius);
+  max-width: 100%;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+  scrollbar-color: var(--ink-400) transparent;
+  box-shadow: inset -12px 0 12px -12px rgba(15, 23, 42, 0.12);
 }
 
 table.data {
   width: 100%;
   border-collapse: collapse;
   font-size: 0.84rem;
-  min-width: 640px;
+  min-width: 0;
 }
 
 table.data th {
@@ -812,6 +817,8 @@ table.data td {
   border-bottom: 1px solid var(--line-soft);
   vertical-align: middle;
   color: var(--ink-700);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 table.data tr:last-child td {
@@ -1269,3 +1276,33 @@ table.data td strong {
 .admin-modal-card { max-width: 620px; margin: 0 auto; }
 .admin-modal-actions { margin-top: 12px; text-align: right; }
 .admin-toast { background: #0f172a; color: #fff; padding: 8px 12px; border-radius: 8px; margin: 6px 0; font-size: 13px; }
+
+/* --------------------------------------------------------------------------
+   Responsive table improvements
+   -------------------------------------------------------------------------- */
+
+@media (max-width: 760px) {
+  .table-wrap {
+    border-radius: 12px;
+  }
+
+  table.data {
+    font-size: 0.8rem;
+  }
+
+  table.data th,
+  table.data td {
+    padding: 8px 10px;
+    white-space: normal;
+  }
+
+  .row-actions {
+    gap: 8px;
+    justify-content: flex-start;
+  }
+
+  .btn-sm {
+    min-height: 36px;
+    padding: 8px 12px;
+  }
+}
