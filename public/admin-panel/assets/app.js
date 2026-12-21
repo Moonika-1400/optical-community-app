@@ -337,17 +337,38 @@
               }
               await request('/api/admin/users/' + id, { method: 'PATCH', body: { action: btn.dataset.blocked === '1' ? 'unblock' : 'block' } });
             } else if (action === 'suspend') {
-              const entered = window.prompt('Reason for suspension (optional):');
+              const user = users.find((item) => String(item.id) === String(id));
+              const name = user && user.name ? ' "' + user.name + '"' : '';
+              const entered = window.prompt('Reason for suspension' + name + ' (optional):');
               if (entered === null) return;
               const reason = entered || '';
+              const message = 'Suspend' + name + '? All sessions for this user will end, and the user will not be able to log in. The reason will be sent to the user.';
+              if (!window.confirm(message)) return;
               await request('/api/admin/users/' + id, { method: 'PATCH', body: { action: 'suspend', reason } });
             } else if (action === 'toggle-trainer') {
-              await request('/api/admin/users/' + id, { method: 'PATCH', body: { action: btn.dataset.approved === '1' ? 'revoke_trainer' : 'approve_trainer' } });
+              const user = users.find((item) => String(item.id) === String(id));
+              const name = user && user.name ? ' "' + user.name + '"' : '';
+              const approve = btn.dataset.approved !== '1';
+              const message = approve
+                ? 'Approve trainer access for' + name + '? This allows the user to create courses and live classes.'
+                : 'Revoke trainer approval from' + name + '? The user can no longer create courses or live classes. Existing content stays.';
+              if (!window.confirm(message)) return;
+              await request('/api/admin/users/' + id, { method: 'PATCH', body: { action: approve ? 'approve_trainer' : 'revoke_trainer' } });
             } else if (action === 'verify-profession') {
-              const prof = window.prompt('Verified profession id (e.g. optometrist):');
+              const user = users.find((item) => String(item.id) === String(id));
+              const name = user && user.name ? ' "' + user.name + '"' : '';
+              const entered = window.prompt('Verified profession id for' + name + ' (e.g. optometrist):');
+              if (entered === null) return;
+              const prof = entered.trim();
               if (!prof) return;
+              const message = 'Verify profession "' + prof + '" for' + name + '? This replaces any existing verified profession.';
+              if (!window.confirm(message)) return;
               await request('/api/admin/users/' + id, { method: 'PATCH', body: { action: 'verify_profession', profession: prof } });
             } else if (action === 'unverify-profession') {
+              const user = users.find((item) => String(item.id) === String(id));
+              const name = user && user.name ? ' "' + user.name + '"' : '';
+              const message = 'Remove profession verification from' + name + '? The user will no longer count as verified for restricted job applications.';
+              if (!window.confirm(message)) return;
               await request('/api/admin/users/' + id, { method: 'PATCH', body: { action: 'unverify_profession' } });
             } else if (action === 'grant-admin') {
               const user = users.find((item) => String(item.id) === String(id));
