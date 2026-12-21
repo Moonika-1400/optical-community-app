@@ -499,14 +499,29 @@
       html += '<button type="button" class="btn btn-primary btn-sm" id="jobFilterApply">Apply</button>';
       html += '<button type="button" class="btn btn-ghost btn-sm" id="jobFilterReset">Reset</button>';
       html += '</div>';
-      html += table(['Title', 'Company', 'Status', 'Actions'], pageJobs.map((j) => [
-        escapeHtml(j.title), escapeHtml(j.companyName || (j.author && j.author.name) || ''), escapeHtml(j.effectiveStatus || j.status),
-        '<button class="btn btn-secondary btn-sm" data-action="job-approve" data-id="' + j.id + '">Approve</button> ' +
-        '<button class="btn btn-secondary btn-sm" data-action="job-reject" data-id="' + j.id + '">Reject</button> ' +
-        '<button class="btn btn-secondary btn-sm" data-action="job-close" data-id="' + j.id + '">Close</button> ' +
-        '<button class="btn btn-secondary btn-sm" data-action="job-remove" data-id="' + j.id + '">Remove</button> ' +
-        '<button class="btn btn-secondary btn-sm" data-action="job-restore" data-id="' + j.id + '">Restore</button>'
-      ]));
+      html += table(['Title', 'Company', 'Status', 'Deadline', 'Actions'], pageJobs.map((j) => {
+        const effectiveStatus = j.effectiveStatus || j.status;
+        const deadline = j.deadline ? escapeHtml(j.deadline) : 'No deadline';
+        const buttons = [];
+        if (effectiveStatus === 'pending') {
+          buttons.push('<button class="btn btn-secondary btn-sm" data-action="job-approve" data-id="' + j.id + '">Approve</button>');
+          buttons.push('<button class="btn btn-secondary btn-sm" data-action="job-reject" data-id="' + j.id + '">Reject</button>');
+        }
+        if (effectiveStatus === 'active') {
+          buttons.push('<button class="btn btn-secondary btn-sm" data-action="job-close" data-id="' + j.id + '">Close</button>');
+        }
+        if (effectiveStatus === 'closed' || effectiveStatus === 'removed') {
+          buttons.push('<button class="btn btn-secondary btn-sm" data-action="job-restore" data-id="' + j.id + '">Restore</button>');
+        }
+        if (effectiveStatus === 'active' || effectiveStatus === 'pending' || effectiveStatus === 'closed') {
+          buttons.push('<button class="btn btn-secondary btn-sm" data-action="job-remove" data-id="' + j.id + '">Remove</button>');
+        }
+        return [
+          escapeHtml(j.title), escapeHtml(j.companyName || (j.author && j.author.name) || ''), escapeHtml(effectiveStatus),
+          deadline + (effectiveStatus === 'expired' ? ' <strong>(expired)</strong>' : ''),
+          buttons.join(' ')
+        ];
+      }));
       html += pager('jobs', page, jobs.length, (nextPage) => { state.pages.jobs = nextPage; renderSection('jobs'); });
       main.innerHTML = html;
 
@@ -522,24 +537,46 @@
         renderSection('jobs');
       };
 
+      const successMessages = {
+        approve: 'Job approved.',
+        reject: 'Job rejected.',
+        close: 'Job closed.',
+        restore: 'Job restored.',
+        remove: 'Job removed.'
+      };
       main.querySelectorAll('[data-action]').forEach((btn) => {
         btn.addEventListener('click', async () => {
+          if (btn.disabled || btn.dataset.busy === '1') return;
           const id = btn.dataset.id;
           const action = btn.dataset.action === 'job-approve' ? 'approve' :
             btn.dataset.action === 'job-reject' ? 'reject' :
             btn.dataset.action === 'job-close' ? 'close' :
             btn.dataset.action === 'job-remove' ? 'remove' : 'restore';
-          if (action === 'remove') {
-            const job = jobs.find((item) => String(item.id) === String(id));
-            const title = job && job.title ? ' "' + job.title + '"' : '';
-            const message = 'Remove job post' + title + '? It will be hidden from users and stop accepting new applications. Restoring it later will make it active, not pending.';
-            if (!window.confirm(message)) return;
+          const job = jobs.find((item) => String(item.id) === String(id));
+          const title = job && job.title ? ' "' + job.title + '"' : '';
+          let message = '';
+          if (action === 'approve') {
+            message = 'Approve job' + title + '? The job becomes active. It can appear in public listings if it is not expired, and it can accept new applications. The owner will be notified.';
+          } else if (action === 'reject') {
+            message = 'Reject job' + title + '? The job becomes closed and is hidden from public listings. It stops accepting new applications. Existing applications remain. The owner will be notified that it was not approved.';
+          } else if (action === 'close') {
+            message = 'Close job' + title + '? The job is hidden from public listings and stops accepting new applications. Existing applications remain. The owner will be notified. You can restore it later.';
+          } else if (action === 'restore') {
+            message = 'Restore job' + title + '? The job becomes active, not pending. It can appear in public listings if it is not expired, and it accepts new applications again. The owner will be notified.';
+          } else {
+            message = 'Remove job post' + title + '? It will be hidden from users and stop accepting new applications. Restoring it later will make it active, not pending.';
           }
+          if (!window.confirm(message)) return;
+          btn.disabled = true;
+          btn.dataset.busy = '1';
           try {
             await request('/api/admin/jobs/' + id, { method: 'PATCH', body: { action } });
-            toast('Done.');
+            toast(successMessages[action]);
             renderSection('jobs');
-          } catch (e) { toast(e.message); }
+          } catch (e) { toast(e.message); } finally {
+            btn.dataset.busy = '';
+            btn.disabled = false;
+          }
         });
       });
     }).catch((e) => { main.innerHTML = '<p class="field-error">' + escapeHtml(e.message) + '</p>'; });
