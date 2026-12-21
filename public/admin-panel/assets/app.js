@@ -391,6 +391,34 @@
     }).catch((e) => { main.innerHTML = '<p class="field-error">' + escapeHtml(e.message) + '</p>'; });
   }
 
+  function orgJobAccessBadge(status) {
+    const raw = status === null || status === undefined || status === '' ? 'none' : String(status);
+    const key = raw.toLowerCase();
+    const labels = { none: 'None', pending: 'Pending', approved: 'Approved', rejected: 'Rejected', revoked: 'Revoked', suspended: 'Suspended' };
+    const classes = { none: 'badge-grey', pending: 'badge-amber', approved: 'badge-green', rejected: 'badge-red', revoked: 'badge-red', suspended: 'badge-amber' };
+    return '<span class="badge ' + (classes[key] || 'badge-grey') + '">' + escapeHtml(labels[key] || raw) + '</span>';
+  }
+
+  function orgAccountBadge(isBlocked) {
+    return isBlocked
+      ? '<span class="badge badge-red">Blocked</span>'
+      : '<span class="badge badge-green">Active</span>';
+  }
+
+  function formatAdminDate(value) {
+    if (value === null || value === undefined) return 'Not set';
+    const text = String(value).trim();
+    if (!text) return 'Not set';
+    const normalized = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(text) ? text.replace(' ', 'T') + 'Z' : text;
+    const date = new Date(normalized);
+    if (Number.isNaN(date.getTime())) return text;
+    try {
+      return new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle: 'short' }).format(date);
+    } catch (e) {
+      return date.toISOString();
+    }
+  }
+
   async function renderOrganizations(main) {
     const f = state.filters.organizations;
     const params = new URLSearchParams();
@@ -400,82 +428,144 @@
       const orgs = d.organizations || [];
       const page = state.pages.organizations;
       const pageOrgs = pageSlice(orgs, page);
+      const adminId = state.user && state.user.id !== undefined && state.user.id !== null ? String(state.user.id) : '';
+      const roleOptions = [['company', 'Company'], ['trainer', 'Trainer'], ['recruiter', 'Recruiter']];
+      const permissionActions = {
+        none: ['approve'],
+        pending: ['approve', 'revoke'],
+        approved: ['revoke'],
+        rejected: ['approve'],
+        revoked: ['approve'],
+        suspended: ['approve']
+      };
       let html = '<div class="toolbar">';
       html += '<label class="field"><span>Search</span><input type="search" id="orgSearch" value="' + escapeHtml(f.search) + '"></label>';
       html += '<label class="field"><span>Role</span><select id="orgRole">' +
         '<option value="">All organization roles</option>' +
-        ['company','trainer','recruiter'].map((role) => '<option value="' + role + '"' + (f.role === role ? ' selected' : '') + '>' + escapeHtml(role) + '</option>').join('') +
+        roleOptions.map(([role, label]) => '<option value="' + role + '"' + (f.role === role ? ' selected' : '') + '>' + escapeHtml(label) + '</option>').join('') +
         '</select></label>';
       html += '<button type="button" class="btn btn-primary btn-sm" id="orgFilterApply">Apply</button>';
       html += '<button type="button" class="btn btn-ghost btn-sm" id="orgFilterReset">Reset</button>';
       html += '</div>';
-      html += table(['Account', 'Role', 'Organization', 'Job access', 'Jobs', 'Actions'], pageOrgs.map((o) => [
-        escapeHtml(o.name || ''), escapeHtml(o.roleLabel || o.role), escapeHtml(o.organizationName || ''),
-        escapeHtml(o.permissionStatus || 'none'), escapeHtml((o.activeJobs || 0) + ' active / ' + (o.totalJobs || 0) + ' total'),
-        '<button class="btn btn-secondary btn-sm" data-action="org-details" data-id="' + o.id + '">Details</button> ' +
-        '<button class="btn btn-secondary btn-sm" data-action="perm-approve" data-id="' + o.id + '">Approve jobs</button> ' +
-        '<button class="btn btn-secondary btn-sm" data-action="perm-revoke" data-id="' + o.id + '">Revoke jobs</button> ' +
-        (o.isBlocked ? '<button class="btn btn-secondary btn-sm" data-action="unblock-org" data-id="' + o.id + '">Unblock</button>' : '<button class="btn btn-secondary btn-sm" data-action="block-org" data-id="' + o.id + '">Block</button>')
-      ]));
+      html += table(['Account', 'Role', 'Organization', 'Job access', 'Account status', 'Jobs', 'Actions'], pageOrgs.map((o) => {
+        const statusKey = String(o.permissionStatus || 'none').toLowerCase();
+        const isSelf = adminId !== '' && String(o.id) === adminId;
+        const buttons = ['<button class="btn btn-secondary btn-sm" data-action="org-details" data-id="' + o.id + '">Details</button>'];
+        (permissionActions[statusKey] || []).forEach((permissionAction) => {
+          if (permissionAction === 'approve') {
+            buttons.push('<button class="btn btn-secondary btn-sm" data-action="perm-approve" data-id="' + o.id + '">Approve jobs</button>');
+          } else {
+            buttons.push('<button class="btn btn-secondary btn-sm" data-action="perm-revoke" data-id="' + o.id + '">Revoke jobs</button>');
+          }
+        });
+        if (o.isBlocked) {
+          buttons.push('<button class="btn btn-secondary btn-sm" data-action="unblock-org" data-id="' + o.id + '">Unblock</button>');
+        } else if (!isSelf) {
+          buttons.push('<button class="btn btn-secondary btn-sm" data-action="block-org" data-id="' + o.id + '">Block</button>');
+        }
+        return [
+          escapeHtml(o.name || ''), escapeHtml(o.roleLabel || o.role || ''), escapeHtml(o.organizationName || ''),
+          orgJobAccessBadge(o.permissionStatus), orgAccountBadge(Boolean(o.isBlocked)),
+          escapeHtml((o.activeJobs || 0) + ' active / ' + (o.totalJobs || 0) + ' total'),
+          buttons.join(' ')
+        ];
+      }));
       html += pager('organizations', page, orgs.length, (nextPage) => { state.pages.organizations = nextPage; renderSection('organizations'); });
       main.innerHTML = html;
 
-      $('#orgFilterApply').onclick = () => {
+      const applyOrgFilters = () => {
         state.filters.organizations.search = $('#orgSearch').value.trim();
         state.filters.organizations.role = $('#orgRole').value;
         state.pages.organizations = 1;
         renderSection('organizations');
       };
+      $('#orgFilterApply').onclick = applyOrgFilters;
+      $('#orgSearch').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          applyOrgFilters();
+        }
+      });
       $('#orgFilterReset').onclick = () => {
         state.filters.organizations = { search: '', role: '' };
         state.pages.organizations = 1;
         renderSection('organizations');
       };
 
+      const successMessages = {
+        'perm-approve': 'Job publishing approved.',
+        'perm-revoke': 'Job publishing revoked.',
+        'block-org': 'Account blocked.',
+        'unblock-org': 'Account unblocked.'
+      };
       main.querySelectorAll('[data-action]').forEach((btn) => {
         btn.addEventListener('click', async () => {
+          const row = btn.closest('tr');
+          const rowButtons = row ? Array.from(row.querySelectorAll('[data-action]')) : [btn];
+          if (rowButtons.some((item) => item.disabled || item.dataset.busy === '1')) return;
           const id = btn.dataset.id;
           const action = btn.dataset.action;
+          const org = orgs.find((item) => String(item.id) === String(id));
+          if (action === 'org-details') {
+            if (!org) return;
+            openModal(
+              '<div class="admin-modal">' +
+              '<h2>Organization details</h2>' +
+              table(['Field', 'Value'], [
+                ['Name', escapeHtml(org.name || 'Not set')], ['Email', escapeHtml(org.email || 'Not set')],
+                ['Phone', escapeHtml(org.phone || 'Not set')], ['Role', escapeHtml(org.roleLabel || org.role || 'Not set')],
+                ['Organization', escapeHtml(org.organizationName || 'Not set')], ['Company size', escapeHtml(org.companySize || 'Not set')],
+                ['Founded', escapeHtml(org.founded || 'Not set')], ['Website', escapeHtml(org.website || 'Not set')],
+                ['Location', escapeHtml(org.location || 'Not set')],
+                ['Account status', orgAccountBadge(Boolean(org.isBlocked))],
+                ['Job access', orgJobAccessBadge(org.permissionStatus)],
+                ['Job limit', escapeHtml(org.jobLimit === null || org.jobLimit === undefined || org.jobLimit === '' ? 'Not set' : org.jobLimit)],
+                ['Job permission note', escapeHtml(org.note || 'Not set')],
+                ['Permission requested', escapeHtml(formatAdminDate(org.requestedAt))],
+                ['Permission reviewed', escapeHtml(formatAdminDate(org.reviewedAt))],
+                ['Active jobs', escapeHtml(org.activeJobs || 0)], ['Total jobs', escapeHtml(org.totalJobs || 0)],
+                ['Courses', escapeHtml(org.courseCount || 0)],
+                ['Created', escapeHtml(formatAdminDate(org.createdAt))]
+              ]) +
+              '<div class="admin-modal-actions"><button type="button" class="btn btn-secondary" data-close-modal>Close</button></div>' +
+              '</div>'
+            );
+            return;
+          }
+          if (!successMessages[action]) return;
+          const orgName = org && (org.organizationName || org.name) ? ' "' + (org.organizationName || org.name) + '"' : '';
+          let message = '';
+          if (action === 'perm-approve') {
+            const statusKey = org ? String(org.permissionStatus || 'none').toLowerCase() : 'none';
+            message = 'Approve job publishing for' + orgName + '? This grants job-publishing access.' +
+              (statusKey === 'none' ? ' The default active job limit is 5.' : '') +
+              ' The owner will be notified.';
+          } else if (action === 'perm-revoke') {
+            message = 'Revoke job publishing for' + orgName + '? Publishing permission will be revoked. All active and pending jobs will be closed. Existing applications will remain. Approving permission again will not automatically reopen closed jobs.';
+          } else if (action === 'block-org') {
+            message = 'Block account' + orgName + '? This account will lose access, and all current sessions for this user will end. The owner\'s jobs will be hidden from public listings while the account is blocked. The owner will be notified.';
+          } else if (action === 'unblock-org') {
+            message = 'Unblock account' + orgName + '? Account access will be restored. Eligible active jobs may become visible again. The owner will be notified.';
+          }
+          if (!window.confirm(message)) return;
+          rowButtons.forEach((item) => {
+            item.disabled = true;
+            item.dataset.busy = '1';
+          });
           try {
-            if (action === 'org-details') {
-              const org = orgs.find((item) => String(item.id) === String(id));
-              if (!org) return;
-              openModal(
-                '<div class="admin-modal">' +
-                '<h2>Organization details</h2>' +
-                table(['Field', 'Value'], [
-                  ['Name', escapeHtml(org.name)], ['Email', escapeHtml(org.email)], ['Role', escapeHtml(org.roleLabel || org.role)],
-                  ['Organization', escapeHtml(org.organizationName || '')], ['Company size', escapeHtml(org.companySize || '')],
-                  ['Founded', escapeHtml(org.founded || '')], ['Website', escapeHtml(org.website || '')],
-                  ['Location', escapeHtml(org.location || '')], ['Job access', escapeHtml(org.permissionStatus || 'none')],
-                  ['Active jobs', escapeHtml(org.activeJobs || 0)], ['Total jobs', escapeHtml(org.totalJobs || 0)],
-                  ['Courses', escapeHtml(org.courseCount || 0)], ['Created', escapeHtml(org.createdAt || '')]
-                ]) +
-                '<div class="admin-modal-actions"><button type="button" class="btn btn-secondary" data-close-modal>Close</button></div>' +
-                '</div>'
-              );
-            } else if (action === 'perm-approve') {
-              await request('/api/admin/job-permissions/' + id, { method: 'PATCH', body: { action: 'approve' } });
-            } else if (action === 'perm-revoke') {
-              const org = orgs.find((item) => String(item.id) === String(id));
-              const orgName = org && (org.organizationName || org.name) ? ' "' + (org.organizationName || org.name) + '"' : '';
-              const message = 'Revoke job publishing for' + orgName + '? All active and pending jobs will be closed and will not automatically reopen when permission is restored.';
-              if (!window.confirm(message)) return;
-              await request('/api/admin/job-permissions/' + id, { method: 'PATCH', body: { action: 'revoke' } });
-            } else if (action === 'block-org') {
-              const org = orgs.find((item) => String(item.id) === String(id));
-              const orgName = org && (org.organizationName || org.name) ? ' "' + (org.organizationName || org.name) + '"' : '';
-              const message = 'Block organization' + orgName + '? This restricts account access. All current sessions for this user will end, and the user must log in again after unblocking.';
-              if (!window.confirm(message)) return;
-              await request('/api/admin/users/' + id, { method: 'PATCH', body: { action: 'block' } });
-            } else if (action === 'unblock-org') {
-              await request('/api/admin/users/' + id, { method: 'PATCH', body: { action: 'unblock' } });
+            if (action === 'perm-approve' || action === 'perm-revoke') {
+              await request('/api/admin/job-permissions/' + id, { method: 'PATCH', body: { action: action === 'perm-approve' ? 'approve' : 'revoke' } });
+            } else {
+              await request('/api/admin/users/' + id, { method: 'PATCH', body: { action: action === 'block-org' ? 'block' : 'unblock' } });
             }
-            if (action !== 'org-details') {
-              toast('Done.');
-              renderSection('organizations');
-            }
-          } catch (e) { toast(e.message); }
+            toast(successMessages[action]);
+            renderSection('organizations');
+          } catch (e) { toast(e.message); } finally {
+            rowButtons.forEach((item) => {
+              item.dataset.busy = '';
+              item.disabled = false;
+            });
+          }
         });
       });
     }).catch((e) => { main.innerHTML = '<p class="field-error">' + escapeHtml(e.message) + '</p>'; });
