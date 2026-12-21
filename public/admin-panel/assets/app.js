@@ -429,7 +429,7 @@
       const page = state.pages.organizations;
       const pageOrgs = pageSlice(orgs, page);
       const adminId = state.user && state.user.id !== undefined && state.user.id !== null ? String(state.user.id) : '';
-      const roleOptions = [['company', 'Company'], ['trainer', 'Trainer'], ['recruiter', 'Recruiter']];
+      const roleOptions = [['company', 'Company'], ['shop_owner', 'Optical Shop Owner'], ['trainer', 'Trainer'], ['recruiter', 'Recruiter']];
       const permissionActions = {
         none: ['approve'],
         pending: ['approve', 'revoke'],
@@ -447,6 +447,14 @@
       html += '<button type="button" class="btn btn-primary btn-sm" id="orgFilterApply">Apply</button>';
       html += '<button type="button" class="btn btn-ghost btn-sm" id="orgFilterReset">Reset</button>';
       html += '</div>';
+      const total = Number.isFinite(Number(d && d.total)) && Number(d.total) >= 0
+        ? Number(d.total)
+        : orgs.length;
+      const truncated = d && d.truncated === true;
+      const countLine = truncated
+        ? 'Showing the first 300 of ' + escapeHtml(String(total)) + ' matching organizations.'
+        : escapeHtml(String(total)) + ' matching organizations.';
+      html += '<p>' + countLine + '</p>';
       html += table(['Account', 'Role', 'Organization', 'Job access', 'Account status', 'Jobs', 'Actions'], pageOrgs.map((o) => {
         const statusKey = String(o.permissionStatus || 'none').toLowerCase();
         const isSelf = adminId !== '' && String(o.id) === adminId;
