@@ -329,9 +329,17 @@
           const action = btn.dataset.action;
           try {
             if (action === 'toggle-block') {
+              if (btn.dataset.blocked !== '1') {
+                const user = users.find((item) => String(item.id) === String(id));
+                const name = user && user.name ? ' "' + user.name + '"' : '';
+                const message = 'Block' + name + '? This restricts account access. All current sessions for this user will end, and the user must log in again after unblocking.';
+                if (!window.confirm(message)) return;
+              }
               await request('/api/admin/users/' + id, { method: 'PATCH', body: { action: btn.dataset.blocked === '1' ? 'unblock' : 'block' } });
             } else if (action === 'suspend') {
-              const reason = window.prompt('Reason for suspension (optional):') || '';
+              const entered = window.prompt('Reason for suspension (optional):');
+              if (entered === null) return;
+              const reason = entered || '';
               await request('/api/admin/users/' + id, { method: 'PATCH', body: { action: 'suspend', reason } });
             } else if (action === 'toggle-trainer') {
               await request('/api/admin/users/' + id, { method: 'PATCH', body: { action: btn.dataset.approved === '1' ? 'revoke_trainer' : 'approve_trainer' } });
@@ -342,8 +350,16 @@
             } else if (action === 'unverify-profession') {
               await request('/api/admin/users/' + id, { method: 'PATCH', body: { action: 'unverify_profession' } });
             } else if (action === 'grant-admin') {
+              const user = users.find((item) => String(item.id) === String(id));
+              const name = user && user.name ? ' "' + user.name + '"' : '';
+              const message = 'Grant administrator access to' + name + '? This gives full Admin Dashboard access. All current sessions for this user will end, and the user must log in again.';
+              if (!window.confirm(message)) return;
               await request('/api/admin/users/' + id, { method: 'PATCH', body: { action: 'grant_admin' } });
             } else if (action === 'revoke-admin') {
+              const user = users.find((item) => String(item.id) === String(id));
+              const name = user && user.name ? ' "' + user.name + '"' : '';
+              const message = 'Remove administrator access from' + name + '? This removes Admin Dashboard access. All current sessions for this user will end, and the user must log in again.';
+              if (!window.confirm(message)) return;
               await request('/api/admin/users/' + id, { method: 'PATCH', body: { action: 'revoke_admin' } });
             }
             toast('Done.');
@@ -420,8 +436,16 @@
             } else if (action === 'perm-approve') {
               await request('/api/admin/job-permissions/' + id, { method: 'PATCH', body: { action: 'approve' } });
             } else if (action === 'perm-revoke') {
+              const org = orgs.find((item) => String(item.id) === String(id));
+              const orgName = org && (org.organizationName || org.name) ? ' "' + (org.organizationName || org.name) + '"' : '';
+              const message = 'Revoke job publishing for' + orgName + '? All active and pending jobs will be closed and will not automatically reopen when permission is restored.';
+              if (!window.confirm(message)) return;
               await request('/api/admin/job-permissions/' + id, { method: 'PATCH', body: { action: 'revoke' } });
             } else if (action === 'block-org') {
+              const org = orgs.find((item) => String(item.id) === String(id));
+              const orgName = org && (org.organizationName || org.name) ? ' "' + (org.organizationName || org.name) + '"' : '';
+              const message = 'Block organization' + orgName + '? This restricts account access. All current sessions for this user will end, and the user must log in again after unblocking.';
+              if (!window.confirm(message)) return;
               await request('/api/admin/users/' + id, { method: 'PATCH', body: { action: 'block' } });
             } else if (action === 'unblock-org') {
               await request('/api/admin/users/' + id, { method: 'PATCH', body: { action: 'unblock' } });
@@ -484,6 +508,12 @@
             btn.dataset.action === 'job-reject' ? 'reject' :
             btn.dataset.action === 'job-close' ? 'close' :
             btn.dataset.action === 'job-remove' ? 'remove' : 'restore';
+          if (action === 'remove') {
+            const job = jobs.find((item) => String(item.id) === String(id));
+            const title = job && job.title ? ' "' + job.title + '"' : '';
+            const message = 'Remove job post' + title + '? It will be hidden from users and stop accepting new applications. Restoring it later will make it active, not pending.';
+            if (!window.confirm(message)) return;
+          }
           try {
             await request('/api/admin/jobs/' + id, { method: 'PATCH', body: { action } });
             toast('Done.');
@@ -510,6 +540,10 @@
       btn.addEventListener('click', async () => {
         const id = btn.dataset.id;
         const action = btn.dataset.action === 'live-end' ? 'end' : 'cancel';
+        const cls = classes.find((c) => String(c.id) === String(id));
+        const title = cls && cls.title ? ' "' + cls.title + '"' : '';
+        const message = (action === 'end' ? 'End live class' : 'Cancel live class') + title + '? This is a terminal action and cannot be reversed.';
+        if (!window.confirm(message)) return;
         try {
           await request('/api/admin/live-classes/' + id, { method: 'PATCH', body: { action } });
           toast('Done.');
@@ -557,6 +591,15 @@
       btn.addEventListener('click', async () => {
         const id = btn.dataset.id;
         const action = btn.dataset.action === 'pay-paid' ? 'mark_paid' : btn.dataset.action === 'pay-refund' ? 'refund' : 'fail';
+        const payment = payments.find((p) => String(p.id) === String(id));
+        const user = payment && payment.userName ? ' for "' + payment.userName + '"' : '';
+        const plan = payment && (payment.planName || payment.plan) ? ' (' + (payment.planName || payment.plan) + ')' : '';
+        const message = action === 'mark_paid'
+          ? 'Mark payment as paid' + user + plan + '? The payment will be marked paid and an active 30-day subscription will be created or replaced.'
+          : action === 'refund'
+            ? 'Refund payment' + user + plan + '? The payment will be marked refunded and the matching subscription will be cancelled.'
+            : 'Mark payment as failed' + user + plan + '? The payment will be marked failed. This does not change the subscription.';
+        if (!window.confirm(message)) return;
         try {
           await request('/api/admin/payments/' + id, { method: 'PATCH', body: { action } });
           toast('Done.');
@@ -580,8 +623,16 @@
     main.querySelectorAll('[data-action]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const id = btn.dataset.id;
+        const subscription = subscriptions.find((s) => String(s.id) === String(id));
+        const user = subscription && subscription.userName ? ' for "' + subscription.userName + '"' : '';
+        const plan = subscription && (subscription.planName || subscription.plan) ? ' (' + (subscription.planName || subscription.plan) + ')' : '';
+        const activate = btn.dataset.action === 'sub-activate';
+        const message = activate
+          ? 'Activate subscription' + user + plan + '? Activation starts a new 30-day period from the current date and replaces the existing subscription period.'
+          : 'Cancel subscription' + user + plan + '? The subscription will be cancelled and the user will be notified.';
+        if (!window.confirm(message)) return;
         try {
-          await request('/api/admin/subscriptions/' + id, { method: 'PATCH', body: { action: btn.dataset.action === 'sub-activate' ? 'activate' : 'cancel' } });
+          await request('/api/admin/subscriptions/' + id, { method: 'PATCH', body: { action: activate ? 'activate' : 'cancel' } });
           toast('Done.');
           renderSection('subscriptions');
         } catch (e) { toast(e.message); }
