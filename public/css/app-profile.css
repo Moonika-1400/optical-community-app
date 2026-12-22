@@ -735,6 +735,62 @@
   }
 }
 
+/* Narrow desktop: keep the labelled header navigation compact so the desktop
+   search field has room for its placeholder at 981px and wider. */
+@media (min-width: 981px) and (max-width: 1260px) {
+  .app-header-inner {
+    gap: 8px;
+  }
+
+  .app-search {
+    width: auto;
+    min-width: 220px;
+    max-width: 320px;
+    flex: 1 1 220px;
+  }
+
+  .app-nav {
+    gap: 0;
+  }
+
+  .app-nav > a {
+    min-width: 40px;
+    padding: 0 3px;
+  }
+}
+
+@media (min-width: 981px) and (max-width: 1015px) {
+  .app-search input {
+    padding-left: 34px;
+    font-size: 0.78rem;
+  }
+}
+
+/* Tablet: the desktop search field is hidden here, so keep search reachable
+   with the same toggle and dropdown that phones use. */
+@media (min-width: 761px) and (max-width: 980px) {
+  .app-search-toggle {
+    display: grid;
+    flex-shrink: 0;
+  }
+
+  .app-header.search-open .app-search {
+    display: flex;
+    position: absolute;
+    top: 100%;
+    right: 16px;
+    left: 16px;
+    width: auto;
+    margin-top: 6px;
+    padding: 6px;
+    z-index: 130;
+    background: rgba(255, 255, 255, 0.98);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    box-shadow: 0 12px 30px rgba(8, 31, 59, 0.12);
+  }
+}
+
 @media (max-width: 760px) {
   body.app-page {
     padding-bottom: calc(78px + env(safe-area-inset-bottom, 0px));
