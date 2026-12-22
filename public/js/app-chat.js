@@ -40,6 +40,7 @@
 
   let pollTimer = null;
   let activeConversation = null;
+  let conversationLoadSeq = 0;
   let activeConversationType = 'direct';
   let lastMessageId = 0;
   let pendingAttachment = null;
@@ -736,7 +737,12 @@
       </div>`;
       return;
     }
-    list.innerHTML = conversationsCache.map(conversationItem).join('');
+    const orderedConversations = [...conversationsCache].sort((a, b) => {
+      const aTime = Date.parse(a && a.lastAt ? a.lastAt : 0) || 0;
+      const bTime = Date.parse(b && b.lastAt ? b.lastAt : 0) || 0;
+      return bTime - aTime;
+    });
+    list.innerHTML = orderedConversations.map(conversationItem).join('');
   }
 
   function renderThreadShell(conversation, messages) {
@@ -773,9 +779,11 @@
   }
 
   async function openConversation(id) {
+    const requestedId = Number(id);
+    const loadSeq = ++conversationLoadSeq;
     // A recording belongs to the thread it was started in.
     discardVoice();
-    activeConversation = Number(id);
+    activeConversation = requestedId;
     activeConversationType = 'direct';
     lastMessageId = 0;
     pendingAttachment = null;
@@ -786,6 +794,7 @@
     }
     try {
       const data = await App.api(`/api/chat/conversations/${id}/messages`);
+      if (loadSeq !== conversationLoadSeq || activeConversation !== requestedId) return;
       const messages = data.messages || [];
       lastMessageId = messages.length ? messages[messages.length - 1].id : 0;
       renderThreadShell(data.conversation, messages);
@@ -794,8 +803,10 @@
       // The messages above are on screen now, so they can be acknowledged.
       acknowledgeReceived(id, messages);
       await acknowledgeRead(id, lastMessageId);
+      if (loadSeq !== conversationLoadSeq || activeConversation !== requestedId) return;
       refreshReceipts(id);
       const list = await loadConversations();
+      if (loadSeq !== conversationLoadSeq || activeConversation !== requestedId) return;
       const current = list.find((conversation) => conversation.id === activeConversation);
       if (current) {
         const head = document.querySelector('.chat-thread-head strong');
@@ -804,7 +815,8 @@
       renderList();
       App.refreshUnread();
     } catch (error) {
-      if (thread) thread.innerHTML = `<div class="chat-empty">${App.esc(error.message)}</div>`;
+      if (loadSeq !== conversationLoadSeq || activeConversation !== requestedId) return;
+      if (thread) thread.innerHTML = `<div class="chat-empty" role="alert">${App.esc(error.message)}<div style="margin-top:8px;"><button type="button" class="btn btn-secondary btn-sm" data-chat-retry="${requestedId}" aria-label="Retry loading conversation">Retry</button></div></div>`;
     }
   }
 
@@ -1279,6 +1291,18 @@
       closeThread();
       return;
     }
+    const retry = event.target.closest('[data-chat-retry]');
+    if (retry && document.querySelector('[data-chat-thread]')) {
+      event.preventDefault();
+      if (retry.disabled) return;
+      const retryId = Number(retry.dataset.chatRetry);
+      if (!Number.isFinite(retryId)) return;
+      retry.disabled = true;
+      retry.textContent = 'Retrying…';
+      openConversation(retryId);
+      return;
+    }
+
     const item = event.target.closest('[data-conversation-id]');
     if (item && document.querySelector('[data-chat-thread]')) {
       event.preventDefault();
