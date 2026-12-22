@@ -102,6 +102,22 @@ body.modal-open {
   flex-basis: 34px;
 }
 
+.app-search-toggle {
+  display: none;
+  width: 40px;
+  height: 40px;
+  place-items: center;
+  color: var(--ink);
+  background: #eef4fb;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.app-search-toggle svg {
+  width: 18px;
+  height: 18px;
+}
+
 .app-search {
   position: relative;
   display: flex;

@@ -162,6 +162,34 @@
     return user;
   }
 
+  function setupMobileSearch() {
+    document.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-search-toggle]');
+      if (!button) return;
+      const header = button.closest('.app-header');
+      if (!header) return;
+      header.classList.toggle('search-open');
+      if (header.classList.contains('search-open')) {
+        const input = header.querySelector('.app-search input');
+        if (input) input.focus();
+      }
+    });
+
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      document.querySelectorAll('.app-header.search-open').forEach((header) => {
+        header.classList.remove('search-open');
+      });
+    });
+
+    document.addEventListener('click', (event) => {
+      const openHeader = document.querySelector('.app-header.search-open');
+      if (!openHeader) return;
+      if (openHeader.contains(event.target)) return;
+      openHeader.classList.remove('search-open');
+    });
+  }
+
   function setupLogout() {
     document.addEventListener('click', async (event) => {
       const button = event.target.closest('[data-logout]');
@@ -211,11 +239,27 @@
     });
   }
 
+  function setupDockMore() {
+    document.addEventListener('click', (event) => {
+      document.querySelectorAll('.app-dock-more[open]').forEach((menu) => {
+        if (!menu.contains(event.target)) menu.open = false;
+      });
+    });
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      document.querySelectorAll('.app-dock-more[open]').forEach((menu) => {
+        menu.open = false;
+      });
+    });
+  }
+
   function init() {
     registerServiceWorker();
     setupNavToggle();
     setupPasswordToggles();
     setupLogout();
+    setupMobileSearch();
+    setupDockMore();
     setCurrentYear();
     setupDateLabel();
     refreshAuthNav();

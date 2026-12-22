@@ -735,6 +735,9 @@ window.OCApp = window.OCApp || { pages: {}, state: {} };
     document.querySelectorAll('.post-menu[open]').forEach((menu) => {
       if (!menu.contains(event.target)) menu.open = false;
     });
+    document.querySelectorAll('.app-dock-more[open]').forEach((menu) => {
+      if (!menu.contains(event.target)) menu.open = false;
+    });
   });
 
   // ---------------------------------------------------------------------------
@@ -816,6 +819,11 @@ window.OCApp = window.OCApp || { pages: {}, state: {} };
       link.classList.toggle('is-active', isActive);
       if (isActive) link.setAttribute('aria-current', 'page');
       else link.removeAttribute('aria-current');
+    });
+    // Highlight the mobile "More" toggle when a secondary destination is active.
+    const secondary = ['jobs', 'learning', 'create', 'profile'];
+    document.querySelectorAll('.app-dock-more').forEach((menu) => {
+      menu.classList.toggle('is-active', secondary.includes(section));
     });
   }
 
