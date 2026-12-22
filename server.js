@@ -1431,7 +1431,7 @@ function publicNotification(row) {
 
 async function notificationUnreadCount(userId) {
   return (await db
-    .prepare('SELECT COUNT(*) AS count FROM notifications WHERE user_id = ? AND is_read = 0')
+    .prepare('SELECT COUNT(*) AS count FROM notifications WHERE user_id = ? AND COALESCE(is_read, 0) = 0')
     .get(userId)).count;
 }
 
@@ -3597,7 +3597,7 @@ app.get('/api/notifications/unread-count', requireAuth, async (req, res) => {
 });
 
 app.post('/api/notifications/read-all', requireAuth, async (req, res) => {
-  await db.prepare('UPDATE notifications SET is_read = 1, read_at = ? WHERE user_id = ? AND is_read = 0').run(
+  await db.prepare('UPDATE notifications SET is_read = 1, read_at = ? WHERE user_id = ? AND COALESCE(is_read, 0) = 0').run(
     new Date().toISOString(),
     req.user.id
   );

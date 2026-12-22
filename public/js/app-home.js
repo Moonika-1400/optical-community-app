@@ -1440,19 +1440,54 @@
     admin: { icon: '◆', tone: 'admin' }
   };
 
-  App.pages.notifications = async function notifications() {
-    App.loading('Loading notifications…');
-    let data;
-    try {
-      data = await App.api('/api/notifications');
-    } catch (error) {
-      App.error(error.message, () => App.pages.notifications({}));
+  let notificationsPageLoading = false;
+  let notificationsRefreshTimer = null;
+  let notificationsRefreshPending = false;
+
+  function scheduleNotificationsRefresh() {
+    if (document.hidden || window.location.pathname.replace(/\/+$/, '') !== '/notifications') {
       return;
     }
-    const list = data.notifications || [];
-    const unread = list.filter((item) => !item.isRead).length;
+    if (notificationsPageLoading) {
+      notificationsRefreshPending = true;
+      return;
+    }
+    if (notificationsRefreshTimer) return;
+    notificationsRefreshTimer = window.setTimeout(() => {
+      notificationsRefreshTimer = null;
+      if (document.hidden || window.location.pathname.replace(/\/+$/, '') !== '/notifications') {
+        return;
+      }
+      if (notificationsPageLoading) {
+        notificationsRefreshPending = true;
+        return;
+      }
+      App.pages.notifications({});
+    }, 150);
+  }
 
-    App.render(`<div class="narrow-layout">
+  App.pages.notifications = async function notifications() {
+    if (notificationsPageLoading) return;
+    notificationsPageLoading = true;
+    try {
+      App.loading('Loading notifications…');
+      let data;
+      let unreadCountData;
+      try {
+        [data, unreadCountData] = await Promise.all([
+          App.api('/api/notifications'),
+          App.api('/api/notifications/unread-count')
+        ]);
+      } catch (error) {
+        App.error(error.message, () => App.pages.notifications({}));
+        return;
+      }
+
+      const list = data.notifications || [];
+      const unread = Math.max(0, Number(unreadCountData && unreadCountData.count) || 0);
+      App.applyUnreadCounts({ notificationUnread: unread });
+
+      App.render(`<div class="narrow-layout">
       <div class="page-head-row">
         <div><h1>Notifications</h1><p>${unread ? `${unread} unread update${unread === 1 ? '' : 's'}` : 'You are all caught up.'}</p></div>
         ${unread ? '<button type="button" class="btn btn-secondary btn-sm" data-mark-all>Mark all as read</button>' : ''}
@@ -1488,59 +1523,96 @@
         }
       </section>
     </div>`);
-    document.title = 'Notifications — Optical Community';
+      document.title = 'Notifications — Optical Community';
 
-    document.querySelectorAll('[data-notification-id]').forEach((button) => {
-      button.addEventListener('click', async () => {
-        const id = button.dataset.notificationId;
-        const link = button.dataset.link;
-        try {
-          await App.api(`/api/notifications/${id}/read`, { method: 'POST', body: {} });
-          button.classList.remove('is-unread');
-          const dot = button.querySelector('.notif-dot');
-          if (dot) dot.remove();
-          App.refreshUnread();
-        } catch {
-          /* navigation still works */
-        }
-        if (link) window.location.assign(link);
-      });
-    });
-
-    const markAll = document.querySelector('[data-mark-all]');
-    if (markAll) {
-      markAll.addEventListener('click', async () => {
-        markAll.disabled = true;
-        try {
-          await App.api('/api/notifications/read-all', { method: 'POST', body: {} });
-          document.querySelectorAll('.notification.is-unread').forEach((item) => {
-            item.classList.remove('is-unread');
-            const dot = item.querySelector('.notif-dot');
+      document.querySelectorAll('[data-notification-id]').forEach((button) => {
+        button.addEventListener('click', async () => {
+          const id = button.dataset.notificationId;
+          const link = button.dataset.link;
+          button.disabled = true;
+          button.setAttribute('aria-busy', 'true');
+          try {
+            await App.api(`/api/notifications/${id}/read`, { method: 'POST', body: {} });
+            button.classList.remove('is-unread');
+            const dot = button.querySelector('.notif-dot');
             if (dot) dot.remove();
-          });
-          App.refreshUnread();
-          App.toast('All notifications marked as read.');
-        } catch (error) {
-          App.toast(error.message, 'error');
-          markAll.disabled = false;
-        }
+            try {
+              await App.refreshUnread();
+            } catch {
+              /* badge refresh is not critical */
+            }
+          } catch (error) {
+            button.disabled = false;
+            button.removeAttribute('aria-busy');
+            App.toast(error.message || 'Could not mark notification as read.', 'error');
+            if (link) {
+              try {
+                await App.refreshUnread();
+              } catch {
+                /* badge refresh is not critical */
+              }
+              window.location.assign(link);
+              return;
+            }
+            try {
+              await App.pages.notifications({});
+            } catch {
+              /* keep the current view available for retry */
+            }
+            return;
+          }
+          button.removeAttribute('aria-busy');
+          if (link) window.location.assign(link);
+        });
       });
+
+      const markAll = document.querySelector('[data-mark-all]');
+      if (markAll) {
+        markAll.addEventListener('click', async () => {
+          markAll.disabled = true;
+          markAll.setAttribute('aria-busy', 'true');
+          try {
+            await App.api('/api/notifications/read-all', { method: 'POST', body: {} });
+            document.querySelectorAll('.notification.is-unread').forEach((item) => {
+              item.classList.remove('is-unread');
+              const dot = item.querySelector('.notif-dot');
+              if (dot) dot.remove();
+            });
+            try {
+              await App.refreshUnread();
+            } catch {
+              /* badge refresh is not critical */
+            }
+            markAll.remove();
+            App.toast('All notifications marked as read.');
+          } catch (error) {
+            markAll.disabled = false;
+            App.toast(error.message, 'error');
+          } finally {
+            if (markAll.isConnected) markAll.removeAttribute('aria-busy');
+          }
+        });
+      }
+    } finally {
+      notificationsPageLoading = false;
+      if (notificationsRefreshPending) {
+        notificationsRefreshPending = false;
+        scheduleNotificationsRefresh();
+      }
     }
   };
 
-  let notificationsRefreshTimer = null;
   document.addEventListener('oc:realtime-event', (event) => {
     const detail = (event && event.detail) || {};
     if (detail.event !== 'notification:new') return;
     if (window.location.pathname.replace(/\/+$/, '') !== '/notifications') return;
     if (document.hidden) return;
-    if (notificationsRefreshTimer) window.clearTimeout(notificationsRefreshTimer);
-    notificationsRefreshTimer = window.setTimeout(() => {
-      notificationsRefreshTimer = null;
-      if (window.location.pathname.replace(/\/+$/, '') === '/notifications') {
-        App.pages.notifications({});
-      }
-    }, 150);
+    scheduleNotificationsRefresh();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    if (window.location.pathname.replace(/\/+$/, '') !== '/notifications') return;
+    scheduleNotificationsRefresh();
   });
 
   App.pages.notfound = async function notfound() {
