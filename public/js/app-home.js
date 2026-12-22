@@ -191,6 +191,7 @@
         await page();
       } catch (error) {
         App.toast(error.message, 'error');
+        button.disabled = false;
       }
     });
     return { done };

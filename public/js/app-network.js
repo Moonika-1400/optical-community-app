@@ -22,7 +22,8 @@
       action = `<a class="btn btn-secondary btn-sm" href="/profile/${person.id}">View profile</a>
         <button type="button" class="btn btn-ghost btn-sm" data-network-remove="${person.id}">Remove</button>`;
     } else if (status === 'pending_out') {
-      action = `<button type="button" class="btn btn-secondary btn-sm" disabled>Request sent</button>`;
+      action = `<button type="button" class="btn btn-secondary btn-sm" disabled>Request sent</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-network-cancel="${person.id}">Cancel</button>`;
     } else if (status === 'pending_in') {
       action = `<button type="button" class="btn btn-primary btn-sm" data-network-accept="${person.id}">Accept</button>
         <button type="button" class="btn btn-ghost btn-sm" data-network-decline="${person.id}">Decline</button>`;
@@ -46,7 +47,7 @@
 
   App.pages.network = async function network({ query }) {
     App.loading('Loading your network…');
-    const activeTab = ['discover', 'invitations', 'connections'].includes(query.get('tab'))
+    const activeTab = ['discover', 'sent', 'invitations', 'connections'].includes(query.get('tab'))
       ? query.get('tab')
       : 'discover';
     const search = query.get('search') || '';
@@ -68,6 +69,7 @@
     App.state.counts = counts;
 
     function peopleForTab() {
+      if (activeTab === 'sent') return allPeople.filter((p) => p.connectionStatus === 'pending_out');
       if (activeTab === 'invitations') return allPeople.filter((p) => p.connectionStatus === 'pending_in');
       if (activeTab === 'connections') return allPeople.filter((p) => p.connectionStatus === 'connected');
       return allPeople.filter((p) => p.connectionStatus !== 'connected' && p.connectionStatus !== 'pending_out');
@@ -78,17 +80,21 @@
       const grid = document.querySelector('[data-people-grid]');
       if (!list.length) {
         grid.innerHTML = App.empty({
-          icon: activeTab === 'invitations' ? '✉' : activeTab === 'connections' ? '🤝' : '🔎',
+          icon: activeTab === 'invitations' ? '✉' : activeTab === 'connections' ? '🤝' : activeTab === 'sent' ? '📤' : '🔎',
           title:
             activeTab === 'invitations'
               ? 'No pending invitations'
               : activeTab === 'connections'
                 ? 'No connections yet'
-                : 'No members match your search',
+                : activeTab === 'sent'
+                  ? 'No sent requests'
+                  : 'No members match your search',
           text:
             activeTab === 'discover'
               ? 'Try a different role or search term, or clear the filters.'
-              : 'Your future optical network starts with a connection request.'
+              : activeTab === 'sent'
+                ? 'Sent requests will appear here.'
+                : 'Your future optical network starts with a connection request.'
         });
         return;
       }
@@ -116,9 +122,10 @@
         </form>
 
         <div class="network-tabs" role="tablist" aria-label="Network views">
-          <a class="network-tab${activeTab === 'discover' ? ' is-active' : ''}" href="/network?tab=discover${search ? `&search=${encodeURIComponent(search)}` : ''}${role ? `&role=${role}` : ''}" role="tab">Discover</a>
-          <a class="network-tab${activeTab === 'invitations' ? ' is-active' : ''}" href="/network?tab=invitations" role="tab">Invitations${counts.incoming ? `<b>${counts.incoming}</b>` : ''}</a>
-          <a class="network-tab${activeTab === 'connections' ? ' is-active' : ''}" href="/network?tab=connections" role="tab">Connections<b>${counts.connections}</b></a>
+          <a class="network-tab${activeTab === 'discover' ? ' is-active' : ''}" data-network-tab="discover" href="/network?tab=discover${search ? `&search=${encodeURIComponent(search)}` : ''}${role ? `&role=${role}` : ''}" role="tab" aria-selected="${activeTab === 'discover'}">Discover</a>
+          <a class="network-tab${activeTab === 'sent' ? ' is-active' : ''}" data-network-tab="sent" href="/network?tab=sent${search ? `&search=${encodeURIComponent(search)}` : ''}${role ? `&role=${role}` : ''}" role="tab" aria-selected="${activeTab === 'sent'}">Sent${counts.outgoing ? `<b>${counts.outgoing}</b>` : ''}</a>
+          <a class="network-tab${activeTab === 'invitations' ? ' is-active' : ''}" data-network-tab="invitations" href="/network?tab=invitations${search ? `&search=${encodeURIComponent(search)}` : ''}${role ? `&role=${role}` : ''}" role="tab" aria-selected="${activeTab === 'invitations'}">Invitations${counts.incoming ? `<b>${counts.incoming}</b>` : ''}</a>
+          <a class="network-tab${activeTab === 'connections' ? ' is-active' : ''}" data-network-tab="connections" href="/network?tab=connections${search ? `&search=${encodeURIComponent(search)}` : ''}${role ? `&role=${role}` : ''}" role="tab" aria-selected="${activeTab === 'connections'}">Connections<b>${counts.connections}</b></a>
         </div>
       </section>
 
@@ -132,15 +139,19 @@
       button.disabled = true;
       try {
         await request();
-        const refreshed = await App.api('/api/network');
+        const refreshParams = new URLSearchParams();
+        if (search) refreshParams.set('search', search);
+        if (role) refreshParams.set('role', role);
+        const refreshed = await App.api(`/api/network?${refreshParams}`);
         allPeople.length = 0;
         allPeople.push(...(refreshed.people || []));
         App.state.counts = refreshed.counts;
-        const tabs = document.querySelectorAll('.network-tab');
-        if (tabs[1]) {
-          tabs[1].innerHTML = `Invitations${refreshed.counts.incoming ? `<b>${refreshed.counts.incoming}</b>` : ''}`;
-        }
-        if (tabs[2]) tabs[2].innerHTML = `Connections<b>${refreshed.counts.connections}</b>`;
+        const sentTab = document.querySelector('[data-network-tab="sent"]');
+        const invitationsTab = document.querySelector('[data-network-tab="invitations"]');
+        const connectionsTab = document.querySelector('[data-network-tab="connections"]');
+        if (sentTab) sentTab.innerHTML = `Sent${refreshed.counts.outgoing ? `<b>${refreshed.counts.outgoing}</b>` : ''}`;
+        if (invitationsTab) invitationsTab.innerHTML = `Invitations${refreshed.counts.incoming ? `<b>${refreshed.counts.incoming}</b>` : ''}`;
+        if (connectionsTab) connectionsTab.innerHTML = `Connections<b>${refreshed.counts.connections}</b>`;
         renderList();
         return true;
       } catch (error) {
@@ -185,6 +196,16 @@
         );
         return;
       }
+      const cancel = event.target.closest('[data-network-cancel]');
+      if (cancel) {
+        act(cancel, () =>
+          App.api(`/api/connections/${cancel.dataset.networkCancel}`, { method: 'DELETE' })
+        ).then((ok) => {
+          if (ok) App.toast('Connection request cancelled.');
+        });
+        return;
+      }
+
       const remove = event.target.closest('[data-network-remove]');
       if (remove) {
         App.confirm('Remove this connection? You can send a new request later.', {
