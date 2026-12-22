@@ -162,31 +162,36 @@
     return user;
   }
 
+  function setSearchOpen(header, open) {
+    header.classList.toggle('search-open', open);
+    const toggle = header.querySelector('[data-search-toggle]');
+    if (toggle) toggle.setAttribute('aria-expanded', String(open));
+  }
+
   function setupMobileSearch() {
+    document.querySelectorAll('[data-search-toggle]').forEach((toggle) => {
+      const header = toggle.closest('.app-header');
+      if (header) setSearchOpen(header, header.classList.contains('search-open'));
+    });
+
     document.addEventListener('click', (event) => {
       const button = event.target.closest('[data-search-toggle]');
       if (!button) return;
       const header = button.closest('.app-header');
       if (!header) return;
-      header.classList.toggle('search-open');
-      if (header.classList.contains('search-open')) {
+      const willOpen = !header.classList.contains('search-open');
+      setSearchOpen(header, willOpen);
+      if (willOpen) {
         const input = header.querySelector('.app-search input');
         if (input) input.focus();
       }
-    });
-
-    document.addEventListener('keydown', (event) => {
-      if (event.key !== 'Escape') return;
-      document.querySelectorAll('.app-header.search-open').forEach((header) => {
-        header.classList.remove('search-open');
-      });
     });
 
     document.addEventListener('click', (event) => {
       const openHeader = document.querySelector('.app-header.search-open');
       if (!openHeader) return;
       if (openHeader.contains(event.target)) return;
-      openHeader.classList.remove('search-open');
+      setSearchOpen(openHeader, false);
     });
   }
 
@@ -239,17 +244,39 @@
     });
   }
 
-  function setupDockMore() {
+  function closeMenu(menu, restoreFocus) {
+    if (!menu || !menu.open) return;
+    menu.open = false;
+    if (!restoreFocus) return;
+    const summary = menu.querySelector(':scope > summary');
+    if (summary) summary.focus({ preventScroll: true });
+  }
+
+  function setupMenus() {
     document.addEventListener('click', (event) => {
-      document.querySelectorAll('.app-dock-more[open]').forEach((menu) => {
+      document.querySelectorAll('.user-menu[open], .post-menu[open], .app-dock-more[open]').forEach((menu) => {
         if (!menu.contains(event.target)) menu.open = false;
       });
     });
+
     document.addEventListener('keydown', (event) => {
-      if (event.key !== 'Escape') return;
-      document.querySelectorAll('.app-dock-more[open]').forEach((menu) => {
-        menu.open = false;
-      });
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      const openMenus = Array.from(
+        document.querySelectorAll('.user-menu[open], .post-menu[open], .app-dock-more[open]')
+      );
+      const focusedMenu = openMenus.find((menu) => menu.contains(document.activeElement));
+      if (focusedMenu) {
+        closeMenu(focusedMenu, true);
+        return;
+      }
+      const openHeader = document.querySelector('.app-header.search-open');
+      if (openHeader) {
+        setSearchOpen(openHeader, false);
+        const toggle = openHeader.querySelector('[data-search-toggle]');
+        if (toggle) toggle.focus({ preventScroll: true });
+        return;
+      }
+      if (openMenus.length) closeMenu(openMenus[0], false);
     });
   }
 
@@ -259,7 +286,7 @@
     setupPasswordToggles();
     setupLogout();
     setupMobileSearch();
-    setupDockMore();
+    setupMenus();
     setCurrentYear();
     setupDateLabel();
     refreshAuthNav();

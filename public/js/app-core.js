@@ -180,24 +180,186 @@ window.OCApp = window.OCApp || { pages: {}, state: {} };
     </div>`;
   }
 
+  let modalTrigger = null;
+  let lastOutsideTrigger = null;
+  let lastModalFocus = null;
+  let modalTitleCounter = 0;
+
+  function isModalControlVisible(element) {
+    if (!element || !element.isConnected) return false;
+    if (element.hidden || element.closest('[hidden]') || element.disabled) return false;
+    if (element.getAttribute('aria-hidden') === 'true') return false;
+    const closedDetails = element.closest('details:not([open])');
+    if (closedDetails && closedDetails.querySelector(':scope > summary') !== element) return false;
+    const style = window.getComputedStyle(element);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    if (typeof element.checkVisibility === 'function' && !element.checkVisibility({ checkVisibilityCSS: true })) return false;
+    const rect = element.getBoundingClientRect();
+    return rect.width > 1 && rect.height > 1;
+  }
+
+  function activeDialog() {
+    if (!modalRoot || modalRoot.hidden) return null;
+    return modalRoot.querySelector('.oc-modal');
+  }
+
+  function dialogFocusable(dialog) {
+    return Array.from(
+      dialog.querySelectorAll(
+        'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+      )
+    ).filter(isModalControlVisible);
+  }
+
+  function focusDialogContainer(dialog) {
+    if (!dialog) return;
+    if (!dialog.hasAttribute('tabindex')) dialog.setAttribute('tabindex', '-1');
+    dialog.focus({ preventScroll: true });
+  }
+
+  function nameDialog(dialog) {
+    const heading = dialog.querySelector('.oc-modal-head h2, .oc-modal-head h1, .oc-modal-head h3, h1, h2, h3');
+    if (!heading) return;
+    let id = heading.id;
+    const owner = id ? document.getElementById(id) : null;
+    if (!id || (owner && owner !== heading)) {
+      do {
+        id = 'oc-modal-title-' + ++modalTitleCounter;
+      } while (document.getElementById(id));
+      heading.id = id;
+    }
+    dialog.setAttribute('aria-labelledby', id);
+  }
+
+  function initialModalFocus(dialog) {
+    const explicit = dialog.querySelector('[autofocus]');
+    if (isModalControlVisible(explicit)) return explicit;
+    const fields = Array.from(
+      dialog.querySelectorAll(
+        'input:not([type="hidden"]):not([type="file"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([disabled]), textarea:not([disabled]), select:not([disabled])'
+      )
+    ).filter((element) => isModalControlVisible(element) && element.getAttribute('tabindex') !== '-1');
+    if (fields.length) return fields[0];
+    const actions = Array.from(
+      dialog.querySelectorAll('.oc-modal-actions button:not([disabled]), .oc-modal-actions a[href]')
+    ).filter(isModalControlVisible);
+    return (
+      actions.find((element) => element.classList.contains('btn-secondary') && !element.matches('[data-confirm]')) ||
+      actions.find((element) => !element.matches('[data-confirm], .btn-danger, .danger-text, .icon-btn')) ||
+      null
+    );
+  }
+
+  document.addEventListener('click', (event) => {
+    if (!event.target || typeof event.target.closest !== 'function') return;
+    const trigger = event.target.closest('button, a[href], [role="button"], summary, input[type="submit"], input[type="button"]');
+    if (trigger && !trigger.closest('#modalRoot')) lastOutsideTrigger = trigger;
+  }, true);
+
   function openModal(html) {
     if (!modalRoot) return null;
+    const alreadyOpen = Boolean(activeDialog());
+    if (!alreadyOpen) {
+      const active = document.activeElement;
+      if (active && active !== document.body && active !== document.documentElement) {
+        modalTrigger = active;
+      } else {
+        modalTrigger = lastOutsideTrigger && lastOutsideTrigger.isConnected ? lastOutsideTrigger : null;
+      }
+    }
     modalRoot.hidden = false;
     modalRoot.innerHTML = `<div class="oc-modal-backdrop" data-modal-close></div>
-      <div class="oc-modal" role="dialog" aria-modal="true">${html}</div>`;
+      <div class="oc-modal" role="dialog" aria-modal="true" tabindex="-1">${html}</div>`;
     document.body.classList.add('modal-open');
     const dialog = modalRoot.querySelector('.oc-modal');
-    const focusable = dialog.querySelector('input, textarea, select, button');
-    if (focusable) window.setTimeout(() => focusable.focus(), 40);
+    lastModalFocus = null;
+    nameDialog(dialog);
+    if (!dialog.hasAttribute('aria-label') && !dialog.hasAttribute('aria-labelledby')) {
+      dialog.setAttribute('aria-label', 'Dialog');
+    }
+    const target = initialModalFocus(dialog);
+    window.setTimeout(() => {
+      if (!dialog.isConnected || modalRoot.hidden) return;
+      if (target && isModalControlVisible(target)) target.focus({ preventScroll: true });
+      else focusDialogContainer(dialog);
+    }, 40);
     return dialog;
+  }
+
+  function restoreModalFocus() {
+    let target = modalTrigger;
+    modalTrigger = null;
+    if (!target || typeof target.focus !== 'function') return;
+    if (target === document.body || target === document.documentElement) return;
+    if (!isModalControlVisible(target)) {
+      // Menu actions live inside a closed <details>; return focus to its summary.
+      const details = typeof target.closest === 'function' ? target.closest('details') : null;
+      const summary = details ? details.querySelector(':scope > summary') : null;
+      target = summary && isModalControlVisible(summary) ? summary : null;
+    }
+    if (target) target.focus();
   }
 
   function closeModal() {
     if (!modalRoot) return;
+    const hadModal = !modalRoot.hidden || modalRoot.innerHTML !== '';
     modalRoot.hidden = true;
     modalRoot.innerHTML = '';
     document.body.classList.remove('modal-open');
+    if (hadModal) restoreModalFocus();
   }
+
+  document.addEventListener('keydown', (event) => {
+    const dialog = activeDialog();
+    if (!dialog) return;
+    if (event.key === 'Escape') {
+      if (event.defaultPrevented) return;
+      event.preventDefault();
+      closeModal();
+      return;
+    }
+    if (event.key !== 'Tab') return;
+    const focusable = dialogFocusable(dialog);
+    const active = document.activeElement;
+    if (!focusable.length) {
+      event.preventDefault();
+      focusDialogContainer(dialog);
+      return;
+    }
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (!dialog.contains(active) || active === dialog) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+      return;
+    }
+    if (event.shiftKey && active === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && active === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  });
+
+  document.addEventListener('focusin', (event) => {
+    const dialog = activeDialog();
+    if (!dialog) {
+      lastModalFocus = null;
+      return;
+    }
+    if (dialog.contains(event.target)) {
+      if (event.target !== dialog) lastModalFocus = event.target;
+      return;
+    }
+    if (lastModalFocus && dialog.contains(lastModalFocus) && isModalControlVisible(lastModalFocus)) {
+      lastModalFocus.focus({ preventScroll: true });
+      return;
+    }
+    const focusable = dialogFocusable(dialog);
+    if (focusable.length) focusable[0].focus({ preventScroll: true });
+    else focusDialogContainer(dialog);
+  });
 
   function confirmDialog(message, { title = 'Please confirm', confirmLabel = 'Confirm', danger = true } = {}) {
     return new Promise((resolve) => {
@@ -726,19 +888,6 @@ window.OCApp = window.OCApp || { pages: {}, state: {} };
   }
 
   App.openReportModal = openReportModal;
-
-  // Close the account menu when clicking outside of it.
-  document.addEventListener('click', (event) => {
-    document.querySelectorAll('.user-menu[open]').forEach((menu) => {
-      if (!menu.contains(event.target)) menu.open = false;
-    });
-    document.querySelectorAll('.post-menu[open]').forEach((menu) => {
-      if (!menu.contains(event.target)) menu.open = false;
-    });
-    document.querySelectorAll('.app-dock-more[open]').forEach((menu) => {
-      if (!menu.contains(event.target)) menu.open = false;
-    });
-  });
 
   // ---------------------------------------------------------------------------
   // Notification badge
