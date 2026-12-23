@@ -15,6 +15,7 @@
   const state = {
     user: null,
     section: 'dashboard',
+    sidebarCountsLoaded: false,
     filters: {
       users: { search: '', role: '', status: '' },
       organizations: { search: '', role: '' },
@@ -90,6 +91,27 @@
     $('#adminShell').hidden = false;
   }
 
+  function setSidebarCount(key, value) {
+    const element = document.querySelector('[data-count="' + key + '"]');
+    if (element) element.textContent = Number.isFinite(Number(value)) ? String(Number(value)) : '0';
+  }
+
+  async function loadSidebarCounts() {
+    if (state.sidebarCountsLoaded) return;
+    try {
+      const statsData = await request('/api/admin/stats');
+      const organizationData = await request('/api/admin/organizations');
+      const stats = (statsData && statsData.stats) || {};
+      setSidebarCount('users', stats.users);
+      setSidebarCount('organizations', organizationData && organizationData.total);
+      setSidebarCount('jobs', stats.jobs);
+      setSidebarCount('moderation', stats.openReports);
+      state.sidebarCountsLoaded = true;
+    } catch (error) {
+      // Keep the default zero badges if counts cannot be loaded.
+    }
+  }
+
   async function doLogin(email, password) {
     const data = await request('/api/login', { method: 'POST', headers: { 'X-Client-Type': 'mobile' }, body: { email, password, client: 'mobile' } });
     if (!data || !data.user || !data.user.isAdmin) {
@@ -99,6 +121,7 @@
     if (data.token) setAdminToken(data.token);
     state.user = data.user;
     showShell();
+    loadSidebarCounts();
     navigate('dashboard');
   }
 
@@ -235,14 +258,14 @@
     const pendingApprovals = s.pendingApprovals || 0;
     let html = '<div class="page-head"><div><h2>Community overview</h2><p>Live statistics from the production database.</p></div></div>';
     html += '<div class="kpi-grid">';
-    html += '<div class="kpi-card"><h3>Active members</h3><p class="kpi-value">' + escapeHtml(activeMembers) + '</p><span class="kpi-delta is-up">+12 this month</span></div>';
-    html += '<div class="kpi-card"><h3>Open roles</h3><p class="kpi-value">' + escapeHtml(openJobs) + '</p><span class="kpi-delta is-up">+3 this week</span></div>';
-    html += '<div class="kpi-card"><h3>Course learners</h3><p class="kpi-value">' + escapeHtml(learners) + '</p><span class="kpi-delta is-up">+184 this month</span></div>';
-    html += '<div class="kpi-card"><h3>Revenue</h3><p class="kpi-value">' + escapeHtml(money(mrr)) + '</p><span class="kpi-delta is-flat">Sample subscription revenue</span></div>';
+    html += '<div class="kpi-card"><h3>Active members</h3><p class="kpi-value">' + escapeHtml(activeMembers) + '</p></div>';
+    html += '<div class="kpi-card"><h3>Open roles</h3><p class="kpi-value">' + escapeHtml(openJobs) + '</p></div>';
+    html += '<div class="kpi-card"><h3>Course learners</h3><p class="kpi-value">' + escapeHtml(learners) + '</p></div>';
+    html += '<div class="kpi-card"><h3>Revenue</h3><p class="kpi-value">' + escapeHtml(money(mrr)) + '</p><span class="kpi-delta is-flat">Total paid subscription revenue</span></div>';
     html += '</div>';
     html += '<div class="panel-grid">';
     html += '<section class="panel"><div class="panel-head"><div><h3>Member sign-ups</h3><small>Counts by month</small></div><div class="panel-head-actions"><span class="badge badge-amber">Live data</span></div></div>' + (signups.length ? barChart(signups) : '') + '</section>';
-    html += '<section class="panel"><div class="panel-head"><div><h3>Recurring revenue</h3><small>Last six months</small></div><div class="panel-head-actions"><span class="badge badge-amber">Live data</span></div></div>' + (revenueSeries.length ? areaChart(revenueSeries) : '') + '<div class="chart-legend"><span><i class="legend-swatch"></i>Subscription revenue</span></div></section>';
+    html += '<section class="panel"><div class="panel-head"><div><h3>Paid subscription revenue</h3><small>Last six months</small></div><div class="panel-head-actions"><span class="badge badge-amber">Live data</span></div></div>' + (revenueSeries.length ? areaChart(revenueSeries) : '') + '<div class="chart-legend"><span><i class="legend-swatch"></i>Paid subscription revenue</span></div></section>';
     html += '</div>';
     html += '<div class="panel-grid">';
     html += '<section class="panel"><div class="panel-head"><div><h3>Needs attention</h3><small>' + escapeHtml(pendingApprovals) + ' items awaiting a decision</small></div><div class="panel-head-actions"><button type="button" class="btn btn-secondary btn-sm" data-goto="moderation">Moderation</button></div></div>';
@@ -822,43 +845,19 @@
   async function renderReports(main) { return renderModeration(main); }
 
   async function renderActivity(main) {
-    const f = state.filters.activity;
-    const params = new URLSearchParams();
-    if (f.action) params.set('action', f.action);
-    if (f.targetType) params.set('targetType', f.targetType);
-    if (f.userId) params.set('userId', f.userId);
-    params.set('limit', '100');
-    request('/api/admin/activity?' + params.toString()).then((d) => {
-      const events = d.events || d.activity || d.items || [];
-      const page = state.pages.activity;
-      const pageEvents = pageSlice(events, page);
-      let html = '<div class="toolbar">';
-      html += '<label class="field"><span>Action</span><input type="text" id="activityAction" value="' + escapeHtml(f.action) + '" placeholder="user.block"></label>';
-      html += '<label class="field"><span>Target type</span><input type="text" id="activityTarget" value="' + escapeHtml(f.targetType) + '" placeholder="user"></label>';
-      html += '<label class="field"><span>User ID</span><input type="number" id="activityUser" value="' + escapeHtml(f.userId) + '"></label>';
-      html += '<button type="button" class="btn btn-primary btn-sm" id="activityApply">Apply</button>';
-      html += '<button type="button" class="btn btn-ghost btn-sm" id="activityReset">Reset</button>';
-      html += '</div>';
-      html += table(['When', 'Admin user', 'Action', 'Target', 'Details'], pageEvents.map((a) => [
-        escapeHtml(a.createdAt || ''), escapeHtml(a.user && a.user.name ? a.user.name : ''),
-        escapeHtml(a.action || ''), escapeHtml((a.targetType || '') + (a.targetId ? ' #' + a.targetId : '')),
+    const page = state.pages.activity;
+    request('/api/admin/actions').then((d) => {
+      const actions = d.actions || [];
+      const pageActions = pageSlice(actions, page);
+      let html = table(['When', 'Admin user', 'Action', 'Target', 'Details'], pageActions.map((a) => [
+        escapeHtml(a.createdAt || ''),
+        escapeHtml(a.adminName || ''),
+        escapeHtml(a.action || ''),
+        escapeHtml((a.targetType || '') + (a.targetId ? ' #' + a.targetId : '')),
         escapeHtml(a.details || '')
       ]));
-      html += pager('activity', page, events.length, (nextPage) => { state.pages.activity = nextPage; renderSection('activity'); });
+      html += pager('activity', page, actions.length, (nextPage) => { state.pages.activity = nextPage; renderSection('activity'); });
       main.innerHTML = html;
-
-      $('#activityApply').onclick = () => {
-        state.filters.activity.action = $('#activityAction').value.trim();
-        state.filters.activity.targetType = $('#activityTarget').value.trim();
-        state.filters.activity.userId = $('#activityUser').value.trim();
-        state.pages.activity = 1;
-        renderSection('activity');
-      };
-      $('#activityReset').onclick = () => {
-        state.filters.activity = { action: '', targetType: '', userId: '' };
-        state.pages.activity = 1;
-        renderSection('activity');
-      };
     }).catch((e) => { main.innerHTML = '<p class="field-error">' + escapeHtml(e.message) + '</p>'; });
   }
 
@@ -1039,7 +1038,7 @@
       showLogin();
     });
     request('/api/me').then((d) => {
-      if (d && d.user && d.user.isAdmin) { state.user = d.user; showShell(); navigate('dashboard'); }
+      if (d && d.user && d.user.isAdmin) { state.user = d.user; showShell(); loadSidebarCounts(); navigate('dashboard'); }
       else { clearAdminToken(); showLogin(); }
     }).catch(() => { clearAdminToken(); showLogin(); });
   });
