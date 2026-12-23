@@ -3577,7 +3577,9 @@ app.get('/api/notifications', requireAuth, async (req, res, next) => {
   const rows = await db
     .prepare(
       `SELECT n.*, u.name AS actor_name, u.role AS actor_role,
-              u.profile_picture AS actor_picture
+              u.profile_picture AS actor_picture,
+              (SELECT COUNT(*) FROM notifications un
+                WHERE un.user_id = n.user_id AND COALESCE(un.is_read, 0) = 0) AS unread_count
        FROM notifications n
        LEFT JOIN users u ON u.id = n.actor_id
        WHERE n.user_id = ?
@@ -3585,7 +3587,8 @@ app.get('/api/notifications', requireAuth, async (req, res, next) => {
     )
     .all(req.user.id);
   try {
-    return res.json({ notifications: rows.map(publicNotification) });
+    const unreadCount = rows.length ? Math.max(0, Number(rows[0].unread_count) || 0) : 0;
+    return res.json({ notifications: rows.map(publicNotification), unreadCount });
   } catch (error) {
     return next(error);
   }
@@ -3603,7 +3606,7 @@ app.post('/api/notifications/read-all', requireAuth, async (req, res) => {
   );
   realtime.send(req.user.id, 'notification:read', { all: true, count: 0 });
   realtime.send(req.user.id, 'notification:unread', { count: 0 });
-  return res.json({ ok: true });
+  return res.json({ ok: true, count: 0 });
 });
 
 app.post('/api/notifications/:id/read', requireAuth, async (req, res) => {
@@ -3614,7 +3617,7 @@ app.post('/api/notifications/:id/read', requireAuth, async (req, res) => {
   const count = await notificationUnreadCount(req.user.id);
   realtime.send(req.user.id, 'notification:read', { id, count });
   realtime.send(req.user.id, 'notification:unread', { count });
-  return res.json({ ok: true });
+  return res.json({ ok: true, count });
 });
 
 // ---------------------------------------------------------------------------

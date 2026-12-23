@@ -1444,6 +1444,22 @@
   let notificationsRefreshTimer = null;
   let notificationsRefreshPending = false;
 
+  function setNotificationsUnread(count) {
+    const value = Math.max(0, Number(count) || 0);
+    const summary = document.querySelector('[data-notifications-summary]');
+    if (!summary) return;
+    summary.textContent = value
+      ? `${value} unread update${value === 1 ? '' : 's'}`
+      : 'You are all caught up.';
+    App.applyUnreadCounts({ notificationUnread: value });
+    const markAll = document.querySelector('[data-mark-all]');
+    if (markAll) {
+      markAll.hidden = value === 0;
+      markAll.disabled = value === 0;
+      if (value === 0) markAll.removeAttribute('aria-busy');
+    }
+  }
+
   function scheduleNotificationsRefresh() {
     if (document.hidden || window.location.pathname.replace(/\/+$/, '') !== '/notifications') {
       return;
@@ -1472,25 +1488,24 @@
     try {
       App.loading('Loading notifications…');
       let data;
-      let unreadCountData;
       try {
-        [data, unreadCountData] = await Promise.all([
-          App.api('/api/notifications'),
-          App.api('/api/notifications/unread-count')
-        ]);
+        data = await App.api('/api/notifications');
       } catch (error) {
         App.error(error.message, () => App.pages.notifications({}));
         return;
       }
 
       const list = data.notifications || [];
-      const unread = Math.max(0, Number(unreadCountData && unreadCountData.count) || 0);
+      const unread =
+        data.unreadCount !== undefined
+          ? Math.max(0, Number(data.unreadCount) || 0)
+          : list.filter((item) => !item.isRead).length;
       App.applyUnreadCounts({ notificationUnread: unread });
 
       App.render(`<div class="narrow-layout">
       <div class="page-head-row">
-        <div><h1>Notifications</h1><p>${unread ? `${unread} unread update${unread === 1 ? '' : 's'}` : 'You are all caught up.'}</p></div>
-        ${unread ? '<button type="button" class="btn btn-secondary btn-sm" data-mark-all>Mark all as read</button>' : ''}
+        <div><h1>Notifications</h1><p data-notifications-summary>${unread ? `${unread} unread update${unread === 1 ? '' : 's'}` : 'You are all caught up.'}</p></div>
+        <button type="button" class="btn btn-secondary btn-sm" data-mark-all${unread ? '' : ' hidden disabled'}>Mark all as read</button>
       </div>
       <section class="feed-card notification-list">
         ${
@@ -1532,10 +1547,12 @@
           button.disabled = true;
           button.setAttribute('aria-busy', 'true');
           try {
-            await App.api(`/api/notifications/${id}/read`, { method: 'POST', body: {} });
+            const result = await App.api(`/api/notifications/${id}/read`, { method: 'POST', body: {} });
             button.classList.remove('is-unread');
             const dot = button.querySelector('.notif-dot');
             if (dot) dot.remove();
+            const remaining = document.querySelectorAll('.notification.is-unread').length;
+            setNotificationsUnread(result && result.count !== undefined ? result.count : remaining);
             try {
               await App.refreshUnread();
             } catch {
@@ -1572,18 +1589,18 @@
           markAll.disabled = true;
           markAll.setAttribute('aria-busy', 'true');
           try {
-            await App.api('/api/notifications/read-all', { method: 'POST', body: {} });
+            const result = await App.api('/api/notifications/read-all', { method: 'POST', body: {} });
             document.querySelectorAll('.notification.is-unread').forEach((item) => {
               item.classList.remove('is-unread');
               const dot = item.querySelector('.notif-dot');
               if (dot) dot.remove();
             });
+            setNotificationsUnread(result && result.count !== undefined ? result.count : 0);
             try {
               await App.refreshUnread();
             } catch {
               /* badge refresh is not critical */
             }
-            markAll.remove();
             App.toast('All notifications marked as read.');
           } catch (error) {
             markAll.disabled = false;
@@ -1604,10 +1621,21 @@
 
   document.addEventListener('oc:realtime-event', (event) => {
     const detail = (event && event.detail) || {};
-    if (detail.event !== 'notification:new') return;
-    if (window.location.pathname.replace(/\/+$/, '') !== '/notifications') return;
-    if (document.hidden) return;
-    scheduleNotificationsRefresh();
+    const data = detail.data || {};
+    const onNotificationsPage =
+      window.location.pathname.replace(/\/+$/, '') === '/notifications';
+    if (detail.event === 'notification:new') {
+      if (!onNotificationsPage || document.hidden) return;
+      if (data.notificationUnread !== undefined) {
+        setNotificationsUnread(data.notificationUnread);
+      }
+      scheduleNotificationsRefresh();
+      return;
+    }
+    if (detail.event === 'notification:read' || detail.event === 'notification:unread') {
+      if (!onNotificationsPage || document.hidden) return;
+      if (data.count !== undefined) setNotificationsUnread(data.count);
+    }
   });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) return;
