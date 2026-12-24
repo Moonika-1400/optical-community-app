@@ -200,7 +200,9 @@
             ${
               user.isBlocked
                 ? `<button class="btn btn-ghost btn-xs" data-admin-user="unblock" data-id="${user.id}">Unblock</button>`
-                : `<button class="btn btn-ghost btn-xs danger-text" data-admin-user="block" data-id="${user.id}">Block</button>`
+                : user.isAdmin
+                  ? ''
+                  : `<button class="btn btn-ghost btn-xs danger-text" data-admin-user="block" data-id="${user.id}">Block</button>`
             }
             ${
               user.verifiedProfession
@@ -383,6 +385,46 @@
   // Publisher access
   // ---------------------------------------------------------------------------
 
+  // Permitted decisions for each current permission status. These mirror the
+  // backend transitions, so the panel never offers a decision that returns 400.
+  const ACCESS_ACTIONS = {
+    none: ['approve'],
+    pending: ['approve', 'reject', 'suspend', 'revoke'],
+    approved: ['approve', 'reject', 'suspend', 'revoke'],
+    rejected: ['approve'],
+    revoked: ['approve'],
+    suspended: ['approve']
+  };
+
+  const ACCESS_ACTION_LABELS = {
+    approve: 'Approve / save limit',
+    reject: 'Reject',
+    suspend: 'Suspend',
+    revoke: 'Revoke'
+  };
+
+  const SIDE_EFFECT_LABELS = {
+    job_closure: 'closing active job posts',
+    notification: 'sending the owner notification'
+  };
+
+  function sideEffectNames(failedSideEffects) {
+    const list = Array.isArray(failedSideEffects) ? failedSideEffects : [];
+    return list.map((name) => SIDE_EFFECT_LABELS[name] || String(name).replace(/_/g, ' '));
+  }
+
+  function accessActionButtons(request) {
+    const status = String(request.status || 'none').toLowerCase();
+    const actions = ACCESS_ACTIONS[status] || [];
+    return actions
+      .map((action) => {
+        const style = action === 'approve' ? 'btn-primary' : 'btn-ghost';
+        const danger = action === 'revoke' ? ' danger-text' : '';
+        return `<button class="btn ${style} btn-xs${danger}" data-access-action="${action}" data-id="${request.userId}">${ACCESS_ACTION_LABELS[action]}</button>`;
+      })
+      .join('');
+  }
+
   async function renderAccess(query) {
     const status = query.get('status') || '';
     const params = new URLSearchParams();
@@ -428,10 +470,7 @@
                     <label class="limit-input">Limit
                       <input type="number" min="0" step="1" placeholder="Unlimited" value="${request.jobLimit === null ? '' : request.jobLimit}" data-limit-input aria-label="Active job posting limit">
                     </label>
-                    <button class="btn btn-primary btn-xs" data-access-action="approve" data-id="${request.userId}">Approve / save limit</button>
-                    <button class="btn btn-ghost btn-xs" data-access-action="reject" data-id="${request.userId}">Reject</button>
-                    <button class="btn btn-ghost btn-xs" data-access-action="suspend" data-id="${request.userId}">Suspend</button>
-                    <button class="btn btn-ghost btn-xs danger-text" data-access-action="revoke" data-id="${request.userId}">Revoke</button>
+                    ${accessActionButtons(request)}
                   </div>
                   <p class="form-help">Leave the limit blank for unlimited active job posts. Approving with 0 blocks new posts without revoking access.</p>
                 </article>`
@@ -460,7 +499,8 @@
       }
     } else {
       const labels = {
-        reject: 'Reject this publisher request?',
+        reject:
+          'Reject job publishing for this organization? Active and pending job posts will be closed. Existing applications will stay. The owner will be notified.',
         suspend: 'Suspend this organization’s publishing access? Its active jobs will be closed.',
         revoke: 'Revoke this organization’s publishing access? Its active jobs will be closed.'
       };
@@ -472,11 +512,21 @@
     }
     button.disabled = true;
     try {
-      await App.api(`/api/admin/job-permissions/${id}`, {
+      const data = await App.api(`/api/admin/job-permissions/${id}`, {
         method: 'PATCH',
         body: jobLimit === undefined ? { action } : { action, jobLimit }
       });
-      App.toast('Publisher access updated.');
+      if (data && data.partial === true) {
+        const names = sideEffectNames(data.failedSideEffects);
+        App.toast(
+          `Publisher access was saved, but these follow-up steps failed: ${
+            names.length ? names.join(', ') : 'an unnamed step'
+          }.`,
+          'error'
+        );
+      } else {
+        App.toast('Publisher access updated.');
+      }
       App.reloadRoute();
     } catch (error) {
       App.toast(error.message, 'error');

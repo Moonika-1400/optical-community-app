@@ -12,6 +12,7 @@ const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { test, before, after } = require('node:test');
+const Database = require('better-sqlite3');
 
 const ROOT = path.resolve(__dirname, '..');
 const SERVER_ENTRY = path.join(ROOT, 'server.js');
@@ -1543,6 +1544,804 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
     assert.ok(actions.json.actions.length >= 1);
   });
 
+  await t.test('admin accounts are protected from block and suspend', async () => {
+    // A second administrator is made from a synthetic member so the seeded
+    // admin stays usable for the other tests.
+    const grant = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'grant_admin' }
+    });
+    assert.equal(grant.status, 200);
+    assert.equal(grant.json.user.isAdmin, true);
+    const secondAdmin = await login(EMAILS.recruiter);
+
+    const blockAdmin = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'block' }
+    });
+    assert.equal(blockAdmin.status, 400);
+    assert.equal(blockAdmin.json.error, 'Revoke admin access before blocking this account.');
+
+    const suspendAdmin = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'suspend' }
+    });
+    assert.equal(suspendAdmin.status, 400);
+    assert.equal(suspendAdmin.json.error, 'Revoke admin access before blocking this account.');
+
+    // Self-protection still runs first for an administrator.
+    for (const action of ['block', 'suspend']) {
+      const selfAction = await api(`/api/admin/users/${ids.recruiter}`, {
+        method: 'PATCH',
+        cookie: secondAdmin,
+        body: { action }
+      });
+      assert.equal(selfAction.status, 400);
+      assert.equal(selfAction.json.error, 'You cannot apply this action to your own admin account.');
+    }
+
+    // A rejected action must leave the target account and its session intact.
+    const stillSignedIn = await api('/api/me', { cookie: secondAdmin });
+    assert.equal(stillSignedIn.status, 200);
+    assert.equal(stillSignedIn.json.user.isAdmin, true);
+    assert.equal(stillSignedIn.json.user.isBlocked, false);
+
+    // Another admin may still revoke admin access.
+    const revoke = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'revoke_admin' }
+    });
+    assert.equal(revoke.status, 200);
+    assert.equal(revoke.json.user.isAdmin, false);
+
+    // With admin access gone, the normal suspend rules apply again.
+    const suspendMember = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'suspend', reason: 'Automated test suspend' }
+    });
+    assert.equal(suspendMember.status, 200);
+    assert.equal(suspendMember.json.user.isBlocked, true);
+    assert.equal(suspendMember.json.user.isAdmin, false);
+
+    const deadSession = await api('/api/me', { cookie: secondAdmin });
+    assert.equal(deadSession.status, 401);
+
+    const restore = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'unblock' }
+    });
+    assert.equal(restore.status, 200);
+    assert.equal(restore.json.user.isBlocked, false);
+
+    // The suspended member was told about the moderation action.
+    const recruiterCookie = await login(EMAILS.recruiter);
+    const notifications = await api('/api/notifications', { cookie: recruiterCookie });
+    assert.equal(notifications.status, 200);
+    assert.ok(
+      notifications.json.notifications.some((item) => item.title === 'Your account was suspended')
+    );
+  });
+
+  await t.test('reapproving a job permission preserves the stored limit', async () => {
+    const decide = (body) =>
+      api(`/api/admin/job-permissions/${ids.recruiter}`, {
+        method: 'PATCH',
+        cookie: cookies.admin,
+        body
+      });
+    const recruiterCookie = await login(EMAILS.recruiter);
+    const latestApprovalNotice = async () => {
+      const notifications = await api('/api/notifications', { cookie: recruiterCookie });
+      assert.equal(notifications.status, 200);
+      const latest = notifications.json.notifications[0];
+      assert.equal(latest.title, 'Your job publishing access was approved');
+      return latest;
+    };
+
+    // A first-time publisher rejected before approval still gets the default 5.
+    const firstRequest = await api('/api/jobs/permission/request', {
+      method: 'POST',
+      cookie: recruiterCookie,
+      body: { note: 'First publishing request.' }
+    });
+    assert.equal(firstRequest.status, 201, firstRequest.text);
+    assert.equal(firstRequest.json.status, 'pending');
+    const firstReject = await decide({ action: 'reject' });
+    assert.equal(firstReject.status, 200, firstReject.text);
+    assert.equal(firstReject.json.permission.jobLimit, null);
+    const firstApprove = await decide({ action: 'approve' });
+    assert.equal(firstApprove.status, 200, firstApprove.text);
+    assert.equal(firstApprove.json.permission.jobLimit, 5);
+    assert.match((await latestApprovalNotice()).body, /limit is 5/);
+
+    // An explicit null means unlimited; reapproving an approved record keeps it.
+    const explicitNull = await decide({ action: 'approve', jobLimit: null });
+    assert.equal(explicitNull.status, 200);
+    assert.equal(explicitNull.json.permission.jobLimit, null);
+    const repeatApprove = await decide({ action: 'approve' });
+    assert.equal(repeatApprove.status, 200);
+    assert.equal(repeatApprove.json.permission.jobLimit, null);
+    assert.match((await latestApprovalNotice()).body, /unlimited active job posts/);
+
+    // An explicit numeric limit is used as given.
+    const numeric = await decide({ action: 'approve', jobLimit: 3 });
+    assert.equal(numeric.status, 200);
+    assert.equal(numeric.json.permission.jobLimit, 3);
+
+    // Reject, revoke and suspend preserve numeric limits. A supplied jobLimit
+    // on those actions must not change the stored value.
+    for (const action of ['reject', 'revoke', 'suspend']) {
+      const denied = await decide({ action, jobLimit: 9 });
+      assert.equal(denied.status, 200, `${action}: ${denied.text}`);
+      assert.equal(denied.json.permission.jobLimit, 3, `${action} must not change the stored limit`);
+      const approved = await decide({ action: 'approve' });
+      assert.equal(approved.status, 200, approved.text);
+      assert.equal(approved.json.permission.jobLimit, 3, `${action} reapproval preserves the limit`);
+      assert.match((await latestApprovalNotice()).body, /limit is 3/);
+    }
+
+    // Previously approved unlimited accounts remain unlimited after each denial.
+    const unlimitedReset = await decide({ action: 'approve', jobLimit: null });
+    assert.equal(unlimitedReset.status, 200);
+    for (const action of ['reject', 'revoke', 'suspend']) {
+      const denied = await decide({ action, jobLimit: 7 });
+      assert.equal(denied.status, 200, `${action}: ${denied.text}`);
+      assert.equal(denied.json.permission.jobLimit, null);
+      const approved = await decide({ action: 'approve' });
+      assert.equal(approved.status, 200, approved.text);
+      assert.equal(approved.json.permission.jobLimit, null);
+      assert.match((await latestApprovalNotice()).body, /unlimited active job posts/);
+    }
+
+    // Requesting approval again after a denial keeps the previous limit.
+    const limitFour = await decide({ action: 'approve', jobLimit: 4 });
+    assert.equal(limitFour.status, 200);
+    assert.equal(limitFour.json.permission.jobLimit, 4);
+    for (const action of ['reject', 'revoke', 'suspend']) {
+      const denied = await decide({ action });
+      assert.equal(denied.status, 200, `${action}: ${denied.text}`);
+      assert.equal(denied.json.permission.jobLimit, 4);
+      const requestAgain = await api('/api/jobs/permission/request', {
+        method: 'POST',
+        cookie: recruiterCookie,
+        body: { note: `Request after ${action}.` }
+      });
+      assert.equal(requestAgain.status, 201, requestAgain.text);
+      assert.equal(requestAgain.json.status, 'pending');
+      assert.equal(requestAgain.json.permission.jobLimit, 4);
+      const approved = await decide({ action: 'approve' });
+      assert.equal(approved.status, 200, approved.text);
+      assert.equal(approved.json.permission.jobLimit, 4);
+    }
+
+    // An explicit approval limit overrides the stored value.
+    const revokeForOverride = await decide({ action: 'revoke' });
+    assert.equal(revokeForOverride.status, 200);
+    assert.equal(revokeForOverride.json.permission.jobLimit, 4);
+    const override = await decide({ action: 'approve', jobLimit: 6 });
+    assert.equal(override.status, 200, override.text);
+    assert.equal(override.json.permission.jobLimit, 6);
+    assert.match((await latestApprovalNotice()).body, /limit is 6/);
+  });
+
+  await t.test('organizations include shop owners and role filters stay accurate', async () => {
+    const all = await api('/api/admin/organizations', { cookie: cookies.admin });
+    assert.equal(all.status, 200);
+    const orgs = all.json.organizations;
+
+    // Every documented field is still present.
+    const sample = orgs.find((item) => item.id === ids.company);
+    assert.ok(sample);
+    for (const key of [
+      'id',
+      'name',
+      'email',
+      'phone',
+      'role',
+      'roleLabel',
+      'organizationName',
+      'companySize',
+      'founded',
+      'website',
+      'location',
+      'profilePicture',
+      'isBlocked',
+      'isAdmin',
+      'permissionStatus',
+      'jobLimit',
+      'note',
+      'requestedAt',
+      'reviewedAt',
+      'totalJobs',
+      'activeJobs',
+      'courseCount',
+      'createdAt'
+    ]) {
+      assert.ok(Object.prototype.hasOwnProperty.call(sample, key), `missing field ${key}`);
+    }
+
+    // An approved Shop Owner is listed with the shared role label.
+    const approvedOwner = orgs.find((item) => item.id === ids.shop_owner);
+    assert.ok(approvedOwner);
+    assert.equal(approvedOwner.role, 'shop_owner');
+    assert.equal(approvedOwner.isAdmin, false);
+
+    // The seeded administrator is listed as an organization account and is
+    // marked as an administrator. A normal company account is not.
+    const adminOrg = orgs.find((item) => item.isAdmin === true);
+    assert.ok(adminOrg, 'expected an administrator organization row');
+    const companyOrg = orgs.find((item) => item.id === ids.company);
+    assert.ok(companyOrg);
+    assert.equal(companyOrg.isAdmin, false);
+    assert.equal(approvedOwner.roleLabel, 'Optical Shop Owner');
+    assert.equal(approvedOwner.permissionStatus, 'approved');
+
+    // Only shop owners come back for the shop_owner filter.
+    const shopsOnly = await api('/api/admin/organizations?role=shop_owner', {
+      cookie: cookies.admin
+    });
+    assert.equal(shopsOnly.status, 200);
+    assert.ok(shopsOnly.json.organizations.length >= 1);
+    assert.ok(shopsOnly.json.organizations.every((item) => item.role === 'shop_owner'));
+
+    // The other organization filters still work.
+    for (const role of ['company', 'trainer', 'recruiter']) {
+      const filtered = await api(`/api/admin/organizations?role=${role}`, {
+        cookie: cookies.admin
+      });
+      assert.equal(filtered.status, 200);
+      assert.ok(filtered.json.organizations.length >= 1);
+      assert.ok(filtered.json.organizations.every((item) => item.role === role));
+    }
+
+    // Ineligible roles stay out of the list, and an unknown filter is ignored.
+    assert.ok(orgs.every((item) => ['company', 'shop_owner', 'trainer', 'recruiter'].includes(item.role)));
+    assert.ok(!orgs.some((item) => item.id === ids.student));
+    const ignored = await api('/api/admin/organizations?role=student', { cookie: cookies.admin });
+    assert.equal(ignored.status, 200);
+    assert.equal(ignored.json.organizations.length, orgs.length);
+
+    // The existing permission endpoints still manage a shop owner request.
+    // Revoking, then asking again, puts the same account back in review.
+    const revoke = await api(`/api/admin/job-permissions/${ids.shop_owner}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'revoke' }
+    });
+    assert.equal(revoke.status, 200);
+    assert.equal(revoke.json.status, 'revoked');
+
+    const request = await api('/api/jobs/permission/request', {
+      method: 'POST',
+      cookie: cookies.shop_owner,
+      body: { note: 'Shop owner listing test.' }
+    });
+    assert.equal(request.status, 201);
+    assert.equal(request.json.status, 'pending');
+
+    // A pending Shop Owner request is visible in the same list and filter.
+    const withPending = await api('/api/admin/organizations?role=shop_owner', {
+      cookie: cookies.admin
+    });
+    assert.equal(withPending.status, 200);
+    const pendingOwner = withPending.json.organizations.find((item) => item.id === ids.shop_owner);
+    assert.ok(pendingOwner);
+    assert.equal(pendingOwner.permissionStatus, 'pending');
+    assert.equal(pendingOwner.note, 'Shop owner listing test.');
+
+    const approve = await api(`/api/admin/job-permissions/${ids.shop_owner}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'approve' }
+    });
+    assert.equal(approve.status, 200);
+    assert.equal(approve.json.status, 'approved');
+    assert.equal(approve.json.permission.jobLimit, null);
+
+    const afterApprove = await api('/api/admin/organizations?role=shop_owner', {
+      cookie: cookies.admin
+    });
+    const updatedOwner = afterApprove.json.organizations.find((item) => item.id === ids.shop_owner);
+    assert.ok(updatedOwner);
+    assert.equal(updatedOwner.permissionStatus, 'approved');
+  });
+
+  await t.test('organization listing reports truncation metadata', async () => {
+    const db = new Database(DB_FILE);
+    const insert = db.prepare(
+      `INSERT INTO users (name, email, role, password_hash, created_at, updated_at)
+       VALUES (?, ?, 'company', 'x', ?, ?)`
+    );
+    const now = '2000-01-01T00:00:00.000Z';
+    const insertMany = db.transaction(() => {
+      for (let i = 0; i < 300; i += 1) {
+        insert.run(`Pagination Exact300 ${i}`, `pagination-exact-${i}@test`, now, now);
+      }
+      for (let i = 0; i < 5; i += 1) {
+        insert.run(`Pagination MoreThan300 ${i}`, `pagination-more-${i}@test`, now, now);
+      }
+    });
+    insertMany();
+    db.close();
+
+    const all = await api('/api/admin/organizations', { cookie: cookies.admin });
+    assert.equal(all.status, 200);
+    assert.equal(all.json.organizations.length, 300);
+    assert.equal(typeof all.json.total, 'number');
+    assert.ok(all.json.total >= 310);
+    assert.equal(all.json.truncated, true);
+
+    const exact = await api('/api/admin/organizations?search=Exact300', { cookie: cookies.admin });
+    assert.equal(exact.status, 200);
+    assert.equal(exact.json.organizations.length, 300);
+    assert.equal(exact.json.total, 300);
+    assert.equal(exact.json.truncated, false);
+
+    const fewer = await api('/api/admin/organizations?search=MoreThan300', { cookie: cookies.admin });
+    assert.equal(fewer.status, 200);
+    assert.equal(fewer.json.organizations.length, 5);
+    assert.equal(fewer.json.total, 5);
+    assert.equal(fewer.json.truncated, false);
+
+    const filtered = await api('/api/admin/organizations?search=Pagination', { cookie: cookies.admin });
+    assert.equal(filtered.status, 200);
+    assert.equal(filtered.json.organizations.length, 300);
+    assert.equal(filtered.json.total, 305);
+    assert.equal(filtered.json.truncated, true);
+  });
+
+  await t.test('dashboard pending count includes only organization roles', async () => {
+    const baselineStats = await api('/api/admin/stats', { cookie: cookies.admin });
+    assert.equal(baselineStats.status, 200);
+    const baselinePending = baselineStats.json.stats.pendingPermissions;
+
+    const db = new Database(DB_FILE);
+    const now = '2000-01-01T00:00:00.000Z';
+    const insertUser = db.prepare(
+      `INSERT INTO users (name, email, role, password_hash, created_at, updated_at)
+       VALUES (?, ?, ?, 'x', ?, ?)`
+    );
+    const insertPermission = db.prepare(
+      `INSERT INTO job_permissions (user_id, status, job_limit, requested_at)
+       VALUES (?, ?, ?, ?)`
+    );
+
+    const eligiblePending = insertUser.run('Pending Eligible', 'pending-eligible@test', 'company', now, now).lastInsertRowid;
+    const ineligiblePending = insertUser.run('Pending Ineligible', 'pending-ineligible@test', 'student', now, now).lastInsertRowid;
+    const approvedUser = insertUser.run('Approved Org', 'approved-org@test', 'company', now, now).lastInsertRowid;
+    const revokedUser = insertUser.run('Revoked Org', 'revoked-org@test', 'company', now, now).lastInsertRowid;
+    const suspendedUser = insertUser.run('Suspended Org', 'suspended-org@test', 'company', now, now).lastInsertRowid;
+
+    insertPermission.run(eligiblePending, 'pending', 5, now);
+    insertPermission.run(ineligiblePending, 'pending', 5, now);
+    insertPermission.run(approvedUser, 'approved', 5, now);
+    insertPermission.run(revokedUser, 'revoked', 5, now);
+    insertPermission.run(suspendedUser, 'suspended', 5, now);
+    db.close();
+
+    const afterStats = await api('/api/admin/stats', { cookie: cookies.admin });
+    assert.equal(afterStats.status, 200);
+    // Only the eligible pending permission increases the count.
+    assert.equal(afterStats.json.stats.pendingPermissions, baselinePending + 1);
+
+    // The Organizations list still exposes the eligible pending row.
+    const organizations = await api('/api/admin/organizations?search=Pending Eligible', { cookie: cookies.admin });
+    assert.equal(organizations.status, 200);
+    const pendingOrg = organizations.json.organizations.find((item) => item.id === eligiblePending);
+    assert.ok(pendingOrg);
+    assert.equal(pendingOrg.permissionStatus, 'pending');
+  });
+
+  await t.test('public job visibility filters pending, rejected, revoked, suspended and blocked owners', async () => {
+    const decide = (body, userId = ids.company) =>
+      api(`/api/admin/job-permissions/${userId}`, {
+        method: 'PATCH',
+        cookie: cookies.admin,
+        body
+      });
+    const applicant = cookies.optician;
+
+    // Company starts approved from the earlier tests.
+    const start = await decide({ action: 'approve', jobLimit: null });
+    assert.equal(start.status, 200);
+    assert.equal(start.json.status, 'approved');
+
+    const companyJob = await api('/api/jobs', {
+      method: 'POST',
+      cookie: cookies.company,
+      body: jobBody({ title: 'Visibility Company Job' })
+    });
+    assert.equal(companyJob.status, 201, companyJob.text);
+    const companyJobId = companyJob.json.job.id;
+    const companyApproved = await api(`/api/admin/jobs/${companyJobId}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'approve' }
+    });
+    assert.equal(companyApproved.status, 200);
+
+    // An application is attached so we can prove it survives.
+    const application = await api(`/api/jobs/${companyJobId}/apply`, {
+      method: 'POST',
+      cookie: cookies.student,
+      body: {}
+    });
+    assert.equal(application.status, 201, application.text);
+
+    const selfApplication = await api(`/api/jobs/${companyJobId}/apply`, {
+      method: 'POST',
+      cookie: cookies.company,
+      body: {}
+    });
+    assert.equal(selfApplication.status, 400, 'owner cannot apply to own job');
+
+    const duplicateApplication = await api(`/api/jobs/${companyJobId}/apply`, {
+      method: 'POST',
+      cookie: cookies.student,
+      body: {}
+    });
+    assert.equal(duplicateApplication.status, 409, 'duplicate application remains blocked');
+
+    // Anonymous access stays blocked for all three endpoints.
+    assert.equal((await api('/api/jobs')).status, 401);
+    assert.equal((await api(`/api/jobs/${companyJobId}`)).status, 401);
+    assert.equal((await api(`/api/jobs/${companyJobId}/apply`, { method: 'POST', body: {} })).status, 401);
+
+    // An admin-owned job has no permission row and stays visible.
+    const adminJob = await api('/api/jobs', {
+      method: 'POST',
+      cookie: cookies.admin,
+      body: jobBody({ title: 'Visibility Admin Job', companyName: 'Admin Org' })
+    });
+    assert.equal(adminJob.status, 201, adminJob.text);
+    const adminJobId = adminJob.json.job.id;
+    const adminApproved = await api(`/api/admin/jobs/${adminJobId}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'approve' }
+    });
+    assert.equal(adminApproved.status, 200);
+
+    const visible = (id) =>
+      api('/api/jobs', { cookie: cookies.student }).then((response) =>
+        (response.json.jobs || []).some((job) => job.id === id)
+      );
+    const detailStatus = (id, cookie) =>
+      api(`/api/jobs/${id}`, { cookie }).then((response) => response.status);
+    const applicationCount = async () => {
+      const response = await api(`/api/jobs/${companyJobId}/applications`, {
+        cookie: cookies.admin
+      });
+      assert.equal(response.status, 200);
+      return response.json.applications.length;
+    };
+    const assertHiddenOwner = async (label, { ownerCanView = true } = {}) => {
+      assert.equal(await visible(companyJobId), false, `${label}: hidden from list`);
+      assert.equal(await detailStatus(companyJobId, cookies.student), 404, `${label}: hidden from detail`);
+      const before = await applicationCount();
+      const apply = await api(`/api/jobs/${companyJobId}/apply`, {
+        method: 'POST',
+        cookie: applicant,
+        body: {}
+      });
+      assert.equal(apply.status, 404, `${label}: hidden from apply: ${apply.text}`);
+      assert.equal(await applicationCount(), before, `${label}: no application record created`);
+      assert.equal(await detailStatus(companyJobId, cookies.admin), 200, `${label}: admin can view`);
+      if (ownerCanView) {
+        assert.equal(await detailStatus(companyJobId, cookies.company), 200, `${label}: owner can view`);
+      }
+    };
+
+    assert.equal(await visible(companyJobId), true, 'approved owner job visible');
+    assert.equal(await visible(adminJobId), true, 'admin owner job visible');
+    assert.equal(await detailStatus(companyJobId, cookies.student), 200, 'approved job detail visible');
+    assert.equal(await detailStatus(adminJobId, cookies.student), 200, 'admin owner job detail visible');
+
+    // A company job whose permission row is removed stays visible (legacy).
+    const db = new Database(DB_FILE);
+    db.prepare('DELETE FROM job_permissions WHERE user_id = ?').run(ids.company);
+    db.close();
+    assert.equal(await visible(companyJobId), true, 'no-permission owner job visible');
+    assert.equal(await detailStatus(companyJobId, cookies.student), 200, 'no-permission owner job detail visible');
+
+    // Restore the approved row before testing the hidden statuses.
+    const restoreApproved = await decide({ action: 'approve', jobLimit: null });
+    assert.equal(restoreApproved.status, 200);
+
+    for (const status of ['pending', 'rejected', 'revoked', 'suspended']) {
+      const dbHandle = new Database(DB_FILE);
+      dbHandle.prepare('UPDATE job_permissions SET status = ? WHERE user_id = ?').run(status, ids.company);
+      dbHandle.close();
+      await assertHiddenOwner(status);
+    }
+
+    // Restore approved status.
+    const dbRestore = new Database(DB_FILE);
+    dbRestore.prepare("UPDATE job_permissions SET status = 'approved' WHERE user_id = ?").run(ids.company);
+    dbRestore.close();
+
+    // Blocked owners are hidden and become visible again after unblocking.
+    const block = await api(`/api/admin/users/${ids.company}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'block', reason: 'Visibility test block' }
+    });
+    assert.equal(block.status, 200);
+    await assertHiddenOwner('blocked', { ownerCanView: false });
+    const unblock = await api(`/api/admin/users/${ids.company}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'unblock' }
+    });
+    assert.equal(unblock.status, 200);
+    cookies.company = await login(EMAILS.company);
+    assert.equal(await visible(companyJobId), true, 'unblocked approved owner job visible again');
+    assert.equal(await detailStatus(companyJobId, cookies.student), 200, 'unblocked approved job detail visible');
+    assert.equal(await detailStatus(companyJobId, cookies.company), 200, 'owner detail accessible after unblock');
+
+    // Expired and closed jobs stay hidden from the list, as before.
+    const dbExpiry = new Database(DB_FILE);
+    dbExpiry.prepare('UPDATE jobs SET deadline = ? WHERE id = ?').run('2020-01-01', companyJobId);
+    dbExpiry.close();
+    assert.equal(await visible(companyJobId), false, 'expired job hidden');
+    const dbDeadline = new Database(DB_FILE);
+    dbDeadline.prepare('UPDATE jobs SET deadline = NULL WHERE id = ?').run(companyJobId);
+    dbDeadline.close();
+
+    const dbClosed = new Database(DB_FILE);
+    dbClosed.prepare("UPDATE jobs SET status = 'closed' WHERE id = ?").run(companyJobId);
+    dbClosed.close();
+    assert.equal(await visible(companyJobId), false, 'closed job hidden');
+    assert.equal(await detailStatus(companyJobId, cookies.student), 200, 'approved closed job detail remains visible');
+    const closedApply = await api(`/api/jobs/${companyJobId}/apply`, {
+      method: 'POST',
+      cookie: applicant,
+      body: {}
+    });
+    assert.equal(closedApply.status, 400, 'approved closed job rejects applications');
+    const dbActive = new Database(DB_FILE);
+    dbActive.prepare("UPDATE jobs SET status = 'active' WHERE id = ?").run(companyJobId);
+    dbActive.close();
+
+    // /api/jobs/my still returns the owner's jobs, including hidden ones.
+    const mine = await api('/api/jobs/my', { cookie: cookies.company });
+    assert.equal(mine.status, 200);
+    assert.ok(mine.json.jobs.some((job) => job.id === companyJobId));
+
+    // Applications remain intact after all of the status changes.
+    const applicants = await api(`/api/jobs/${companyJobId}/applications`, {
+      cookie: cookies.company
+    });
+    assert.equal(applicants.status, 200);
+    assert.equal(applicants.json.applications.length, 1);
+
+    // Leave the company approved for the later tests.
+    const finalApprove = await decide({ action: 'approve', jobLimit: null });
+    assert.equal(finalApprove.status, 200);
+    assert.equal(finalApprove.json.status, 'approved');
+  });
+
+  await t.test('job permission transitions are validated and rejection closes jobs', async () => {
+    const decide = (body, userId = ids.company) =>
+      api(`/api/admin/job-permissions/${userId}`, {
+        method: 'PATCH',
+        cookie: cookies.admin,
+        body
+      });
+    const publicJobs = () => api(`/api/jobs?author=${ids.company}`, { cookie: cookies.student });
+    const transitionApplicant = cookies.optician;
+
+    // The company is approved from the earlier job tests.
+    const start = await decide({ action: 'approve', jobLimit: null });
+    assert.equal(start.status, 200);
+    assert.equal(start.json.status, 'approved');
+
+    const pendingJob = await api('/api/jobs', {
+      method: 'POST',
+      cookie: cookies.company,
+      body: jobBody({ title: 'Transition Pending Job' })
+    });
+    assert.equal(pendingJob.status, 201, pendingJob.text);
+    const pendingJobId = pendingJob.json.job.id;
+    assert.equal(pendingJob.json.job.status, 'pending');
+
+    const activeJob = await api('/api/jobs', {
+      method: 'POST',
+      cookie: cookies.company,
+      body: jobBody({ title: 'Transition Active Job' })
+    });
+    assert.equal(activeJob.status, 201, activeJob.text);
+    const activeJobId = activeJob.json.job.id;
+    const activated = await api(`/api/admin/jobs/${activeJobId}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'approve' }
+    });
+    assert.equal(activated.status, 200);
+    assert.equal(activated.json.job.status, 'active');
+
+    // An application is attached so we can prove it survives the close.
+    const application = await api(`/api/jobs/${activeJobId}/apply`, {
+      method: 'POST',
+      cookie: cookies.student,
+      body: {}
+    });
+    assert.equal(application.status, 201, application.text);
+
+    const visibleBefore = await publicJobs();
+    assert.ok(visibleBefore.json.jobs.some((job) => job.id === activeJobId));
+
+    // Rejecting an approved organization closes active and pending jobs.
+    const reject = await decide({ action: 'reject' });
+    assert.equal(reject.status, 200, reject.text);
+    assert.equal(reject.json.status, 'rejected');
+
+    const mine = await api('/api/jobs/my', { cookie: cookies.company });
+    assert.equal(mine.status, 200);
+    assert.equal(mine.json.jobs.find((job) => job.id === activeJobId).status, 'closed');
+    assert.equal(mine.json.jobs.find((job) => job.id === pendingJobId).status, 'closed');
+
+    const visibleAfter = await publicJobs();
+    assert.equal(visibleAfter.status, 200);
+    assert.equal(visibleAfter.json.jobs.length, 0);
+    assert.equal(
+      (await api(`/api/jobs/${activeJobId}`, { cookie: cookies.student })).status,
+      404,
+      'rejected owner closed job detail hidden'
+    );
+    assert.equal(
+      (await api(`/api/jobs/${activeJobId}`, { cookie: cookies.company })).status,
+      200,
+      'owner can still view rejected job'
+    );
+    assert.equal(
+      (await api(`/api/jobs/${activeJobId}`, { cookie: cookies.admin })).status,
+      200,
+      'admin can still view rejected job'
+    );
+    const rejectedApply = await api(`/api/jobs/${activeJobId}/apply`, {
+      method: 'POST',
+      cookie: transitionApplicant,
+      body: {}
+    });
+    assert.equal(rejectedApply.status, 404, 'rejected owner job cannot receive applications');
+
+    const applicants = await api(`/api/jobs/${activeJobId}/applications`, {
+      cookie: cookies.company
+    });
+    assert.equal(applicants.status, 200);
+    assert.equal(applicants.json.applications.length, 1);
+
+    // Invalid transitions are refused while the permission is rejected.
+    for (const action of ['reject', 'revoke', 'suspend']) {
+      const invalid = await decide({ action });
+      assert.equal(invalid.status, 400, `${action} on rejected: ${invalid.text}`);
+    }
+
+    // A blocked account cannot be approved.
+    const block = await api(`/api/admin/users/${ids.company}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'block', reason: 'Transition test block' }
+    });
+    assert.equal(block.status, 200);
+    const blockedApprove = await decide({ action: 'approve' });
+    assert.equal(blockedApprove.status, 400);
+    assert.match(blockedApprove.json.error, /Unblock this account/);
+
+    const unblock = await api(`/api/admin/users/${ids.company}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'unblock' }
+    });
+    assert.equal(unblock.status, 200);
+
+    // The rejection decision was recorded for the member.
+    const companyCookie = await login(EMAILS.company);
+    const notes = await api('/api/notifications', { cookie: companyCookie });
+    assert.equal(notes.status, 200);
+    assert.ok(
+      notes.json.notifications.some((item) => item.title === 'Your job publishing access was not approved')
+    );
+
+    // Rejected can still recover to approved.
+    const recover = await decide({ action: 'approve' });
+    assert.equal(recover.status, 200, recover.text);
+    assert.equal(recover.json.status, 'approved');
+
+    // Suspending a live publisher closes jobs and hides them from the list.
+    const liveJob = await api('/api/jobs', {
+      method: 'POST',
+      cookie: companyCookie,
+      body: jobBody({ title: 'Transition Visible Job' })
+    });
+    assert.equal(liveJob.status, 201, liveJob.text);
+    const liveJobId = liveJob.json.job.id;
+    const liveApproved = await api(`/api/admin/jobs/${liveJobId}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'approve' }
+    });
+    assert.equal(liveApproved.status, 200);
+    assert.ok((await publicJobs()).json.jobs.some((job) => job.id === liveJobId));
+
+    const suspend = await decide({ action: 'suspend' });
+    assert.equal(suspend.status, 200, suspend.text);
+    assert.equal(suspend.json.status, 'suspended');
+    assert.equal((await publicJobs()).json.jobs.length, 0);
+    assert.equal(
+      (await api(`/api/jobs/${liveJobId}`, { cookie: cookies.student })).status,
+      404,
+      'suspended owner job detail hidden'
+    );
+    assert.equal(
+      (await api(`/api/jobs/${liveJobId}`, { cookie: companyCookie })).status,
+      200,
+      'owner can view suspended job'
+    );
+    assert.equal(
+      (await api(`/api/jobs/${liveJobId}`, { cookie: cookies.admin })).status,
+      200,
+      'admin can view suspended job'
+    );
+    const suspendedApply = await api(`/api/jobs/${liveJobId}/apply`, {
+      method: 'POST',
+      cookie: transitionApplicant,
+      body: {}
+    });
+    assert.equal(suspendedApply.status, 404, 'suspended owner job cannot receive applications');
+
+    const recoveredFromSuspended = await decide({ action: 'approve' });
+    assert.equal(recoveredFromSuspended.status, 200, recoveredFromSuspended.text);
+    assert.equal(recoveredFromSuspended.json.status, 'approved');
+
+    // Approved can be approved again, to change the limit.
+    const approveAgain = await decide({ action: 'approve' });
+    assert.equal(approveAgain.status, 200, approveAgain.text);
+    assert.equal(approveAgain.json.status, 'approved');
+
+    // Revoked closes jobs and can recover to approved.
+    const revoke = await decide({ action: 'revoke' });
+    assert.equal(revoke.status, 200, revoke.text);
+    assert.equal(revoke.json.status, 'revoked');
+    assert.equal((await publicJobs()).json.jobs.length, 0);
+    assert.equal(
+      (await api(`/api/jobs/${liveJobId}`, { cookie: cookies.student })).status,
+      404,
+      'revoked owner job detail hidden'
+    );
+    assert.equal(
+      (await api(`/api/jobs/${liveJobId}`, { cookie: companyCookie })).status,
+      200,
+      'owner can view revoked job'
+    );
+    assert.equal(
+      (await api(`/api/jobs/${liveJobId}`, { cookie: cookies.admin })).status,
+      200,
+      'admin can view revoked job'
+    );
+    const revokedApply = await api(`/api/jobs/${liveJobId}/apply`, {
+      method: 'POST',
+      cookie: transitionApplicant,
+      body: {}
+    });
+    assert.equal(revokedApply.status, 404, 'revoked owner job cannot receive applications');
+    const recoveredFromRevoked = await decide({ action: 'approve' });
+    assert.equal(recoveredFromRevoked.status, 200, recoveredFromRevoked.text);
+    assert.equal(recoveredFromRevoked.json.status, 'approved');
+
+    // Ineligible accounts cannot gain publishing permission here.
+    const studentApprove = await decide({ action: 'approve' }, ids.student);
+    assert.equal(studentApprove.status, 400);
+    assert.match(studentApprove.json.error, /Optical Companies/);
+  });
+
   await t.test('admin organization review and static panel are admin-only', async () => {
     const forbidden = await api('/api/admin/organizations', { cookie: cookies.student });
     assert.equal(forbidden.status, 403);
@@ -1694,5 +2493,1082 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
     const asset = await api('/js/app-core.js');
     assert.equal(asset.status, 200);
     assert.match(asset.text, /OCApp/);
+  });
+
+  await t.test('P2-5 duplicate admin actions are idempotent', async () => {
+    const countActions = () => {
+      const db = new Database(DB_FILE, { readonly: true });
+      const row = db.prepare('SELECT COUNT(*) AS c FROM admin_actions').get();
+      db.close();
+      return row.c;
+    };
+    const countNotifications = (userId) => {
+      const db = new Database(DB_FILE, { readonly: true });
+      const row = db.prepare('SELECT COUNT(*) AS c FROM notifications WHERE user_id = ?').get(userId);
+      db.close();
+      return row.c;
+    };
+    const waitForCount = async (fn, expected, attempts = 20) => {
+      for (let i = 0; i < attempts; i += 1) {
+        if (fn() >= expected) return fn();
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      return fn();
+    };
+
+    // Start from a clean, known state for the recruiter account.
+    const resetBlock = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'unblock' }
+    });
+    assert.equal(resetBlock.status, 200);
+    const resetAdmin = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'revoke_admin' }
+    });
+    assert.equal(resetAdmin.status, 200);
+    const resetTrainer = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'revoke_trainer' }
+    });
+    assert.equal(resetTrainer.status, 200);
+    const resetProfession = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'unverify_profession' }
+    });
+    assert.equal(resetProfession.status, 200);
+
+    // Repeated block is a no-op after the first call.
+    const firstBlock = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'block', reason: 'P2-5 block' }
+    });
+    assert.equal(firstBlock.status, 200);
+    assert.equal(firstBlock.json.changed, undefined);
+    const actionsAfterBlock = countActions();
+    const notificationsAfterBlock = countNotifications(ids.recruiter);
+    const sessionsBeforeNoOp = (() => {
+      const db = new Database(DB_FILE, { readonly: true });
+      const row = db.prepare('SELECT COUNT(*) AS c FROM sessions WHERE user_id = ?').get(ids.recruiter);
+      db.close();
+      return row.c;
+    })();
+    const repeatedBlock = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'block', reason: 'P2-5 block' }
+    });
+    assert.equal(repeatedBlock.status, 200);
+    assert.equal(repeatedBlock.json.changed, false);
+    assert.equal(repeatedBlock.json.user.isBlocked, true);
+    // Give fire-and-forget writes a chance to settle, then assert no growth.
+    assert.equal(countActions(), actionsAfterBlock);
+    assert.equal(countNotifications(ids.recruiter), notificationsAfterBlock);
+    const sessionsAfterNoOp = (() => {
+      const db = new Database(DB_FILE, { readonly: true });
+      const row = db.prepare('SELECT COUNT(*) AS c FROM sessions WHERE user_id = ?').get(ids.recruiter);
+      db.close();
+      return row.c;
+    })();
+    assert.equal(sessionsAfterNoOp, sessionsBeforeNoOp);
+
+    // Repeated suspend is a no-op. Block and suspend are not interchangeable.
+    const toSuspended = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'suspend', reason: 'P2-5 suspend' }
+    });
+    assert.equal(toSuspended.status, 200);
+    assert.equal(toSuspended.json.changed, undefined);
+    const actionsAfterSuspend = countActions();
+    const notificationsAfterSuspend = countNotifications(ids.recruiter);
+    const repeatedSuspend = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'suspend', reason: 'P2-5 suspend' }
+    });
+    assert.equal(repeatedSuspend.status, 200);
+    assert.equal(repeatedSuspend.json.changed, false);
+    assert.equal(countActions(), actionsAfterSuspend);
+    assert.equal(countNotifications(ids.recruiter), notificationsAfterSuspend);
+
+    // Suspending an already suspended account again is a no-op, but moving
+    // from suspended back to blocked is still a real transition.
+    const suspendedToBlocked = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'block', reason: 'P2-5 block again' }
+    });
+    assert.equal(suspendedToBlocked.status, 200);
+    assert.equal(suspendedToBlocked.json.changed, undefined);
+    assert.equal(suspendedToBlocked.json.user.isBlocked, true);
+
+    // Repeated unblock is a no-op.
+    const firstUnblock = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'unblock' }
+    });
+    assert.equal(firstUnblock.status, 200);
+    const actionsAfterUnblock = countActions();
+    const notificationsAfterUnblock = countNotifications(ids.recruiter);
+    const repeatedUnblock = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'unblock' }
+    });
+    assert.equal(repeatedUnblock.status, 200);
+    assert.equal(repeatedUnblock.json.changed, false);
+    assert.equal(countActions(), actionsAfterUnblock);
+    assert.equal(countNotifications(ids.recruiter), notificationsAfterUnblock);
+
+    // grant_admin / revoke_admin no-ops.
+    const grant = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'grant_admin' }
+    });
+    assert.equal(grant.status, 200);
+    const actionsAfterGrant = countActions();
+    const notificationsAfterGrant = countNotifications(ids.recruiter);
+    const repeatedGrant = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'grant_admin' }
+    });
+    assert.equal(repeatedGrant.status, 200);
+    assert.equal(repeatedGrant.json.changed, false);
+    assert.equal(countActions(), actionsAfterGrant);
+    assert.equal(countNotifications(ids.recruiter), notificationsAfterGrant);
+    // Session survival for a no-op admin grant.
+    const recruiterSession = await login(EMAILS.recruiter);
+    const meAfterGrantNoOp = await api('/api/me', { cookie: recruiterSession });
+    assert.equal(meAfterGrantNoOp.status, 200);
+
+    const revoke = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'revoke_admin' }
+    });
+    assert.equal(revoke.status, 200);
+    const actionsAfterRevoke = countActions();
+    const repeatedRevoke = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'revoke_admin' }
+    });
+    assert.equal(repeatedRevoke.status, 200);
+    assert.equal(repeatedRevoke.json.changed, false);
+    assert.equal(countActions(), actionsAfterRevoke);
+
+    // verify_profession / unverify_profession no-ops.
+    const verify = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'verify_profession', profession: 'optometrist' }
+    });
+    assert.equal(verify.status, 200);
+    const actionsAfterVerify = countActions();
+    const notificationsAfterVerify = countNotifications(ids.recruiter);
+    const repeatedVerify = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'verify_profession', profession: 'optometrist' }
+    });
+    assert.equal(repeatedVerify.status, 200);
+    assert.equal(repeatedVerify.json.changed, false);
+    assert.equal(countActions(), actionsAfterVerify);
+    assert.equal(countNotifications(ids.recruiter), notificationsAfterVerify);
+
+    const unverify = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'unverify_profession' }
+    });
+    assert.equal(unverify.status, 200);
+    const actionsAfterUnverify = countActions();
+    const repeatedUnverify = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'unverify_profession' }
+    });
+    assert.equal(repeatedUnverify.status, 200);
+    assert.equal(repeatedUnverify.json.changed, false);
+    assert.equal(countActions(), actionsAfterUnverify);
+
+    // approve_trainer / revoke_trainer no-ops.
+    const approveTrainer = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'approve_trainer' }
+    });
+    assert.equal(approveTrainer.status, 200);
+    const actionsAfterTrainerApprove = countActions();
+    const notificationsAfterTrainerApprove = countNotifications(ids.recruiter);
+    const repeatedTrainerApprove = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'approve_trainer' }
+    });
+    assert.equal(repeatedTrainerApprove.status, 200);
+    assert.equal(repeatedTrainerApprove.json.changed, false);
+    assert.equal(countActions(), actionsAfterTrainerApprove);
+    assert.equal(countNotifications(ids.recruiter), notificationsAfterTrainerApprove);
+
+    const revokeTrainer = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'revoke_trainer' }
+    });
+    assert.equal(revokeTrainer.status, 200);
+    const actionsAfterTrainerRevoke = countActions();
+    const repeatedTrainerRevoke = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'revoke_trainer' }
+    });
+    assert.equal(repeatedTrainerRevoke.status, 200);
+    assert.equal(repeatedTrainerRevoke.json.changed, false);
+    assert.equal(countActions(), actionsAfterTrainerRevoke);
+
+    // Job permission no-op on unchanged effective limit.
+    const permissionOwner = ids.shop_owner;
+    const permissionApprove = await api(`/api/admin/job-permissions/${permissionOwner}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'approve', jobLimit: 7 }
+    });
+    assert.equal(permissionApprove.status, 200);
+    const actionsAfterPermission = countActions();
+    const notificationsAfterPermission = countNotifications(permissionOwner);
+    const repeatedPermission = await api(`/api/admin/job-permissions/${permissionOwner}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'approve', jobLimit: 7 }
+    });
+    assert.equal(repeatedPermission.status, 200);
+    assert.equal(repeatedPermission.json.changed, false);
+    assert.equal(countActions(), actionsAfterPermission);
+    assert.equal(countNotifications(permissionOwner), notificationsAfterPermission);
+
+    // Changed limit still updates, audits and notifies.
+    const changedPermission = await api(`/api/admin/job-permissions/${permissionOwner}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'approve', jobLimit: 9 }
+    });
+    assert.equal(changedPermission.status, 200);
+    await waitForCount(countActions, actionsAfterPermission + 1);
+    assert.notEqual(changedPermission.json.changed, false);
+    assert.ok(countActions() > actionsAfterPermission);
+    assert.ok(countNotifications(permissionOwner) > notificationsAfterPermission);
+
+    // Revoked -> approved without an explicit limit preserves the stored limit.
+    const revokePermission = await api(`/api/admin/job-permissions/${permissionOwner}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'revoke' }
+    });
+    assert.equal(revokePermission.status, 200);
+    assert.equal(revokePermission.json.permission.jobLimit, 9);
+    const pendingAgain = await api(`/api/admin/job-permissions/${permissionOwner}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'approve' }
+    });
+    assert.equal(pendingAgain.status, 200);
+    assert.equal(pendingAgain.json.permission.jobLimit, 9);
+    const permissionRow = (() => {
+      const db = new Database(DB_FILE, { readonly: true });
+      const row = db.prepare('SELECT job_limit FROM job_permissions WHERE user_id = ?').get(permissionOwner);
+      db.close();
+      return row;
+    })();
+    assert.equal(permissionRow.job_limit, 9);
+
+    // Explicit null stays unlimited.
+    const unlimited = await api(`/api/admin/job-permissions/${permissionOwner}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'approve', jobLimit: null }
+    });
+    assert.equal(unlimited.status, 200);
+    const unlimitedRow = (() => {
+      const db = new Database(DB_FILE, { readonly: true });
+      const row = db.prepare('SELECT job_limit FROM job_permissions WHERE user_id = ?').get(permissionOwner);
+      db.close();
+      return row;
+    })();
+    assert.equal(unlimitedRow.job_limit, null);
+
+    // Restore shop_owner to approved with a sensible limit and recruiter to a
+    // clean, unblocked, non-admin state.
+    await api(`/api/admin/job-permissions/${permissionOwner}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'approve', jobLimit: null }
+    });
+    await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'unblock' }
+    });
+    await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'revoke_trainer' }
+    });
+    await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'unverify_profession' }
+    });
+  });
+
+  await t.test('P2-5 correction: block/suspend classification and side-effect failures', async () => {
+    const reset = async () => {
+      await api(`/api/admin/users/${ids.recruiter}`, { method: 'PATCH', cookie: cookies.admin, body: { action: 'unblock' } });
+    };
+    await reset();
+
+    // Legacy/empty/undecryptable reasons must not become incorrect no-ops.
+    for (const storedReason of [null, 'enc:v1:deadbeef']) {
+      const db = new Database(DB_FILE);
+      db.prepare('UPDATE users SET is_blocked = 1, blocked_reason = ? WHERE id = ?').run(storedReason, ids.recruiter);
+      // Remove audit history so classification cannot rely on it.
+      db.prepare("DELETE FROM admin_actions WHERE target_type = 'user' AND target_id = ?").run(ids.recruiter);
+      db.close();
+
+      const blockAgain = await api(`/api/admin/users/${ids.recruiter}`, {
+        method: 'PATCH',
+        cookie: cookies.admin,
+        body: { action: 'block', reason: 'Fresh block reason' }
+      });
+      assert.equal(blockAgain.status, 200);
+      assert.notEqual(blockAgain.json.changed, false);
+
+      const suspendAgain = await api(`/api/admin/users/${ids.recruiter}`, {
+        method: 'PATCH',
+        cookie: cookies.admin,
+        body: { action: 'suspend', reason: 'Fresh suspend reason' }
+      });
+      assert.equal(suspendAgain.status, 200);
+      assert.notEqual(suspendAgain.json.changed, false);
+    }
+
+    // Block -> Suspend and Suspend -> Block remain real transitions.
+    await reset();
+    const firstBlock = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'block', reason: 'Transition block' }
+    });
+    assert.equal(firstBlock.status, 200);
+    const toSuspended = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'suspend', reason: 'Transition suspend' }
+    });
+    assert.equal(toSuspended.status, 200);
+    assert.notEqual(toSuspended.json.changed, false);
+    const toBlocked = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'block', reason: 'Transition block two' }
+    });
+    assert.equal(toBlocked.status, 200);
+    assert.notEqual(toBlocked.json.changed, false);
+
+    // Repeating Block with a different reason updates the reason.
+    await reset();
+    const original = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'block', reason: 'Original reason' }
+    });
+    assert.equal(original.status, 200);
+    const changed = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'block', reason: 'Changed reason' }
+    });
+    assert.equal(changed.status, 200);
+    assert.notEqual(changed.json.changed, false);
+    const listed = await api(`/api/admin/users?search=${encodeURIComponent(EMAILS.recruiter)}`, { cookie: cookies.admin });
+    const row = listed.json.users.find((item) => item.id === ids.recruiter);
+    assert.equal(row.blockedReason, 'Changed reason');
+
+    // Repeating the exact action stays a no-op.
+    const repeated = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'block', reason: 'Changed reason' }
+    });
+    assert.equal(repeated.status, 200);
+    assert.equal(repeated.json.changed, false);
+
+    // Two concurrent identical block requests produce one transition.
+    await reset();
+    const blockAuditBefore = (() => {
+      const db = new Database(DB_FILE);
+      const row = db.prepare("SELECT COUNT(*) AS c FROM admin_actions WHERE target_type = 'user' AND target_id = ?").get(ids.recruiter);
+      db.close();
+      return row.c;
+    })();
+    const blockNotificationBefore = (() => {
+      const db = new Database(DB_FILE);
+      const row = db.prepare('SELECT COUNT(*) AS c FROM notifications WHERE user_id = ?').get(ids.recruiter);
+      db.close();
+      return row.c;
+    })();
+    const concurrentBlocks = await Promise.all([
+      api(`/api/admin/users/${ids.recruiter}`, { method: 'PATCH', cookie: cookies.admin, body: { action: 'block', reason: 'Concurrent block' } }),
+      api(`/api/admin/users/${ids.recruiter}`, { method: 'PATCH', cookie: cookies.admin, body: { action: 'block', reason: 'Concurrent block' } })
+    ]);
+    assert.ok(concurrentBlocks.every((result) => result.status === 200), concurrentBlocks.map((result) => result.text).join('\n'));
+    assert.equal(concurrentBlocks.filter((result) => result.json.changed === false).length, 1);
+    const blockAuditAfter = (() => {
+      const db = new Database(DB_FILE);
+      const row = db.prepare("SELECT COUNT(*) AS c FROM admin_actions WHERE target_type = 'user' AND target_id = ?").get(ids.recruiter);
+      db.close();
+      return row.c;
+    })();
+    const blockNotificationAfter = (() => {
+      const db = new Database(DB_FILE);
+      const row = db.prepare('SELECT COUNT(*) AS c FROM notifications WHERE user_id = ?').get(ids.recruiter);
+      db.close();
+      return row.c;
+    })();
+    assert.equal(blockAuditAfter, blockAuditBefore + 1);
+    assert.equal(blockNotificationAfter, blockNotificationBefore + 1);
+
+    // Two concurrent identical suspend requests produce one transition.
+    await reset();
+    await api(`/api/admin/users/${ids.recruiter}`, { method: 'PATCH', cookie: cookies.admin, body: { action: 'block', reason: 'Concurrent suspend seed' } });
+    const suspendAuditBefore = (() => {
+      const db = new Database(DB_FILE);
+      const row = db.prepare("SELECT COUNT(*) AS c FROM admin_actions WHERE target_type = 'user' AND target_id = ?").get(ids.recruiter);
+      db.close();
+      return row.c;
+    })();
+    const suspendNotificationBefore = (() => {
+      const db = new Database(DB_FILE);
+      const row = db.prepare('SELECT COUNT(*) AS c FROM notifications WHERE user_id = ?').get(ids.recruiter);
+      db.close();
+      return row.c;
+    })();
+    const concurrentSuspends = await Promise.all([
+      api(`/api/admin/users/${ids.recruiter}`, { method: 'PATCH', cookie: cookies.admin, body: { action: 'suspend', reason: 'Concurrent suspend' } }),
+      api(`/api/admin/users/${ids.recruiter}`, { method: 'PATCH', cookie: cookies.admin, body: { action: 'suspend', reason: 'Concurrent suspend' } })
+    ]);
+    assert.ok(concurrentSuspends.every((result) => result.status === 200), concurrentSuspends.map((result) => result.text).join('\n'));
+    assert.equal(concurrentSuspends.filter((result) => result.json.changed === false).length, 1);
+    const suspendAuditAfter = (() => {
+      const db = new Database(DB_FILE);
+      const row = db.prepare("SELECT COUNT(*) AS c FROM admin_actions WHERE target_type = 'user' AND target_id = ?").get(ids.recruiter);
+      db.close();
+      return row.c;
+    })();
+    const suspendNotificationAfter = (() => {
+      const db = new Database(DB_FILE);
+      const row = db.prepare('SELECT COUNT(*) AS c FROM notifications WHERE user_id = ?').get(ids.recruiter);
+      db.close();
+      return row.c;
+    })();
+    assert.equal(suspendAuditAfter, suspendAuditBefore + 1);
+    assert.equal(suspendNotificationAfter, suspendNotificationBefore + 1);
+
+    // Two concurrent identical job-permission decisions produce one transition.
+    await api(`/api/admin/users/${ids.recruiter}`, { method: 'PATCH', cookie: cookies.admin, body: { action: 'unblock' } });
+    await api(`/api/admin/job-permissions/${ids.recruiter}`, { method: 'PATCH', cookie: cookies.admin, body: { action: 'reject' } });
+    const concurrentPermissionAuditBefore = (() => {
+      const db = new Database(DB_FILE);
+      const row = db.prepare("SELECT COUNT(*) AS c FROM admin_actions WHERE target_type = 'user' AND target_id = ?").get(ids.recruiter);
+      db.close();
+      return row.c;
+    })();
+    const concurrentPermissionNotificationBefore = (() => {
+      const db = new Database(DB_FILE);
+      const row = db.prepare('SELECT COUNT(*) AS c FROM notifications WHERE user_id = ?').get(ids.recruiter);
+      db.close();
+      return row.c;
+    })();
+    const concurrentPermissions = await Promise.all([
+      api(`/api/admin/job-permissions/${ids.recruiter}`, { method: 'PATCH', cookie: cookies.admin, body: { action: 'approve', jobLimit: 4 } }),
+      api(`/api/admin/job-permissions/${ids.recruiter}`, { method: 'PATCH', cookie: cookies.admin, body: { action: 'approve', jobLimit: 4 } })
+    ]);
+    assert.ok(concurrentPermissions.every((result) => result.status === 200), concurrentPermissions.map((result) => result.text).join('\n'));
+    assert.equal(concurrentPermissions.filter((result) => result.json.changed === false).length, 1);
+    const permissionAuditAfter = (() => {
+      const db = new Database(DB_FILE);
+      const row = db.prepare("SELECT COUNT(*) AS c FROM admin_actions WHERE target_type = 'user' AND target_id = ?").get(ids.recruiter);
+      db.close();
+      return row.c;
+    })();
+    const permissionNotificationAfter = (() => {
+      const db = new Database(DB_FILE);
+      const row = db.prepare('SELECT COUNT(*) AS c FROM notifications WHERE user_id = ?').get(ids.recruiter);
+      db.close();
+      return row.c;
+    })();
+    assert.equal(permissionAuditAfter, concurrentPermissionAuditBefore + 1);
+    assert.equal(permissionNotificationAfter, concurrentPermissionNotificationBefore + 1);
+
+    // A failed notification side effect does not turn a successful state change into HTTP 500.
+    await reset();
+    const db = new Database(DB_FILE);
+    db.exec('DROP TABLE notifications');
+    db.close();
+    const failedSideEffect = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'block', reason: 'Side effect failure test' }
+    });
+    assert.equal(failedSideEffect.status, 200);
+    assert.equal(failedSideEffect.json.partial, true);
+    assert.ok(Array.isArray(failedSideEffect.json.failedSideEffects));
+    assert.ok(failedSideEffect.json.failedSideEffects.includes('notification'));
+    assert.equal(failedSideEffect.json.user.isBlocked, true);
+
+    // A failed audit write rolls back the user state update.
+    await reset();
+    const userAuditCount = () => {
+      const db = new Database(DB_FILE);
+      const row = db.prepare("SELECT COUNT(*) AS c FROM admin_actions WHERE target_type = 'user' AND target_id = ?").get(ids.recruiter);
+      db.close();
+      return row.c;
+    };
+    const userBlockedState = () => {
+      const db = new Database(DB_FILE);
+      const row = db.prepare('SELECT is_blocked FROM users WHERE id = ?').get(ids.recruiter);
+      db.close();
+      return Boolean(row.is_blocked);
+    };
+    const userAuditBefore = userAuditCount();
+    const triggerDb = new Database(DB_FILE);
+    triggerDb.exec("CREATE TRIGGER fail_admin_audit_insert BEFORE INSERT ON admin_actions BEGIN SELECT RAISE(ABORT, 'forced audit failure'); END;");
+    triggerDb.close();
+    const failedUserAudit = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'block', reason: 'Audit failure test' }
+    });
+    assert.equal(failedUserAudit.status, 500);
+    assert.equal(userBlockedState(), false);
+    assert.equal(userAuditCount(), userAuditBefore);
+    const cleanupTrigger = new Database(DB_FILE);
+    cleanupTrigger.exec('DROP TRIGGER fail_admin_audit_insert');
+    cleanupTrigger.close();
+    const retriedUserAudit = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'block', reason: 'Audit failure test' }
+    });
+    assert.equal(retriedUserAudit.status, 200);
+
+    // A failed audit write rolls back the job-permission state update.
+    await api(`/api/admin/users/${ids.recruiter}`, { method: 'PATCH', cookie: cookies.admin, body: { action: 'unblock' } });
+    await api(`/api/admin/job-permissions/${ids.recruiter}`, { method: 'PATCH', cookie: cookies.admin, body: { action: 'approve', jobLimit: 2 } });
+    const permissionStatus = () => {
+      const db = new Database(DB_FILE);
+      const row = db.prepare('SELECT status FROM job_permissions WHERE user_id = ?').get(ids.recruiter);
+      db.close();
+      return row ? row.status : null;
+    };
+    const permissionAuditCount = () => {
+      const db = new Database(DB_FILE);
+      const row = db.prepare("SELECT COUNT(*) AS c FROM admin_actions WHERE target_type = 'user' AND target_id = ?").get(ids.recruiter);
+      db.close();
+      return row.c;
+    };
+    const permissionAuditBefore = permissionAuditCount();
+    const permissionStatusBefore = permissionStatus();
+    const permissionTriggerDb = new Database(DB_FILE);
+    permissionTriggerDb.exec("CREATE TRIGGER fail_admin_audit_insert BEFORE INSERT ON admin_actions BEGIN SELECT RAISE(ABORT, 'forced audit failure'); END;");
+    permissionTriggerDb.close();
+    const failedPermissionAudit = await api(`/api/admin/job-permissions/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'reject' }
+    });
+    assert.equal(failedPermissionAudit.status, 500);
+    assert.equal(permissionStatus(), permissionStatusBefore);
+    assert.equal(permissionAuditCount(), permissionAuditBefore);
+    const permissionCleanupDb = new Database(DB_FILE);
+    permissionCleanupDb.exec('DROP TRIGGER fail_admin_audit_insert');
+    permissionCleanupDb.close();
+    const retriedPermissionAudit = await api(`/api/admin/job-permissions/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'reject' }
+    });
+    assert.equal(retriedPermissionAudit.status, 200);
+
+    await reset();
+  });
+
+  await t.test('G2: directory privacy for private accounts', async () => {
+    const notificationDb2 = new Database(DB_FILE);
+    notificationDb2.exec('CREATE TABLE IF NOT EXISTS notifications (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, actor_id INTEGER, type TEXT NOT NULL, title TEXT NOT NULL, body TEXT, link TEXT, is_read INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
+    notificationDb2.exec('CREATE INDEX IF NOT EXISTS idx_notifications_user_id ON notifications(user_id, is_read, created_at DESC)');
+    try { notificationDb2.exec('ALTER TABLE notifications ADD COLUMN read_at TEXT'); } catch (e) {}
+    notificationDb2.close();
+
+    cookies.company = await login(EMAILS.company);
+    await api(`/api/connections/${ids.student}`, { method: 'DELETE', cookie: cookies.company });
+
+    // Give the student a complete set of protected directory attributes.
+    const directoryProfile = await api('/api/profile', {
+      method: 'PATCH',
+      cookie: cookies.student,
+      body: {
+        profession: 'vision_technician',
+        qualifications: ['Vision Technician'],
+        workplaceType: 'vision_center',
+        organizationName: 'Directory Vision Center',
+        workState: 'Maharashtra',
+        workDistrict: 'Pune District',
+        workCity: 'Pune',
+        state: 'Maharashtra',
+        district: 'Pune District',
+        city: 'Pune'
+      }
+    });
+    assert.equal(directoryProfile.status, 200, directoryProfile.text);
+
+    // Ensure the student account is private and connected to Optician.
+    const privacy = await api('/api/profile/privacy', {
+      method: 'PATCH',
+      cookie: cookies.student,
+      body: { isPrivate: true }
+    });
+    assert.equal(privacy.status, 200);
+
+    await api(`/api/connections/${ids.student}`, { method: 'DELETE', cookie: cookies.optician });
+    const connectionRequest = await api(`/api/connections/${ids.student}/request`, {
+      method: 'POST',
+      cookie: cookies.optician,
+      body: {}
+    });
+    assert.ok(connectionRequest.status === 201 || connectionRequest.status === 200);
+    if (connectionRequest.status === 201) {
+      const accept = await api(`/api/connections/${ids.optician}/respond`, {
+        method: 'POST',
+        cookie: cookies.student,
+        body: { action: 'accept' }
+      });
+      assert.equal(accept.status, 200);
+    }
+
+    // Pending requester.
+    await api(`/api/connections/${ids.student}`, { method: 'DELETE', cookie: cookies.shop_owner });
+    const pendingRequest = await api(`/api/connections/${ids.student}/request`, {
+      method: 'POST',
+      cookie: cookies.shop_owner,
+      body: {}
+    });
+    assert.ok(pendingRequest.status === 201 || pendingRequest.status === 200);
+
+    async function directory(cookie, query = '') {
+      const response = await api(`/api/directory${query}`, { cookie });
+      assert.equal(response.status, 200);
+      return response.json.results;
+    }
+
+    function studentResult(results) {
+      return results.find((item) => item.id === ids.student);
+    }
+
+    const restrictedFieldsHidden = (result) => {
+      assert.ok(result);
+      assert.equal(result.profession, '');
+      assert.deepEqual(result.qualifications, []);
+      assert.equal(result.workplaceLabel, '');
+      assert.equal(result.organizationName, '');
+      assert.equal(result.city, '');
+      assert.equal(result.district, '');
+      assert.equal(result.state, '');
+      assert.ok(result.name);
+    };
+
+    const protectedQueries = [
+      '?profession=vision_technician',
+      `?qualification=${encodeURIComponent('Vision Technician')}`,
+      '?workplaceType=vision_center',
+      `?state=${encodeURIComponent('Maharashtra')}`,
+      `?district=${encodeURIComponent('Pune District')}`,
+      '?city=Pune'
+    ];
+    const locationSearches = ['?q=Pune', '?q=pune', `?q=${encodeURIComponent('Pune District')}`];
+
+    const nonConnectionResults = await directory(cookies.company);
+    restrictedFieldsHidden(studentResult(nonConnectionResults));
+    const resultNames = nonConnectionResults.map((item) => item.name);
+    assert.deepEqual(
+      resultNames,
+      [...resultNames].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+    );
+    assert.ok(nonConnectionResults.length <= 60);
+
+    const pendingResults = await directory(cookies.shop_owner);
+    restrictedFieldsHidden(studentResult(pendingResults));
+
+    // Empty filters remain ignored and keep the unfiltered private-member view.
+    const emptyFilters = await directory(
+      cookies.company,
+      '?profession=&qualification=&workplaceType=&state=&district=&city=&q='
+    );
+    restrictedFieldsHidden(studentResult(emptyFilters));
+
+    // Oversized filter values are still handled without an error.
+    const oversizedFilter = await api(`/api/directory?profession=${'x'.repeat(100)}`, {
+      cookie: cookies.company
+    });
+    assert.equal(oversizedFilter.status, 200);
+    assert.ok(Array.isArray(oversizedFilter.json.results));
+
+    // Non-connections cannot infer private attributes through protected filters.
+    for (const query of protectedQueries) {
+      const filtered = await directory(cookies.company, query);
+      assert.ok(
+        !filtered.some((item) => item.id === ids.student),
+        `non-connection must not find private member with ${query}`
+      );
+    }
+
+    // Pending requesters are treated as non-connections.
+    for (const query of protectedQueries) {
+      const filtered = await directory(cookies.shop_owner, query);
+      assert.ok(
+        !filtered.some((item) => item.id === ids.student),
+        `pending requester must not find private member with ${query}`
+      );
+    }
+
+    // Name search stays available but still hides restricted fields.
+    const nameSearch = await directory(cookies.company, `?q=${encodeURIComponent('Sam Student')}`);
+    restrictedFieldsHidden(studentResult(nameSearch));
+
+    // Private locations do not match q search for non-connections or pending requesters.
+    for (const query of locationSearches) {
+      const nonConnectionSearch = await directory(cookies.company, query);
+      assert.ok(!nonConnectionSearch.some((item) => item.id === ids.student));
+      const pendingSearch = await directory(cookies.shop_owner, query);
+      assert.ok(!pendingSearch.some((item) => item.id === ids.student));
+    }
+
+    // Public member search still works and remains case-insensitive.
+    const lower = await directory(cookies.company, '?q=pune');
+    const upper = await directory(cookies.company, '?q=PUNE');
+    assert.ok(lower.some((item) => item.id === ids.optical_technician));
+    assert.deepEqual(
+      lower.map((item) => item.id),
+      upper.map((item) => item.id)
+    );
+
+    // Owner, administrator and accepted connection can filter and search private attributes.
+    const allowedViewers = [
+      ['accepted connection', cookies.optician],
+      ['owner', cookies.student],
+      ['admin', cookies.admin]
+    ];
+    for (const [label, cookie] of allowedViewers) {
+      for (const query of [...protectedQueries, ...locationSearches]) {
+        const results = await directory(cookie, query);
+        const result = studentResult(results);
+        assert.ok(result, `${label} must find private member with ${query}`);
+        assert.ok(result.profession.length > 0);
+      }
+    }
+
+    const connectedResults = await directory(cookies.optician);
+    const connectedStudent = studentResult(connectedResults);
+    assert.ok(connectedStudent.profession.length > 0);
+    assert.equal(connectedStudent.relation, 'connected');
+
+    const ownerResults = await directory(cookies.student);
+    const ownerStudent = studentResult(ownerResults);
+    assert.ok(ownerStudent.profession.length > 0);
+
+    const adminResults = await directory(cookies.admin);
+    const adminStudent = studentResult(adminResults);
+    assert.ok(adminStudent.profession.length > 0);
+
+    // Blocked accounts remain excluded.
+    const block = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'block', reason: 'Directory test' }
+    });
+    assert.equal(block.status, 200);
+    const afterBlock = await directory(cookies.student);
+    assert.ok(!afterBlock.some((item) => item.id === ids.recruiter));
+    const unblock = await api(`/api/admin/users/${ids.recruiter}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'unblock' }
+    });
+    assert.equal(unblock.status, 200);
+
+    // Public account retains full directory visibility, filters and location search.
+    const publicStudent = await api('/api/profile/privacy', {
+      method: 'PATCH',
+      cookie: cookies.student,
+      body: { isPrivate: false }
+    });
+    assert.equal(publicStudent.status, 200);
+    const publicResults = await directory(cookies.company);
+    const publicResult = studentResult(publicResults);
+    assert.ok(publicResult.profession.length > 0);
+    for (const query of [...protectedQueries, ...locationSearches]) {
+      const results = await directory(cookies.company, query);
+      const result = studentResult(results);
+      assert.ok(result, `public member must match ${query}`);
+      assert.ok(result.profession.length > 0);
+    }
+  });
+
+  await t.test('G6: reverse connection requests after decline', async () => {
+    await api(`/api/connections/${ids.optician}`, { method: 'DELETE', cookie: cookies.student });
+    await api(`/api/connections/${ids.student}`, { method: 'DELETE', cookie: cookies.optician });
+
+    const requestAB = await api(`/api/connections/${ids.optician}/request`, {
+      method: 'POST',
+      cookie: cookies.student,
+      body: {}
+    });
+    assert.equal(requestAB.status, 201);
+    assert.equal(requestAB.json.status, 'pending_out');
+
+    const decline = await api(`/api/connections/${ids.student}/respond`, {
+      method: 'POST',
+      cookie: cookies.optician,
+      body: { action: 'decline' }
+    });
+    assert.equal(decline.status, 200);
+    assert.equal(decline.json.status, 'declined');
+
+    const declinedNetwork = await api('/api/network', { cookie: cookies.student });
+    assert.ok(declinedNetwork.status === 200);
+
+    const baselineA = (await api('/api/network', { cookie: cookies.student })).json.counts;
+    const baselineB = (await api('/api/network', { cookie: cookies.optician })).json.counts;
+
+    const requestBA = await api(`/api/connections/${ids.student}/request`, {
+      method: 'POST',
+      cookie: cookies.optician,
+      body: {}
+    });
+    assert.equal(requestBA.status, 200);
+    assert.equal(requestBA.json.status, 'pending_out');
+
+    const networkA = await api('/api/network', { cookie: cookies.student });
+    const networkB = await api('/api/network', { cookie: cookies.optician });
+    const bForA = networkA.json.people.find((person) => person.id === ids.optician);
+    const aForB = networkB.json.people.find((person) => person.id === ids.student);
+    assert.equal(bForA.connectionStatus, 'pending_in');
+    assert.equal(aForB.connectionStatus, 'pending_out');
+    assert.equal(networkA.json.counts.incoming, baselineA.incoming + 1);
+    assert.equal(networkB.json.counts.outgoing, baselineB.outgoing + 1);
+
+    const db = new Database(DB_FILE);
+    const row = db
+      .prepare(
+        `SELECT requester_id, receiver_id, status FROM connections
+         WHERE (requester_id = ? AND receiver_id = ?) OR (requester_id = ? AND receiver_id = ?)`
+      )
+      .get(ids.student, ids.optician, ids.optician, ids.student);
+    assert.equal(row.requester_id, ids.optician);
+    assert.equal(row.receiver_id, ids.student);
+    assert.equal(row.status, 'pending');
+    db.close();
+
+    const noticesBeforeAccept = await api('/api/notifications', { cookie: cookies.student });
+    assert.ok(noticesBeforeAccept.json.notifications.some((item) => item.type === 'connection_request'));
+
+    const accept = await api(`/api/connections/${ids.optician}/respond`, {
+      method: 'POST',
+      cookie: cookies.student,
+      body: { action: 'accept' }
+    });
+    assert.equal(accept.status, 200);
+    assert.equal(accept.json.status, 'connected');
+
+    const acceptedA = await api('/api/network', { cookie: cookies.student });
+    const acceptedB = await api('/api/network', { cookie: cookies.optician });
+    const bForAAccepted = acceptedA.json.people.find((person) => person.id === ids.optician);
+    const aForBAccepted = acceptedB.json.people.find((person) => person.id === ids.student);
+    assert.equal(bForAAccepted.connectionStatus, 'connected');
+    assert.equal(aForBAccepted.connectionStatus, 'connected');
+    assert.ok(acceptedA.json.counts.connections >= 1);
+
+    const duplicateForward = await api(`/api/connections/${ids.optician}/request`, {
+      method: 'POST',
+      cookie: cookies.student,
+      body: {}
+    });
+    assert.equal(duplicateForward.status, 200);
+    assert.equal(duplicateForward.json.status, 'connected');
+
+    const duplicateReverse = await api(`/api/connections/${ids.student}/request`, {
+      method: 'POST',
+      cookie: cookies.optician,
+      body: {}
+    });
+    assert.equal(duplicateReverse.status, 200);
+    assert.equal(duplicateReverse.json.status, 'connected');
+
+    const noticesAfterAccept = await api('/api/notifications', { cookie: cookies.optician });
+    assert.ok(noticesAfterAccept.json.notifications.some((item) => item.type === 'connection_accepted'));
+  });
+
+  await t.test('connection requests are atomic and duplicate removal clears both directions', async () => {
+    const { student, optician, shop_owner, company } = ids;
+    const otherFirst = company;
+    const otherSecond = shop_owner;
+    const clearPair = (firstId, secondId) => {
+      const db = new Database(DB_FILE);
+      db.prepare(
+        `DELETE FROM connections
+         WHERE (requester_id = ? AND receiver_id = ?) OR (requester_id = ? AND receiver_id = ?)`
+      ).run(firstId, secondId, secondId, firstId);
+      db.close();
+    };
+    const pairRows = (firstId, secondId) => {
+      const db = new Database(DB_FILE);
+      const rows = db
+        .prepare(
+          `SELECT requester_id, receiver_id, status FROM connections
+           WHERE (requester_id = ? AND receiver_id = ?) OR (requester_id = ? AND receiver_id = ?)`
+        )
+        .all(firstId, secondId, secondId, firstId);
+      db.close();
+      return rows;
+    };
+
+    clearPair(student, optician);
+    clearPair(otherFirst, otherSecond);
+
+    // Opposite-direction requests submitted together must leave one accepted row.
+    const [oppositeFirst, oppositeSecond] = await Promise.all([
+      api(`/api/connections/${optician}/request`, {
+        method: 'POST',
+        cookie: cookies.student,
+        body: {}
+      }),
+      api(`/api/connections/${student}/request`, {
+        method: 'POST',
+        cookie: cookies.optician,
+        body: {}
+      })
+    ]);
+    assert.deepEqual(
+      [oppositeFirst.status, oppositeSecond.status].sort((a, b) => a - b),
+      [200, 201],
+      `${oppositeFirst.text} / ${oppositeSecond.text}`
+    );
+    assert.deepEqual(
+      [oppositeFirst.json.status, oppositeSecond.json.status].sort(),
+      ['connected', 'pending_out']
+    );
+    let rows = pairRows(student, optician);
+    assert.equal(rows.length, 1, 'opposite concurrent requests must not create duplicates');
+    assert.equal(rows[0].status, 'accepted', 'the existing pending request is accepted');
+
+    // Same-direction requests submitted together must not produce a server error.
+    clearPair(student, optician);
+    const [sameFirst, sameSecond] = await Promise.all([
+      api(`/api/connections/${optician}/request`, {
+        method: 'POST',
+        cookie: cookies.student,
+        body: {}
+      }),
+      api(`/api/connections/${optician}/request`, {
+        method: 'POST',
+        cookie: cookies.student,
+        body: {}
+      })
+    ]);
+    for (const result of [sameFirst, sameSecond]) {
+      assert.ok(
+        result.status === 200 || result.status === 201,
+        `same-direction request failed: ${result.status} ${result.text}`
+      );
+      assert.equal(result.json.status, 'pending_out');
+    }
+    assert.ok([sameFirst.status, sameSecond.status].includes(201));
+    rows = pairRows(student, optician);
+    assert.equal(rows.length, 1, 'same-direction concurrent requests must keep one row');
+    assert.equal(rows[0].status, 'pending');
+
+    // Existing pending, declined and accepted flows still work without extra rows.
+    const repeatPending = await api(`/api/connections/${optician}/request`, {
+      method: 'POST',
+      cookie: cookies.student,
+      body: {}
+    });
+    assert.equal(repeatPending.status, 200);
+    assert.equal(repeatPending.json.status, 'pending_out');
+    assert.equal(pairRows(student, optician).length, 1);
+
+    const decline = await api(`/api/connections/${student}/respond`, {
+      method: 'POST',
+      cookie: cookies.optician,
+      body: { action: 'decline' }
+    });
+    assert.equal(decline.status, 200);
+    assert.equal(decline.json.status, 'declined');
+    const reverseRetry = await api(`/api/connections/${student}/request`, {
+      method: 'POST',
+      cookie: cookies.optician,
+      body: {}
+    });
+    assert.equal(reverseRetry.status, 200);
+    assert.equal(reverseRetry.json.status, 'pending_out');
+    rows = pairRows(student, optician);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].status, 'pending');
+    assert.equal(rows[0].requester_id, optician);
+    assert.equal(rows[0].receiver_id, student);
+    const acceptRetry = await api(`/api/connections/${optician}/respond`, {
+      method: 'POST',
+      cookie: cookies.student,
+      body: { action: 'accept' }
+    });
+    assert.equal(acceptRetry.status, 200);
+    assert.equal(acceptRetry.json.status, 'connected');
+
+    // One deletion removes duplicate accepted and pending rows in both directions.
+    clearPair(student, optician);
+    const duplicateDb = new Database(DB_FILE);
+    duplicateDb
+      .prepare(`INSERT INTO connections (requester_id, receiver_id, status) VALUES (?, ?, 'accepted')`)
+      .run(student, optician);
+    duplicateDb
+      .prepare(`INSERT INTO connections (requester_id, receiver_id, status) VALUES (?, ?, 'pending')`)
+      .run(optician, student);
+    duplicateDb
+      .prepare(`INSERT INTO connections (requester_id, receiver_id, status) VALUES (?, ?, 'pending')`)
+      .run(otherFirst, otherSecond);
+    duplicateDb.close();
+    assert.equal(pairRows(student, optician).length, 2);
+    assert.equal(pairRows(otherFirst, otherSecond).length, 1);
+
+    const removed = await api(`/api/connections/${optician}`, {
+      method: 'DELETE',
+      cookie: cookies.student
+    });
+    assert.equal(removed.status, 200);
+    assert.deepEqual(removed.json, { ok: true });
+    assert.equal(pairRows(student, optician).length, 0, 'both directional rows are deleted');
+    assert.equal(pairRows(otherFirst, otherSecond).length, 1, 'other users remain connected');
+
+    clearPair(student, optician);
+    clearPair(otherFirst, otherSecond);
   });
 });

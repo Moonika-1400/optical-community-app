@@ -146,6 +146,23 @@ const ROLE_LABELS = {
 
 const JOB_ELIGIBLE_ROLES = new Set(['company', 'trainer', 'recruiter', 'shop_owner']);
 const ORG_ROLES = new Set(['company', 'shop_owner', 'trainer', 'recruiter']);
+
+// Job-permission decisions an administrator may apply for each current status.
+// "none" means the account has no permission record yet. A record can be
+// approved again while it is pending or approved, so the job limit can change.
+const JOB_PERMISSION_TRANSITIONS = {
+  // A missing record can only be approved: the Admin Panel offers no other
+  // decision for an account that never asked.
+  none: ['approve'],
+  pending: ['approve', 'reject', 'revoke', 'suspend'],
+  // An approved record can be rejected, which closes its jobs, suspended for
+  // moderation, or approved again so the job limit can change.
+  approved: ['approve', 'reject', 'revoke', 'suspend'],
+  rejected: ['approve'],
+  revoked: ['approve'],
+  suspended: ['approve']
+};
+const HIDDEN_JOB_PERMISSION_STATUSES = ['pending', 'rejected', 'revoked', 'suspended'];
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -541,7 +558,7 @@ const chatLimiter = createRateLimiter({
 });
 const adminLimiter = createRateLimiter({
   windowMs: 60 * 1000,
-  max: 120,
+  max: process.env.NODE_ENV === 'test' ? 10000 : 120,
   message: 'Too many administrative requests. Please try again later.'
 });
 const storyLimiter = createRateLimiter({
@@ -1473,8 +1490,8 @@ async function notifyAdmins(payload) {
   for (const id of await adminUserIds()) createNotification(id, payload);
 }
 
-async function logAdminAction(req, action, targetType = null, targetId = null, details = '') {
-  await db.prepare(
+async function logAdminAction(req, action, targetType = null, targetId = null, details = '', executor = db) {
+  await executor.prepare(
     `INSERT INTO admin_actions (admin_id, action, target_type, target_id, details)
      VALUES (?, ?, ?, ?, ?)`
   ).run(req.user.id, action, targetType, targetId, optionalText(details, 1000));
@@ -2847,60 +2864,134 @@ app.post('/api/connections/:userId/request', requireAuth, async (req, res) => {
     .get(targetId);
   if (!target || target.is_blocked) return res.status(404).json({ error: 'Member not found.' });
 
-  const existing = await db
-    .prepare(
-      `SELECT * FROM connections
-       WHERE (requester_id = ? AND receiver_id = ?) OR (requester_id = ? AND receiver_id = ?)`
-    )
-    .get(req.user.id, targetId, targetId, req.user.id);
-  if (existing) {
-    if (existing.status === 'accepted') return res.json({ ok: true, status: 'connected' });
-    if (existing.status === 'pending') {
-      if (existing.receiver_id === req.user.id) {
-        await db.prepare('UPDATE connections SET status = ?, updated_at = ? WHERE id = ?').run(
-          'accepted',
-          new Date().toISOString(),
-          existing.id
-        );
-        createNotification(targetId, {
-          actorId: req.user.id,
-          type: 'connection_accepted',
-          title: `${req.user.name} accepted your connection request`,
-          body: 'You are now connected on Optical Community.',
-          link: '/network'
-        });
-        return res.json({ ok: true, status: 'connected' });
-      }
-      return res.json({ ok: true, status: 'pending_out' });
-    }
-    if (existing.status === 'declined') {
-      await db.prepare('UPDATE connections SET status = ?, updated_at = ? WHERE id = ?').run(
-        'pending',
-        new Date().toISOString(),
-        existing.id
-      );
-      createNotification(targetId, {
-        actorId: req.user.id,
-        type: 'connection_request',
-        title: `${req.user.name} wants to connect`,
-        body: 'Review the request in My Network.',
-        link: '/network'
-      });
-      return res.json({ ok: true, status: 'pending_out' });
-    }
-  }
-
-  await db.prepare(
-    `INSERT INTO connections (requester_id, receiver_id, status) VALUES (?, ?, 'pending')`
-  ).run(req.user.id, targetId);
-  createNotification(targetId, {
+  const requestNotice = {
     actorId: req.user.id,
     type: 'connection_request',
     title: `${req.user.name} wants to connect`,
     body: 'Review the request in My Network.',
     link: '/network'
-  });
-  return res.status(201).json({ ok: true, status: 'pending_out' });
+  };
+  const acceptedNotice = {
+    actorId: req.user.id,
+    type: 'connection_accepted',
+    title: `${req.user.name} accepted your connection request`,
+    body: 'You are now connected on Optical Community.',
+    link: '/network'
+  };
+
+  const runRequest = async (tx) => {
+    if (db.dialect === 'postgres') {
+      // Lock both accounts in a stable order so opposite-direction requests
+      // cannot pass each other and create two rows for the same pair.
+      const lockIds = [req.user.id, targetId].sort((a, b) => a - b);
+      for (const lockId of lockIds) {
+        await tx.prepare('SELECT id FROM users WHERE id = ? FOR UPDATE').get(lockId);
+      }
+    }
+
+    const sameDirection = await tx
+      .prepare('SELECT * FROM connections WHERE requester_id = ? AND receiver_id = ?')
+      .get(req.user.id, targetId);
+    const reverseDirection = await tx
+      .prepare('SELECT * FROM connections WHERE requester_id = ? AND receiver_id = ?')
+      .get(targetId, req.user.id);
+
+    if (sameDirection?.status === 'accepted' || reverseDirection?.status === 'accepted') {
+      return { statusCode: 200, body: { ok: true, status: 'connected' }, notify: null };
+    }
+
+    // A request made in the opposite direction of an existing pending request
+    // completes the connection instead of creating a second request.
+    if (reverseDirection?.status === 'pending') {
+      await tx.prepare('UPDATE connections SET status = ?, updated_at = ? WHERE id = ?').run(
+        'accepted',
+        new Date().toISOString(),
+        reverseDirection.id
+      );
+      return { statusCode: 200, body: { ok: true, status: 'connected' }, notify: acceptedNotice };
+    }
+
+    if (sameDirection?.status === 'pending') {
+      return { statusCode: 200, body: { ok: true, status: 'pending_out' }, notify: null };
+    }
+
+    if (sameDirection?.status === 'declined') {
+      await tx.prepare('UPDATE connections SET status = ?, updated_at = ? WHERE id = ?').run(
+        'pending',
+        new Date().toISOString(),
+        sameDirection.id
+      );
+      return { statusCode: 200, body: { ok: true, status: 'pending_out' }, notify: requestNotice };
+    }
+
+    if (reverseDirection?.status === 'declined') {
+      // Do not swap the declined row if another record already represents this
+      // pair. Let that record determine the request state instead.
+      if (sameDirection) {
+        if (sameDirection.status === 'accepted') {
+          return { statusCode: 200, body: { ok: true, status: 'connected' }, notify: null };
+        }
+        if (sameDirection.status === 'pending') {
+          return { statusCode: 200, body: { ok: true, status: 'pending_out' }, notify: null };
+        }
+        if (sameDirection.status === 'declined') {
+          await tx.prepare('UPDATE connections SET status = ?, updated_at = ? WHERE id = ?').run(
+            'pending',
+            new Date().toISOString(),
+            sameDirection.id
+          );
+          return { statusCode: 200, body: { ok: true, status: 'pending_out' }, notify: requestNotice };
+        }
+      }
+
+      await tx.prepare(
+        'UPDATE connections SET requester_id = ?, receiver_id = ?, status = ?, updated_at = ? WHERE id = ?'
+      ).run(
+        req.user.id,
+        targetId,
+        'pending',
+        new Date().toISOString(),
+        reverseDirection.id
+      );
+      return { statusCode: 200, body: { ok: true, status: 'pending_out' }, notify: requestNotice };
+    }
+
+    await tx.prepare(
+      `INSERT INTO connections (requester_id, receiver_id, status) VALUES (?, ?, 'pending')`
+    ).run(req.user.id, targetId);
+    return { statusCode: 201, body: { ok: true, status: 'pending_out' }, notify: requestNotice };
+  };
+
+  let outcome = null;
+  for (let attempt = 0; attempt < 3 && !outcome; attempt += 1) {
+    try {
+      outcome = await db.transaction(runRequest);
+    } catch (error) {
+      if (!db.isUniqueViolation(error)) throw error;
+    }
+  }
+  if (!outcome) {
+    // A uniqueness conflict means another request inserted the same-direction
+    // row first. Return the resulting state instead of a server error.
+    const sameDirection = await db
+      .prepare('SELECT * FROM connections WHERE requester_id = ? AND receiver_id = ?')
+      .get(req.user.id, targetId);
+    const reverseDirection = await db
+      .prepare('SELECT * FROM connections WHERE requester_id = ? AND receiver_id = ?')
+      .get(targetId, req.user.id);
+    if (sameDirection?.status === 'accepted' || reverseDirection?.status === 'accepted') {
+      return res.json({ ok: true, status: 'connected' });
+    }
+    if (sameDirection?.status === 'pending') {
+      return res.json({ ok: true, status: 'pending_out' });
+    }
+    return res.status(409).json({ error: 'Connection request could not be completed. Please try again.' });
+  }
+
+  if (outcome.notify) {
+    createNotification(targetId, outcome.notify);
+  }
+  return res.status(outcome.statusCode).json(outcome.body);
 });
 
 app.post('/api/connections/:userId/respond', requireAuth, async (req, res) => {
@@ -2937,14 +3028,12 @@ app.post('/api/connections/:userId/respond', requireAuth, async (req, res) => {
 
 app.delete('/api/connections/:userId', requireAuth, async (req, res) => {
   const targetId = Number.parseInt(req.params.userId, 10);
-  const row = await db
+  await db
     .prepare(
-      `SELECT * FROM connections
+      `DELETE FROM connections
        WHERE (requester_id = ? AND receiver_id = ?) OR (requester_id = ? AND receiver_id = ?)`
     )
-    .get(req.user.id, targetId, targetId, req.user.id);
-  if (!row) return res.json({ ok: true });
-  await db.prepare('DELETE FROM connections WHERE id = ?').run(row.id);
+    .run(req.user.id, targetId, targetId, req.user.id);
   return res.json({ ok: true });
 });
 
@@ -2956,8 +3045,15 @@ function jobSelect() {
   return `SELECT j.*, u.name AS owner_name, u.role AS owner_role,
       u.profile_picture AS owner_profile_picture,
       u.organization_name AS owner_organization_name, u.is_admin AS owner_is_admin,
+      u.is_blocked AS owner_is_blocked,
       (SELECT status FROM job_permissions jp WHERE jp.user_id = j.user_id) AS owner_permission_status
     FROM jobs j JOIN users u ON u.id = j.user_id`;
+}
+
+function isJobOwnerPublic(row) {
+  if (!row || Boolean(row.owner_is_blocked)) return false;
+  if (Boolean(row.owner_is_admin)) return true;
+  return !HIDDEN_JOB_PERMISSION_STATUSES.includes(row.owner_permission_status || '');
 }
 
 app.get('/api/jobs', requireAuth, async (req, res) => {
@@ -2970,7 +3066,12 @@ app.get('/api/jobs', requireAuth, async (req, res) => {
   let sql = `${jobSelect()}
     WHERE j.status = 'active'
       AND (j.deadline IS NULL OR j.deadline = '' OR j.deadline >= @today)
-      AND u.is_blocked = 0`;
+      AND u.is_blocked = 0
+      AND (u.is_admin = 1 OR NOT EXISTS (
+        SELECT 1 FROM job_permissions jp
+        WHERE jp.user_id = j.user_id
+          AND jp.status IN (${HIDDEN_JOB_PERMISSION_STATUSES.map((status) => `'${status}'`).join(', ')})
+      ))`;
   params.today = todayIso();
   if (Number.isFinite(author)) {
     sql += ' AND j.user_id = @author';
@@ -3092,7 +3193,7 @@ app.get('/api/jobs/:id', requireAuth, async (req, res) => {
   if (!row) return res.status(404).json({ error: 'Job not found.' });
   const isOwner = row.user_id === req.user.id;
   if (
-    (row.status === 'removed' || row.status === 'pending') &&
+    (row.status === 'removed' || row.status === 'pending' || !isJobOwnerPublic(row)) &&
     !isOwner &&
     !req.user.isAdmin
   ) {
@@ -3749,10 +3850,20 @@ async function attachApplicationAnswers(rows) {
 
 app.post('/api/jobs/:id/apply', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
-  const job = await db.prepare('SELECT * FROM jobs WHERE id = ?').get(id);
+  const job = await db
+    .prepare(
+      `SELECT j.*, u.is_admin AS owner_is_admin, u.is_blocked AS owner_is_blocked,
+              (SELECT status FROM job_permissions jp WHERE jp.user_id = j.user_id) AS owner_permission_status
+       FROM jobs j JOIN users u ON u.id = j.user_id
+       WHERE j.id = ?`
+    )
+    .get(id);
   if (!job) return res.status(404).json({ error: 'Job not found.' });
   if (job.user_id === req.user.id) {
     return res.status(400).json({ error: 'You cannot apply to your own job post.' });
+  }
+  if (!isJobOwnerPublic(job)) {
+    return res.status(404).json({ error: 'Job not found.' });
   }
   if (effectiveJobStatus(job) !== 'active') {
     return res.status(400).json({ error: 'This role is no longer accepting applications.' });
@@ -5944,7 +6055,14 @@ app.get('/api/admin/stats', requireAdmin, async (req, res) => {
     recruiters: await count("SELECT COUNT(*) AS count FROM users WHERE role = 'recruiter'"),
     trainingInstitutes: await count("SELECT COUNT(*) AS count FROM users WHERE role = 'trainer'"),
     pendingPermissions: await count(
-      "SELECT COUNT(*) AS count FROM job_permissions WHERE status = 'pending'"
+      `SELECT COUNT(*) AS count
+       FROM job_permissions jp
+       JOIN users u ON u.id = jp.user_id
+       WHERE jp.status = 'pending'
+         AND u.role IN (${Array.from(ORG_ROLES)
+           .map(() => '?')
+           .join(', ')})`,
+      ...Array.from(ORG_ROLES)
     ),
     pendingJobs: await count("SELECT COUNT(*) AS count FROM jobs WHERE status = 'pending'"),
     approvedPublishers: await count(
@@ -6083,9 +6201,19 @@ app.get('/api/admin/organizations', requireAdmin, async (req, res) => {
   const search = optionalText(req.query.search, 120);
   const role = optionalText(req.query.role, 40);
   const params = { today: todayIso() };
+  // Organization Management lists every role that can request job publishing.
+  // The roles come from ORG_ROLES so both the list and the filter stay in step.
+  const orgRoles = Array.from(ORG_ROLES);
+  const rolePlaceholders = orgRoles
+    .map((orgRole, index) => {
+      const key = `orgRole${index}`;
+      params[key] = orgRole;
+      return `@${key}`;
+    })
+    .join(', ');
   let sql = `SELECT u.id, u.name, u.email, u.phone, u.role, u.organization_name,
       u.company_size, u.founded, u.website, u.location, u.profile_picture,
-      u.is_blocked, u.created_at,
+      u.is_blocked, u.is_admin, u.created_at,
       jp.status AS permission_status, jp.job_limit, jp.note,
       jp.requested_at, jp.reviewed_at,
       (SELECT COUNT(*) FROM jobs j WHERE j.user_id = u.id) AS total_jobs,
@@ -6094,8 +6222,8 @@ app.get('/api/admin/organizations', requireAdmin, async (req, res) => {
       (SELECT COUNT(*) FROM courses c WHERE c.user_id = u.id) AS course_count
     FROM users u
     LEFT JOIN job_permissions jp ON jp.user_id = u.id
-    WHERE u.role IN ('company','trainer','recruiter')`;
-  if (['company', 'trainer', 'recruiter'].includes(role)) {
+    WHERE u.role IN (${rolePlaceholders})`;
+  if (ORG_ROLES.has(role)) {
     sql += ' AND u.role = @role';
     params.role = role;
   }
@@ -6105,6 +6233,18 @@ app.get('/api/admin/organizations', requireAdmin, async (req, res) => {
     params.query = `%${search}%`;
   }
   sql += ' ORDER BY u.created_at DESC, u.id DESC LIMIT 300';
+  let countSql = `SELECT COUNT(*) AS count
+    FROM users u
+    LEFT JOIN job_permissions jp ON jp.user_id = u.id
+    WHERE u.role IN (${rolePlaceholders})`;
+  if (ORG_ROLES.has(role)) {
+    countSql += ' AND u.role = @role';
+  }
+  if (search) {
+    countSql += ` AND (LOWER(u.name) LIKE LOWER(@query) OR LOWER(u.email) LIKE LOWER(@query)
+      OR LOWER(u.organization_name) LIKE LOWER(@query))`;
+  }
+  const total = Number((await db.prepare(countSql).get(params)).count || 0);
   const organizations = (await db.prepare(sql).all(params)).map((row) => ({
     id: row.id,
     name: row.name,
@@ -6119,6 +6259,7 @@ app.get('/api/admin/organizations', requireAdmin, async (req, res) => {
     location: row.location || '',
     profilePicture: row.profile_picture || '',
     isBlocked: Boolean(row.is_blocked),
+    isAdmin: Boolean(row.is_admin),
     permissionStatus: row.permission_status || 'none',
     jobLimit: row.job_limit,
     note: row.note || '',
@@ -6129,7 +6270,7 @@ app.get('/api/admin/organizations', requireAdmin, async (req, res) => {
     courseCount: Number(row.course_count || 0),
     createdAt: row.created_at
   }));
-  return res.json({ organizations });
+  return res.json({ organizations, total, truncated: total > 300 });
 });
 
 app.get('/api/admin/users', requireAdmin, async (req, res) => {
@@ -6282,60 +6423,235 @@ app.patch('/api/admin/users/:id', requireAdmin, async (req, res) => {
   if (id === req.user.id && ['block', 'suspend', 'revoke_admin'].includes(action)) {
     return res.status(400).json({ error: 'You cannot apply this action to your own admin account.' });
   }
+  // Blocking or suspending another administrator could leave the application
+  // with no usable admin account, so admin rights must be revoked first.
+  if (target.is_admin && ['block', 'suspend'].includes(action)) {
+    return res.status(400).json({ error: 'Revoke admin access before blocking this account.' });
+  }
 
-  const reason = optionalText(req.body?.reason, 300);
+    const reason = optionalText(req.body?.reason, 300);
+  const sideEffectFailures = [];
+  const runSideEffect = async (name, fn) => {
+    try {
+      await fn();
+    } catch (error) {
+      console.error(
+        `Admin user ${action || 'unknown'}: ${name} side effect failed:`,
+        error && error.message ? error.message : error
+      );
+      sideEffectFailures.push(name);
+    }
+  };
+
   if (action === 'block' || action === 'suspend') {
-    await db.prepare('UPDATE users SET is_blocked = 1, blocked_reason = ?, updated_at = ? WHERE id = ?').run(
-      encryptValue(reason || (action === 'suspend' ? 'Account suspended by an administrator.' : 'Blocked by an administrator.')),
-      new Date().toISOString(),
-      id
-    );
-    await db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
-    realtime.closeUser(id);
-    logAdminAction(req, `user.${action}`, 'user', id, reason || `User ${action}ed`);
-    createNotification(id, {
-      actorId: req.user.id,
-      type: 'moderation',
-      title: action === 'suspend' ? 'Your account was suspended' : 'Your account was blocked',
-      body: reason || 'Please contact the Optical Community administrator for more information.',
-      link: '/'
+    const requestedReason =
+      reason ||
+      (action === 'suspend'
+        ? 'Account suspended by an administrator.'
+        : 'Blocked by an administrator.');
+    let isNoOp = false;
+    // Re-check the current state inside the transaction so two concurrent
+    // identical requests cannot both pass the check and both update state.
+    try {
+      await db.transaction(async (tx) => {
+        const userLockSql =
+          db.dialect === 'postgres'
+            ? 'SELECT * FROM users WHERE id = ? FOR UPDATE'
+            : 'SELECT * FROM users WHERE id = ?';
+        const currentTarget = await tx.prepare(userLockSql).get(id);
+        if (!currentTarget) throw new Error('User not found.');
+        const storedReason = decryptValue(currentTarget.blocked_reason || '');
+        const lastModeration = await tx.prepare(
+          `SELECT action FROM admin_actions
+           WHERE target_type = 'user' AND target_id = ?
+             AND action IN ('user.block', 'user.suspend', 'user.unblock')
+           ORDER BY id DESC LIMIT 1`
+        ).get(id);
+        const lastModerationAction = lastModeration ? lastModeration.action : null;
+        const blockedByBlock =
+          Boolean(currentTarget.is_blocked) && lastModerationAction === 'user.block';
+        const blockedBySuspend =
+          Boolean(currentTarget.is_blocked) && lastModerationAction === 'user.suspend';
+        isNoOp =
+          action === 'block'
+            ? blockedByBlock && requestedReason === storedReason
+            : blockedBySuspend && requestedReason === storedReason;
+        if (isNoOp) return;
+        await tx.prepare('UPDATE users SET is_blocked = 1, blocked_reason = ?, updated_at = ? WHERE id = ?').run(
+          encryptValue(requestedReason),
+          new Date().toISOString(),
+          id
+        );
+        await logAdminAction(req, `user.${action}`, 'user', id, reason || `User ${action}ed`, tx);
+      });
+    } catch (error) {
+      console.error(
+        `Admin user ${action || 'unknown'}: state or audit transaction failed:`,
+        error && error.message ? error.message : error
+      );
+      return res.status(500).json({ error: 'Could not update this account.' });
+    }
+    if (isNoOp) {
+      const unchanged = await db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+      return res.json({
+        ok: true,
+        user: {
+          id: unchanged.id,
+          name: unchanged.name,
+          isAdmin: Boolean(unchanged.is_admin),
+          isBlocked: Boolean(unchanged.is_blocked),
+          verifiedProfession: unchanged.verified_profession || '',
+          verifiedProfessionLabel: unchanged.verified_profession
+            ? REGISTRATION.professionLabel(unchanged.verified_profession)
+            : '',
+          trainerApproved: Boolean(unchanged.trainer_approved)
+        },
+        changed: false
+      });
+    }
+    await runSideEffect('session_deletion', async () => {
+      await db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
     });
+    await runSideEffect('realtime_close', () => {
+      realtime.closeUser(id);
+    });
+    await runSideEffect('notification', async () => {
+      await createNotification(id, {
+        actorId: req.user.id,
+        type: 'moderation',
+        title: action === 'suspend' ? 'Your account was suspended' : 'Your account was blocked',
+        body: reason || 'Please contact the Optical Community administrator for more information.',
+        link: '/'
+      });
+    });
+    const updated = await db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+    const response = {
+      ok: true,
+      user: {
+        id: updated.id,
+        name: updated.name,
+        isAdmin: Boolean(updated.is_admin),
+        isBlocked: Boolean(updated.is_blocked),
+        verifiedProfession: updated.verified_profession || '',
+        verifiedProfessionLabel: updated.verified_profession
+          ? REGISTRATION.professionLabel(updated.verified_profession)
+          : '',
+        trainerApproved: Boolean(updated.trainer_approved)
+      }
+    };
+    if (sideEffectFailures.length > 0) {
+      response.partial = true;
+      response.failedSideEffects = sideEffectFailures;
+    }
+    return res.json(response);
   } else if (action === 'unblock') {
+    if (!target.is_blocked) {
+      const unchanged = await db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+      return res.json({
+        ok: true,
+        user: {
+          id: unchanged.id,
+          name: unchanged.name,
+          isAdmin: Boolean(unchanged.is_admin),
+          isBlocked: Boolean(unchanged.is_blocked),
+          verifiedProfession: unchanged.verified_profession || '',
+          verifiedProfessionLabel: unchanged.verified_profession
+            ? REGISTRATION.professionLabel(unchanged.verified_profession)
+            : '',
+          trainerApproved: Boolean(unchanged.trainer_approved)
+        },
+        changed: false
+      });
+    }
     await db.prepare('UPDATE users SET is_blocked = 0, blocked_reason = NULL, updated_at = ? WHERE id = ?').run(
       new Date().toISOString(),
       id
     );
-    logAdminAction(req, 'user.unblock', 'user', id, 'Account restored');
-    createNotification(id, {
-      actorId: req.user.id,
-      type: 'moderation',
-      title: 'Your account was restored',
-      body: 'You can sign in to Optical Community again.',
-      link: '/login'
+    await runSideEffect('audit', async () => {
+      await logAdminAction(req, 'user.unblock', 'user', id, 'Account restored');
+    });
+    await runSideEffect('notification', async () => {
+      await createNotification(id, {
+        actorId: req.user.id,
+        type: 'moderation',
+        title: 'Your account was restored',
+        body: 'You can sign in to Optical Community again.',
+        link: '/login'
+      });
     });
   } else if (action === 'grant_admin') {
+    if (target.is_admin) {
+      const unchanged = await db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+      return res.json({
+        ok: true,
+        user: {
+          id: unchanged.id,
+          name: unchanged.name,
+          isAdmin: Boolean(unchanged.is_admin),
+          isBlocked: Boolean(unchanged.is_blocked),
+          verifiedProfession: unchanged.verified_profession || '',
+          verifiedProfessionLabel: unchanged.verified_profession
+            ? REGISTRATION.professionLabel(unchanged.verified_profession)
+            : '',
+          trainerApproved: Boolean(unchanged.trainer_approved)
+        },
+        changed: false
+      });
+    }
     await db.prepare('UPDATE users SET is_admin = 1, updated_at = ? WHERE id = ?').run(
       new Date().toISOString(),
       id
     );
-    await db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
-    realtime.closeUser(id);
-    logAdminAction(req, 'user.grant_admin', 'user', id, `${target.name} granted admin access`);
-    createNotification(id, {
-      actorId: req.user.id,
-      type: 'admin',
-      title: 'You now have administrator access',
-      body: 'The Admin Dashboard is available in your account menu.',
-      link: '/admin'
+    await runSideEffect('session_deletion', async () => {
+      await db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+    });
+    await runSideEffect('realtime_close', () => {
+      realtime.closeUser(id);
+    });
+    await runSideEffect('audit', async () => {
+      await logAdminAction(req, 'user.grant_admin', 'user', id, `${target.name} granted admin access`);
+    });
+    await runSideEffect('notification', async () => {
+      await createNotification(id, {
+        actorId: req.user.id,
+        type: 'admin',
+        title: 'You now have administrator access',
+        body: 'The Admin Dashboard is available in your account menu.',
+        link: '/admin'
+      });
     });
   } else if (action === 'revoke_admin') {
+    if (!target.is_admin) {
+      const unchanged = await db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+      return res.json({
+        ok: true,
+        user: {
+          id: unchanged.id,
+          name: unchanged.name,
+          isAdmin: Boolean(unchanged.is_admin),
+          isBlocked: Boolean(unchanged.is_blocked),
+          verifiedProfession: unchanged.verified_profession || '',
+          verifiedProfessionLabel: unchanged.verified_profession
+            ? REGISTRATION.professionLabel(unchanged.verified_profession)
+            : '',
+          trainerApproved: Boolean(unchanged.trainer_approved)
+        },
+        changed: false
+      });
+    }
     await db.prepare('UPDATE users SET is_admin = 0, updated_at = ? WHERE id = ?').run(
       new Date().toISOString(),
       id
     );
-    await db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
-    realtime.closeUser(id);
-    logAdminAction(req, 'user.revoke_admin', 'user', id, `${target.name} lost admin access`);
+    await runSideEffect('session_deletion', async () => {
+      await db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+    });
+    await runSideEffect('realtime_close', () => {
+      realtime.closeUser(id);
+    });
+    await runSideEffect('audit', async () => {
+      await logAdminAction(req, 'user.revoke_admin', 'user', id, `${target.name} lost admin access`);
+    });
   } else if (action === 'verify_profession') {
     // The administrator can verify the declared profession or name a
     // different one. Membership of the profession list is checked again here.
@@ -6345,54 +6661,138 @@ app.patch('/api/admin/users/:id', requireAdmin, async (req, res) => {
         error: 'Choose a valid profession to verify, or ask the member to set their profession first.'
       });
     }
+    if (target.verified_profession === profession) {
+      const unchanged = await db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+      return res.json({
+        ok: true,
+        user: {
+          id: unchanged.id,
+          name: unchanged.name,
+          isAdmin: Boolean(unchanged.is_admin),
+          isBlocked: Boolean(unchanged.is_blocked),
+          verifiedProfession: unchanged.verified_profession || '',
+          verifiedProfessionLabel: unchanged.verified_profession
+            ? REGISTRATION.professionLabel(unchanged.verified_profession)
+            : '',
+          trainerApproved: Boolean(unchanged.trainer_approved)
+        },
+        changed: false
+      });
+    }
     const now = new Date().toISOString();
     await db.prepare(
       `UPDATE users SET verified_profession = ?, verified_profession_at = ?,
          verified_profession_by = ?, updated_at = ? WHERE id = ?`
     ).run(profession, now, req.user.id, now, id);
-    logAdminAction(req, 'user.verify_profession', 'user', id, `${target.name}: ${profession}`);
-    createNotification(id, {
-      actorId: req.user.id,
-      type: 'verification',
-      title: 'Your profession is verified',
-      body: 'Your verified profession now counts for restricted job applications.',
-      link: '/settings'
+    await runSideEffect('audit', async () => {
+      await logAdminAction(req, 'user.verify_profession', 'user', id, `${target.name}: ${profession}`);
+    });
+    await runSideEffect('notification', async () => {
+      await createNotification(id, {
+        actorId: req.user.id,
+        type: 'verification',
+        title: 'Your profession is verified',
+        body: 'Your verified profession now counts for restricted job applications.',
+        link: '/settings'
+      });
     });
   } else if (action === 'unverify_profession') {
+    if (!target.verified_profession) {
+      const unchanged = await db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+      return res.json({
+        ok: true,
+        user: {
+          id: unchanged.id,
+          name: unchanged.name,
+          isAdmin: Boolean(unchanged.is_admin),
+          isBlocked: Boolean(unchanged.is_blocked),
+          verifiedProfession: unchanged.verified_profession || '',
+          verifiedProfessionLabel: unchanged.verified_profession
+            ? REGISTRATION.professionLabel(unchanged.verified_profession)
+            : '',
+          trainerApproved: Boolean(unchanged.trainer_approved)
+        },
+        changed: false
+      });
+    }
     await db.prepare(
       `UPDATE users SET verified_profession = NULL, verified_profession_at = NULL,
          verified_profession_by = NULL, updated_at = ? WHERE id = ?`
     ).run(new Date().toISOString(), id);
-    logAdminAction(req, 'user.unverify_profession', 'user', id, `${target.name}: verification removed`);
+    await runSideEffect('audit', async () => {
+      await logAdminAction(req, 'user.unverify_profession', 'user', id, `${target.name}: verification removed`);
+    });
   } else if (action === 'approve_trainer') {
     if (!TRAINER_ROLES.has(target.role)) {
       return res.status(400).json({ error: 'Only trainer or recruiter accounts can receive course and live-class approval.' });
+    }
+    if (target.trainer_approved) {
+      const unchanged = await db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+      return res.json({
+        ok: true,
+        user: {
+          id: unchanged.id,
+          name: unchanged.name,
+          isAdmin: Boolean(unchanged.is_admin),
+          isBlocked: Boolean(unchanged.is_blocked),
+          verifiedProfession: unchanged.verified_profession || '',
+          verifiedProfessionLabel: unchanged.verified_profession
+            ? REGISTRATION.professionLabel(unchanged.verified_profession)
+            : '',
+          trainerApproved: Boolean(unchanged.trainer_approved)
+        },
+        changed: false
+      });
     }
     const now = new Date().toISOString();
     await db.prepare(
       `UPDATE users SET trainer_approved = 1, trainer_approved_at = ?,
          trainer_approved_by = ?, updated_at = ? WHERE id = ?`
     ).run(now, req.user.id, now, id);
-    logAdminAction(req, 'user.approve_trainer', 'user', id, `${target.name}: trainer approved`);
-    createNotification(id, {
-      actorId: req.user.id,
-      type: 'verification',
-      title: 'Your trainer access is approved',
-      body: 'You can now create courses and live classes.',
-      link: '/learning'
+    await runSideEffect('audit', async () => {
+      await logAdminAction(req, 'user.approve_trainer', 'user', id, `${target.name}: trainer approved`);
+    });
+    await runSideEffect('notification', async () => {
+      await createNotification(id, {
+        actorId: req.user.id,
+        type: 'verification',
+        title: 'Your trainer access is approved',
+        body: 'You can now create courses and live classes.',
+        link: '/learning'
+      });
     });
   } else if (action === 'revoke_trainer') {
+    if (!target.trainer_approved) {
+      const unchanged = await db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+      return res.json({
+        ok: true,
+        user: {
+          id: unchanged.id,
+          name: unchanged.name,
+          isAdmin: Boolean(unchanged.is_admin),
+          isBlocked: Boolean(unchanged.is_blocked),
+          verifiedProfession: unchanged.verified_profession || '',
+          verifiedProfessionLabel: unchanged.verified_profession
+            ? REGISTRATION.professionLabel(unchanged.verified_profession)
+            : '',
+          trainerApproved: Boolean(unchanged.trainer_approved)
+        },
+        changed: false
+      });
+    }
     await db.prepare(
       `UPDATE users SET trainer_approved = 0, trainer_approved_at = NULL,
          trainer_approved_by = NULL, updated_at = ? WHERE id = ?`
     ).run(new Date().toISOString(), id);
-    logAdminAction(req, 'user.revoke_trainer', 'user', id, `${target.name}: trainer approval removed`);
+    await runSideEffect('audit', async () => {
+      await logAdminAction(req, 'user.revoke_trainer', 'user', id, `${target.name}: trainer approval removed`);
+    });
   } else {
     return res.status(400).json({ error: 'Choose a valid admin action.' });
   }
 
   const updated = await db.prepare('SELECT * FROM users WHERE id = ?').get(id);
-  return res.json({
+  const response = {
     ok: true,
     user: {
       id: updated.id,
@@ -6405,7 +6805,12 @@ app.patch('/api/admin/users/:id', requireAdmin, async (req, res) => {
         : '',
       trainerApproved: Boolean(updated.trainer_approved)
     }
-  });
+  };
+  if (sideEffectFailures.length > 0) {
+    response.partial = true;
+    response.failedSideEffects = sideEffectFailures;
+  }
+  return res.json(response);
 });
 
 app.get('/api/admin/job-permissions', requireAdmin, async (req, res) => {
@@ -6461,60 +6866,160 @@ app.patch('/api/admin/job-permissions/:userId', requireAdmin, async (req, res) =
   };
   const status = statusMap[action];
   if (!status) return res.status(400).json({ error: 'Choose a valid permission decision.' });
+  if (target.is_blocked && action === 'approve') {
+    return res.status(400).json({ error: 'Unblock this account before approving job publishing.' });
+  }
 
-  const existing = await getJobPermission(userId);
-  let jobLimit = existing ? existing.job_limit : null;
-  if (req.body?.jobLimit !== undefined) {
+  const sideEffectFailures = [];
+  const runSideEffect = async (name, fn) => {
+    try {
+      await fn();
+    } catch (error) {
+      console.error(
+        `Admin job permission ${action || 'unknown'}: ${name} side effect failed:`,
+        error && error.message ? error.message : error
+      );
+      sideEffectFailures.push(name);
+    }
+  };
+
+  const jobLimitProvided = req.body?.jobLimit !== undefined;
+  let parsedJobLimit = null;
+  if (jobLimitProvided) {
     const raw = req.body.jobLimit;
     if (raw === null || raw === '') {
-      jobLimit = null;
+      parsedJobLimit = null;
     } else {
       const parsed = Number.parseInt(raw, 10);
       if (!Number.isFinite(parsed) || parsed < 0) {
         return res.status(400).json({ error: 'The job limit must be zero or a positive number.' });
       }
-      jobLimit = parsed;
+      parsedJobLimit = parsed;
     }
-  } else if (action === 'approve' && jobLimit === null && !existing) {
-    jobLimit = 5;
   }
 
+  const existing = await getJobPermission(userId);
+  let currentExisting = existing;
+  let transitionError = null;
+  let isNoOp = false;
+  let jobLimit = existing ? existing.job_limit : null;
   const now = new Date().toISOString();
-  if (existing) {
-    await db.prepare(
-      `UPDATE job_permissions SET status = ?, job_limit = ?, reviewed_at = ?, reviewed_by = ?
-       WHERE user_id = ?`
-    ).run(status, jobLimit, now, req.user.id, userId);
-  } else {
-    await db.prepare(
-      `INSERT INTO job_permissions (user_id, status, job_limit, reviewed_at, reviewed_by)
-       VALUES (?, ?, ?, ?, ?)`
-    ).run(userId, status, jobLimit, now, req.user.id);
-  }
-
-  if (status === 'revoked' || status === 'suspended') {
-    // Close live posts and withdraw anything still awaiting review so a revoked
-    // publisher cannot have a pending post approved later.
-    await db.prepare(
-      `UPDATE jobs SET status = 'closed', updated_at = ?
-       WHERE user_id = ? AND status IN ('active','pending')`
-    ).run(now, userId);
-  }
-
   const label = status === 'approved' ? 'approved' : status === 'rejected' ? 'not approved' : status;
-  createNotification(userId, {
-    actorId: req.user.id,
-    type: 'job_decision',
-    title: `Your job publishing access was ${label}`,
-    body:
-      status === 'approved'
-        ? `You can now publish jobs. ${jobLimit === null ? 'Your account has unlimited active job posts.' : `Your active job limit is ${jobLimit}.`}`
-        : 'Contact the platform administrator if you need more information.',
-    link: '/jobs'
-  });
-  logAdminAction(req, `job_permission.${action}`, 'user', userId, `${target.name}: ${label}`);
+  // Re-check the current permission inside the transaction so two concurrent
+  // identical requests cannot both pass the checks and both update state.
+  try {
+    await db.transaction(async (tx) => {
+      const userLockSql =
+        db.dialect === 'postgres'
+          ? 'SELECT * FROM users WHERE id = ? FOR UPDATE'
+          : 'SELECT * FROM users WHERE id = ?';
+      const currentUser = await tx.prepare(userLockSql).get(userId);
+      if (!currentUser) {
+        transitionError = { status: 404, error: 'User not found.' };
+        return;
+      }
+      currentExisting = await tx.prepare('SELECT * FROM job_permissions WHERE user_id = ?').get(userId);
+      const currentStatus = currentExisting ? currentExisting.status : 'none';
+      const transitions = JOB_PERMISSION_TRANSITIONS[currentStatus] || [];
+      if (!transitions.includes(action)) {
+        transitionError = {
+          status: 400,
+          error:
+            currentStatus === 'none'
+              ? 'This account has no job publishing record to update.'
+              : `A job publishing permission that is ${currentStatus} cannot be changed to ${status}.`
+        };
+        return;
+      }
+      let hasPriorApproval = currentStatus === 'approved';
+      if (!hasPriorApproval && currentExisting) {
+        const priorApproval = await tx
+          .prepare(
+            `SELECT 1 FROM admin_actions
+             WHERE action = 'job_permission.approve' AND target_type = 'user' AND target_id = ?
+             LIMIT 1`
+          )
+          .get(userId);
+        hasPriorApproval = Boolean(priorApproval) || currentExisting.job_limit !== null;
+      }
+      if (action === 'approve' && jobLimitProvided) {
+        jobLimit = parsedJobLimit;
+      } else if (action === 'approve' && !hasPriorApproval) {
+        // Approving a first-time publisher without an explicit limit applies the
+        // default. Reapprovals preserve the stored limit, including NULL unlimited.
+        jobLimit = 5;
+      } else {
+        jobLimit = currentExisting ? currentExisting.job_limit : null;
+      }
 
-  return res.json({ ok: true, permission: await permissionPayload(userId), status });
+      // Repeating an approval with the same effective limit is a no-op.
+      if (
+        action === 'approve' &&
+        currentStatus === 'approved' &&
+        jobLimit === (currentExisting ? currentExisting.job_limit : null)
+      ) {
+        isNoOp = true;
+        return;
+      }
+
+      if (currentExisting) {
+        await tx.prepare(
+          `UPDATE job_permissions SET status = ?, job_limit = ?, reviewed_at = ?, reviewed_by = ?
+           WHERE user_id = ?`
+        ).run(status, jobLimit, now, req.user.id, userId);
+      } else {
+        await tx.prepare(
+          `INSERT INTO job_permissions (user_id, status, job_limit, reviewed_at, reviewed_by)
+           VALUES (?, ?, ?, ?, ?)`
+        ).run(userId, status, jobLimit, now, req.user.id);
+      }
+      await logAdminAction(req, `job_permission.${action}`, 'user', userId, `${target.name}: ${label}`, tx);
+    });
+  } catch (error) {
+    console.error(
+      `Admin job permission ${action || 'unknown'}: state or audit transaction failed:`,
+      error && error.message ? error.message : error
+    );
+    return res.status(500).json({ error: 'Could not update this permission.' });
+  }
+  if (transitionError) {
+    return res.status(transitionError.status).json({ error: transitionError.error });
+  }
+  if (isNoOp) {
+    return res.json({ ok: true, permission: await permissionPayload(userId), status, changed: false });
+  }
+
+  if (status === 'revoked' || status === 'suspended' || status === 'rejected') {
+    // Close live posts and withdraw anything still awaiting review so a member
+    // without approved permission cannot keep or publish a visible job. The
+    // application records stay in place.
+    await runSideEffect('job_closure', async () => {
+      await db.prepare(
+        `UPDATE jobs SET status = 'closed', updated_at = ?
+         WHERE user_id = ? AND status IN ('active','pending')`
+      ).run(now, userId);
+    });
+  }
+
+  await runSideEffect('notification', async () => {
+    await createNotification(userId, {
+      actorId: req.user.id,
+      type: 'job_decision',
+      title: `Your job publishing access was ${label}`,
+      body:
+        status === 'approved'
+          ? `You can now publish jobs. ${jobLimit === null ? 'Your account has unlimited active job posts.' : `Your active job limit is ${jobLimit}.`}`
+          : 'Contact the platform administrator if you need more information.',
+      link: '/jobs'
+    });
+  });
+
+  const response = { ok: true, permission: await permissionPayload(userId), status };
+  if (sideEffectFailures.length > 0) {
+    response.partial = true;
+    response.failedSideEffects = sideEffectFailures;
+  }
+  return res.json(response);
 });
 
 app.get('/api/admin/jobs', requireAdmin, async (req, res) => {
@@ -6867,50 +7372,61 @@ app.get('/api/directory', requireAuth, async (req, res, next) => {
   try {
     const where = ['u.is_blocked = 0', 'u.eyeconnect_profession IS NOT NULL'];
     const params = [];
+    const visibilitySql =
+      "(COALESCE(u.is_private, 0) = 0 OR u.id = ? OR ? = 1 OR EXISTS (" +
+      "SELECT 1 FROM connections c WHERE c.status = 'accepted' AND (" +
+      "(c.requester_id = u.id AND c.receiver_id = ?) OR " +
+      "(c.receiver_id = u.id AND c.requester_id = ?))))";
+    const visibilityParams = () => [
+      req.user.id,
+      req.user.isAdmin ? 1 : 0,
+      req.user.id,
+      req.user.id
+    ];
 
     const profession = safeText(req.query.profession, 40);
     if (profession) {
-      where.push('u.eyeconnect_profession = ?');
-      params.push(profession);
+      where.push(`(${visibilitySql}) AND u.eyeconnect_profession = ?`);
+      params.push(...visibilityParams(), profession);
     }
 
     const qualification = safeText(req.query.qualification, 120);
     if (qualification) {
-      where.push('u.eyeconnect_qualifications LIKE ?');
-      params.push(`%${JSON.stringify(qualification)}%`);
+      where.push(`(${visibilitySql}) AND u.eyeconnect_qualifications LIKE ?`);
+      params.push(...visibilityParams(), `%${JSON.stringify(qualification)}%`);
     }
 
     const workplace = safeText(req.query.workplaceType, 40);
     if (workplace) {
-      where.push('u.eyeconnect_workplace_type = ?');
-      params.push(workplace);
+      where.push(`(${visibilitySql}) AND u.eyeconnect_workplace_type = ?`);
+      params.push(...visibilityParams(), workplace);
     }
 
     const state = safeText(req.query.state, 80);
     if (state) {
-      where.push('COALESCE(u.eyeconnect_work_state, u.eyeconnect_state) = ?');
-      params.push(state);
+      where.push(`(${visibilitySql}) AND COALESCE(u.eyeconnect_work_state, u.eyeconnect_state) = ?`);
+      params.push(...visibilityParams(), state);
     }
 
     const district = safeText(req.query.district, 80);
     if (district) {
-      where.push('COALESCE(u.eyeconnect_work_district, u.eyeconnect_district) = ?');
-      params.push(district);
+      where.push(`(${visibilitySql}) AND COALESCE(u.eyeconnect_work_district, u.eyeconnect_district) = ?`);
+      params.push(...visibilityParams(), district);
     }
 
     const city = safeText(req.query.city, 80);
     if (city) {
-      where.push('COALESCE(u.eyeconnect_work_city, u.eyeconnect_city) = ?');
-      params.push(city);
+      where.push(`(${visibilitySql}) AND COALESCE(u.eyeconnect_work_city, u.eyeconnect_city) = ?`);
+      params.push(...visibilityParams(), city);
     }
 
     const search = safeText(req.query.q, 120);
     if (search) {
       where.push(
-        '(u.name LIKE ? OR COALESCE(u.eyeconnect_work_city, u.eyeconnect_city) LIKE ? OR COALESCE(u.eyeconnect_work_district, u.eyeconnect_district) LIKE ?)'
+        `(LOWER(u.name) LIKE LOWER(?) OR ((${visibilitySql}) AND (LOWER(COALESCE(u.eyeconnect_work_city, u.eyeconnect_city)) LIKE LOWER(?) OR LOWER(COALESCE(u.eyeconnect_work_district, u.eyeconnect_district)) LIKE LOWER(?))))`
       );
       const pattern = `%${search}%`;
-      params.push(pattern, pattern, pattern);
+      params.push(pattern, ...visibilityParams(), pattern, pattern);
     }
 
     const rows = await db
@@ -6919,7 +7435,8 @@ app.get('/api/directory', requireAuth, async (req, res, next) => {
                 u.eyeconnect_qualifications, u.eyeconnect_qualification_other,
                 u.eyeconnect_workplace_type, u.eyeconnect_work_name,
                 u.eyeconnect_work_state, u.eyeconnect_work_district, u.eyeconnect_work_city,
-                u.eyeconnect_state, u.eyeconnect_district, u.eyeconnect_city
+                u.eyeconnect_state, u.eyeconnect_district, u.eyeconnect_city,
+                u.is_private
          FROM users u
          WHERE ${where.join(' AND ')}
          ORDER BY u.name ASC
@@ -6930,19 +7447,24 @@ app.get('/api/directory', requireAuth, async (req, res, next) => {
     const results = [];
     for (const row of rows) {
       const professional = professionalProfile(row);
+      const canViewFull =
+        row.id === req.user.id ||
+        Boolean(req.user.isAdmin) ||
+        !Boolean(row.is_private) ||
+        (await isConnected(req.user.id, row.id));
       results.push({
         id: row.id,
         name: row.name,
         role: row.role,
         profilePicture: row.profile_picture || '',
-        profession: professional.profession,
-        professionLabel: professional.professionLabel,
-        qualifications: professional.qualifications,
-        workplaceLabel: professional.workplaceLabel,
-        organizationName: professional.organizationName,
-        city: professional.workCity || professional.city || '',
-        district: professional.workDistrict || professional.district || '',
-        state: professional.workState || professional.state || '',
+        profession: canViewFull ? professional.profession : '',
+        professionLabel: canViewFull ? professional.professionLabel : '',
+        qualifications: canViewFull ? professional.qualifications : [],
+        workplaceLabel: canViewFull ? professional.workplaceLabel : '',
+        organizationName: canViewFull ? professional.organizationName : '',
+        city: canViewFull ? professional.workCity || professional.city || '' : '',
+        district: canViewFull ? professional.workDistrict || professional.district || '' : '',
+        state: canViewFull ? professional.workState || professional.state || '' : '',
         isSelf: row.id === req.user.id,
         relation: await relationStatus(req.user.id, row.id)
       });

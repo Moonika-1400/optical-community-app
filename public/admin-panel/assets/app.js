@@ -71,14 +71,22 @@
     return json;
   }
 
-  function toast(msg) {
+  function toast(msg, tone) {
     const root = $('#adminToasts');
     if (!root) return;
     const t = document.createElement('div');
     t.textContent = msg;
-    t.className = 'admin-toast';
+    t.className = 'admin-toast' + (tone === 'warning' ? ' admin-toast-warning' : '');
+    if (tone === 'warning') t.style.background = '#b45309';
     root.appendChild(t);
     setTimeout(() => t.remove(), 3000);
+  }
+
+  function partialMessage(failedSideEffects) {
+    const labels = { job_closure: 'closing active job posts', notification: 'sending the owner notification' };
+    const list = Array.isArray(failedSideEffects) ? failedSideEffects : [];
+    const names = list.map((name) => labels[name] || String(name).replace(/_/g, ' '));
+    return 'Saved, but these follow-up steps failed: ' + (names.length ? names.join(', ') : 'an unnamed step') + '.';
   }
 
   function showLogin() {
@@ -322,8 +330,8 @@
         escapeHtml(u.verifiedProfessionLabel || u.verifiedProfession || ''),
         escapeHtml(u.postCount + ' / ' + u.jobCount),
         (u.id === state.user.id ? '' :
-          '<button class="btn btn-secondary btn-sm" data-action="toggle-block" data-id="' + u.id + '" data-blocked="' + (u.isBlocked ? '1' : '0') + '">' + (u.isBlocked ? 'Unblock' : 'Block') + '</button> ' +
-          '<button class="btn btn-secondary btn-sm" data-action="suspend" data-id="' + u.id + '">Suspend</button> ' +
+          ((!u.isAdmin || u.isBlocked) ? '<button class="btn btn-secondary btn-sm" data-action="toggle-block" data-id="' + u.id + '" data-blocked="' + (u.isBlocked ? '1' : '0') + '">' + (u.isBlocked ? 'Unblock' : 'Block') + '</button> ' : '') +
+          (!u.isAdmin ? '<button class="btn btn-secondary btn-sm" data-action="suspend" data-id="' + u.id + '">Suspend</button> ' : '') +
           (u.role === 'trainer' || u.role === 'recruiter' ? '<button class="btn btn-secondary btn-sm" data-action="toggle-trainer" data-id="' + u.id + '" data-approved="' + (u.trainerApproved ? '1' : '0') + '">' + (u.trainerApproved ? 'Revoke trainer' : 'Approve trainer') + '</button> ' : '') +
           '<button class="btn btn-secondary btn-sm" data-action="verify-profession" data-id="' + u.id + '">Verify profession</button> ' +
           (u.verifiedProfession ? '<button class="btn btn-secondary btn-sm" data-action="unverify-profession" data-id="' + u.id + '">Remove verification</button> ' : '') +
@@ -455,11 +463,17 @@
       const roleOptions = [['company', 'Company'], ['shop_owner', 'Optical Shop Owner'], ['trainer', 'Trainer'], ['recruiter', 'Recruiter']];
       const permissionActions = {
         none: ['approve'],
-        pending: ['approve', 'revoke'],
-        approved: ['revoke'],
+        pending: ['approve', 'reject', 'suspend', 'revoke'],
+        approved: ['approve', 'reject', 'suspend', 'revoke'],
         rejected: ['approve'],
         revoked: ['approve'],
         suspended: ['approve']
+      };
+      const permissionLabels = {
+        approve: 'Approve jobs',
+        reject: 'Reject jobs',
+        suspend: 'Suspend jobs',
+        revoke: 'Revoke jobs'
       };
       let html = '<div class="toolbar">';
       html += '<label class="field"><span>Search</span><input type="search" id="orgSearch" value="' + escapeHtml(f.search) + '"></label>';
@@ -483,11 +497,7 @@
         const isSelf = adminId !== '' && String(o.id) === adminId;
         const buttons = ['<button class="btn btn-secondary btn-sm" data-action="org-details" data-id="' + o.id + '">Details</button>'];
         (permissionActions[statusKey] || []).forEach((permissionAction) => {
-          if (permissionAction === 'approve') {
-            buttons.push('<button class="btn btn-secondary btn-sm" data-action="perm-approve" data-id="' + o.id + '">Approve jobs</button>');
-          } else {
-            buttons.push('<button class="btn btn-secondary btn-sm" data-action="perm-revoke" data-id="' + o.id + '">Revoke jobs</button>');
-          }
+          buttons.push('<button class="btn btn-secondary btn-sm" data-action="perm-' + permissionAction + '" data-id="' + o.id + '">' + escapeHtml(permissionLabels[permissionAction] || permissionAction) + '</button>');
         });
         if (o.isBlocked) {
           buttons.push('<button class="btn btn-secondary btn-sm" data-action="unblock-org" data-id="' + o.id + '">Unblock</button>');
@@ -525,6 +535,8 @@
 
       const successMessages = {
         'perm-approve': 'Job publishing approved.',
+        'perm-reject': 'Job publishing rejected.',
+        'perm-suspend': 'Job publishing suspended.',
         'perm-revoke': 'Job publishing revoked.',
         'block-org': 'Account blocked.',
         'unblock-org': 'Account unblocked.'
@@ -571,6 +583,10 @@
             message = 'Approve job publishing for' + orgName + '? This grants job-publishing access.' +
               (statusKey === 'none' ? ' The default active job limit is 5.' : '') +
               ' The owner will be notified.';
+          } else if (action === 'perm-reject') {
+            message = 'Reject job publishing for' + orgName + '? Publishing permission will be rejected. All active and pending jobs will be closed. Existing applications will remain. The owner will be notified.';
+          } else if (action === 'perm-suspend') {
+            message = 'Suspend job publishing for' + orgName + '? Publishing permission will be suspended. All active and pending jobs will be closed. Existing applications will remain. The owner will be notified.';
           } else if (action === 'perm-revoke') {
             message = 'Revoke job publishing for' + orgName + '? Publishing permission will be revoked. All active and pending jobs will be closed. Existing applications will remain. Approving permission again will not automatically reopen closed jobs.';
           } else if (action === 'block-org') {
@@ -584,8 +600,13 @@
             item.dataset.busy = '1';
           });
           try {
-            if (action === 'perm-approve' || action === 'perm-revoke') {
-              await request('/api/admin/job-permissions/' + id, { method: 'PATCH', body: { action: action === 'perm-approve' ? 'approve' : 'revoke' } });
+            if (action.indexOf('perm-') === 0) {
+              const result = await request('/api/admin/job-permissions/' + id, { method: 'PATCH', body: { action: action.slice(5) } });
+              if (result && result.partial === true) {
+                toast(partialMessage(result.failedSideEffects), 'warning');
+                renderSection('organizations');
+                return;
+              }
             } else {
               await request('/api/admin/users/' + id, { method: 'PATCH', body: { action: action === 'block-org' ? 'block' : 'unblock' } });
             }
