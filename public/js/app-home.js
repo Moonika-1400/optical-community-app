@@ -106,7 +106,7 @@
 
       <section class="side-card rail-card rail-jobs">
         <div class="rail-head"><h2>Optical careers</h2><a href="/jobs">Jobs</a></div>
-        <p>Verified roles from approved optical companies, trainers and recruiters.</p>
+        <p>Verified roles from approved optical companies, shop owners, trainers and recruiters.</p>
         <a class="btn btn-secondary btn-sm btn-block" href="/jobs">Browse jobs</a>
       </section>
 

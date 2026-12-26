@@ -136,7 +136,7 @@
     if (!data.eligible) {
       return `<section class="side-card rail-card">
         <h2>Publishing jobs</h2>
-        <p>Only Optical Companies, Trainers and Recruiters can request job publishing access. Your current role cannot publish vacancies.</p>
+        <p>Only Optical Companies, Optical Shop Owners, Trainers and Recruiters can request job publishing access. Your current role cannot publish vacancies.</p>
         <a class="rail-link" href="/settings">Update your role in Settings</a>
       </section>`;
     }
@@ -170,7 +170,7 @@
       return `<section class="side-card rail-card">
         <h2>Job publishing access</h2>
         <p class="access-line">${badge}</p>
-        <p>Only approved companies, recruiters and training institutes can publish job postings. Submit your organization for review.</p>
+        <p>Only approved companies, optical shop owners, recruiters and training institutes can publish job postings. Submit your organization for review.</p>
         ${requestForm}
       </section>`;
     }
@@ -442,7 +442,7 @@
       <div class="jobs-main">
         <div class="page-head">
           <h1>Optical jobs</h1>
-          <p>Opportunities posted by optical companies, trainers and recruiters. Verified employers are reviewed by administrators.</p>
+          <p>Opportunities posted by optical companies, shop owners, trainers and recruiters. Verified employers are reviewed by administrators.</p>
         </div>
         <div class="jobs-tabs" role="tablist" aria-label="Jobs views">
           <a class="network-tab${activeTab === 'browse' ? ' is-active' : ''}" href="/jobs${query.toString() ? `?${query}` : ''}" role="tab">Browse jobs</a>
@@ -457,7 +457,7 @@
         <section class="side-card rail-card">
           <h2>How jobs work</h2>
           <ul class="plain-list">
-            <li>Companies, trainers and recruiters can publish vacancies.</li>
+            <li>Companies, shop owners, trainers and recruiters can publish vacancies.</li>
             <li>Administrators verify employers and can pause or revoke publishing.</li>
             <li>Each publisher may have an active-post limit set by an administrator.</li>
             <li>Report anything misleading so it can be reviewed.</li>
@@ -515,7 +515,7 @@
                 title: 'No job posts yet',
                 text: data.eligible
                   ? 'Publish your first vacancy and it will appear here and on the Jobs board.'
-                  : 'Only Optical Companies, Trainers and Recruiters can publish jobs.',
+                  : 'Only Optical Companies, Optical Shop Owners, Trainers and Recruiters can publish jobs.',
                 action: data.eligible
                   ? '<button type="button" class="btn btn-secondary" data-open-job-form>Post a job</button>'
                   : '<a class="btn btn-secondary" href="/settings">Update your role</a>'
@@ -555,7 +555,7 @@
               title: filtered ? 'No roles match these filters' : 'No open roles right now',
               text: filtered
                 ? 'Try a different category, type or location.'
-                : 'Optical companies, trainers and recruiters will publish vacancies here. Check back soon.',
+                : 'Optical companies, shop owners, trainers and recruiters will publish vacancies here. Check back soon.',
               action: filtered
                 ? '<a class="btn btn-secondary" href="/jobs">Clear filters</a>'
                 : '<a class="btn btn-secondary" href="/network">Grow your network</a>'
