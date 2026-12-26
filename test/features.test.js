@@ -2174,6 +2174,110 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
     assert.equal(finalApprove.json.status, 'approved');
   });
 
+  await t.test('dashboard active jobs exclude hidden jobs using public visibility rules', async () => {
+    const baselineResponse = await api('/api/admin/stats', { cookie: cookies.admin });
+    assert.equal(baselineResponse.status, 200);
+    const baseline = baselineResponse.json.stats.activeJobs;
+
+    const db = new Database(DB_FILE);
+    const createdAt = '2000-01-01T00:00:00.000Z';
+    const insertUser = db.prepare(
+      `INSERT INTO users (name, email, role, is_admin, password_hash, created_at, updated_at)
+       VALUES (?, ?, 'company', ?, 'x', ?, ?)`
+    );
+    const insertPermission = db.prepare(
+      `INSERT INTO job_permissions (user_id, status, job_limit, requested_at)
+       VALUES (?, ?, ?, ?)`
+    );
+    const insertJob = db.prepare(
+      `INSERT INTO jobs (user_id, title, company_name, description, category, location, employment_type, deadline, status, created_at)
+       VALUES (?, ?, 'Hidden Jobs Test', 'Test description for dashboard visibility.', 'Optometry', 'Test City', 'Full-time', ?, ?, ?)`
+    );
+    const insertJobRow = (userId, title, { deadline = null, status = 'active' } = {}) =>
+      insertJob.run(userId, title, deadline, status, createdAt).lastInsertRowid;
+    const activeJobs = async () => {
+      const response = await api('/api/admin/stats', { cookie: cookies.admin });
+      assert.equal(response.status, 200);
+      return response.json.stats.activeJobs;
+    };
+
+    let approvedOwner;
+    let adminOwner;
+    let legacyOwner;
+    const jobIds = [];
+    try {
+      approvedOwner = insertUser.run('Stats Approved Owner', 'stats-approved-owner@hidden-jobs.test', 0, createdAt, createdAt).lastInsertRowid;
+      adminOwner = insertUser.run('Stats Admin Owner', 'stats-admin-owner@hidden-jobs.test', 1, createdAt, createdAt).lastInsertRowid;
+      legacyOwner = insertUser.run('Stats Legacy Owner', 'stats-legacy-owner@hidden-jobs.test', 0, createdAt, createdAt).lastInsertRowid;
+      insertPermission.run(approvedOwner, 'approved', null, createdAt);
+      // Admin-owned jobs stay visible even when a hidden permission status exists.
+      insertPermission.run(adminOwner, 'suspended', null, createdAt);
+
+      const approvedJobId = insertJobRow(approvedOwner, 'Stats Approved Active Job');
+      jobIds.push(approvedJobId);
+
+      // An approved publisher's active job is counted.
+      assert.equal(await activeJobs(), baseline + 1, 'approved publisher active job counted');
+
+      // Blocking the owner excludes the job; unblocking restores the count.
+      const block = await api(`/api/admin/users/${approvedOwner}`, {
+        method: 'PATCH',
+        cookie: cookies.admin,
+        body: { action: 'block', reason: 'Active jobs stats test.' }
+      });
+      assert.equal(block.status, 200, block.text);
+      assert.equal(await activeJobs(), baseline, 'blocked owner job excluded');
+      const unblock = await api(`/api/admin/users/${approvedOwner}`, {
+        method: 'PATCH',
+        cookie: cookies.admin,
+        body: { action: 'unblock' }
+      });
+      assert.equal(unblock.status, 200, unblock.text);
+      assert.equal(await activeJobs(), baseline + 1, 'unblocked owner job counted again');
+
+      // Each hidden permission status excludes the job while it stays active.
+      for (const status of ['pending', 'rejected', 'revoked', 'suspended']) {
+        db.prepare('UPDATE job_permissions SET status = ? WHERE user_id = ?').run(status, approvedOwner);
+        assert.equal(await activeJobs(), baseline, `${status} permission excludes job`);
+        const stored = db.prepare('SELECT status FROM jobs WHERE id = ?').get(approvedJobId);
+        assert.equal(stored.status, 'active', `${status} permission leaves job active`);
+      }
+      db.prepare("UPDATE job_permissions SET status = 'approved' WHERE user_id = ?").run(approvedOwner);
+      assert.equal(await activeJobs(), baseline + 1, 'approved permission restores count');
+
+      // An admin-owned active job is counted despite its suspended permission row.
+      jobIds.push(insertJobRow(adminOwner, 'Stats Admin Active Job'));
+      assert.equal(await activeJobs(), baseline + 2, 'admin-owned active job counted');
+
+      // A legacy eligible owner with no permission row remains counted.
+      jobIds.push(insertJobRow(legacyOwner, 'Stats Legacy Active Job'));
+      assert.equal(await activeJobs(), baseline + 3, 'legacy owner active job counted');
+
+      // NULL and empty deadlines remain supported.
+      jobIds.push(insertJobRow(legacyOwner, 'Stats NULL Deadline Job', { deadline: null }));
+      assert.equal(await activeJobs(), baseline + 4, 'NULL deadline counted');
+      jobIds.push(insertJobRow(legacyOwner, 'Stats Empty Deadline Job', { deadline: '' }));
+      assert.equal(await activeJobs(), baseline + 5, 'empty deadline counted');
+
+      // Expired, closed, removed and pending jobs stay excluded.
+      jobIds.push(insertJobRow(approvedOwner, 'Stats Expired Job', { deadline: '2020-01-01' }));
+      jobIds.push(insertJobRow(approvedOwner, 'Stats Closed Job', { status: 'closed' }));
+      jobIds.push(insertJobRow(approvedOwner, 'Stats Removed Job', { status: 'removed' }));
+      jobIds.push(insertJobRow(approvedOwner, 'Stats Pending Job', { status: 'pending' }));
+      assert.equal(await activeJobs(), baseline + 5, 'expired, closed, removed and pending jobs excluded');
+    } finally {
+      const deleteJob = db.prepare('DELETE FROM jobs WHERE id = ?');
+      for (const id of jobIds) deleteJob.run(id);
+      const deletePermission = db.prepare('DELETE FROM job_permissions WHERE user_id = ?');
+      const deleteUser = db.prepare('DELETE FROM users WHERE id = ?');
+      for (const id of [approvedOwner, adminOwner, legacyOwner].filter(Boolean)) {
+        deletePermission.run(id);
+        deleteUser.run(id);
+      }
+      db.close();
+    }
+  });
+
   await t.test('job permission transitions are validated and rejection closes jobs', async () => {
     const decide = (body, userId = ids.company) =>
       api(`/api/admin/job-permissions/${userId}`, {

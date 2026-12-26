@@ -6057,9 +6057,19 @@ app.get('/api/admin/stats', requireAdmin, async (req, res) => {
     comments: await count('SELECT COUNT(*) AS count FROM post_comments'),
     jobs: await count('SELECT COUNT(*) AS count FROM jobs'),
     activeJobs: await count(
-      `SELECT COUNT(*) AS count FROM jobs WHERE status = 'active'
-       AND (deadline IS NULL OR deadline = '' OR deadline >= ?)`,
-      todayIso()
+      `SELECT COUNT(*) AS count
+       FROM jobs j
+       JOIN users u ON u.id = j.user_id
+       WHERE j.status = 'active'
+         AND (j.deadline IS NULL OR j.deadline = '' OR j.deadline >= ?)
+         AND u.is_blocked = 0
+         AND (u.is_admin = 1 OR NOT EXISTS (
+           SELECT 1 FROM job_permissions jp
+           WHERE jp.user_id = j.user_id
+             AND jp.status IN (${HIDDEN_JOB_PERMISSION_STATUSES.map(() => '?').join(', ')})
+         ))`,
+      todayIso(),
+      ...HIDDEN_JOB_PERMISSION_STATUSES
     ),
     companies: await count("SELECT COUNT(*) AS count FROM users WHERE role = 'company'"),
     recruiters: await count("SELECT COUNT(*) AS count FROM users WHERE role = 'recruiter'"),
