@@ -1938,6 +1938,53 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
     assert.equal(pendingOrg.permissionStatus, 'pending');
   });
 
+  await t.test('dashboard active subscriptions exclude expired and inactive plans', async () => {
+    const baselineStats = await api('/api/admin/stats', { cookie: cookies.admin });
+    assert.equal(baselineStats.status, 200);
+    assert.equal(typeof baselineStats.json.stats.activeSubscriptions, 'number');
+    const baselineActive = baselineStats.json.stats.activeSubscriptions;
+
+    const db = new Database(DB_FILE);
+    const createdAt = '2000-01-01T00:00:00.000Z';
+    const insertUser = db.prepare(
+      `INSERT INTO users (name, email, role, password_hash, created_at, updated_at)
+       VALUES (?, ?, 'student', 'x', ?, ?)`
+    );
+    const insertSubscription = db.prepare(
+      `INSERT INTO subscriptions (user_id, plan, status, started_at, expires_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    );
+    const addSubscription = (label, plan, status, expiresAt) => {
+      const email = `${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}@active-subs.test`;
+      const userId = insertUser.run(label, email, createdAt, createdAt).lastInsertRowid;
+      insertSubscription.run(userId, plan, status, createdAt, expiresAt, createdAt);
+    };
+    const future = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    const past = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+
+    // None of these rows can count as an active paid subscription.
+    addSubscription('Active Paid Past', 'learner', 'active', past);
+    addSubscription('Active Free Future', 'free', 'active', future);
+    addSubscription('Active Free No Expiry', 'free', 'active', null);
+    addSubscription('Pending Paid Future', 'learner', 'pending', future);
+    addSubscription('Cancelled Paid Future', 'organization', 'cancelled', future);
+    addSubscription('Expired Status Paid', 'learner', 'expired', future);
+    addSubscription('Active Paid Invalid Expiry', 'learner', 'active', 'not-a-date');
+
+    const afterInvalid = await api('/api/admin/stats', { cookie: cookies.admin });
+    assert.equal(afterInvalid.status, 200);
+    assert.equal(afterInvalid.json.stats.activeSubscriptions, baselineActive);
+
+    // A future expiry and a NULL expiry are both valid active paid rows.
+    addSubscription('Active Paid Future', 'learner', 'active', future);
+    addSubscription('Active Paid No Expiry', 'organization', 'active', null);
+    db.close();
+
+    const afterValid = await api('/api/admin/stats', { cookie: cookies.admin });
+    assert.equal(afterValid.status, 200);
+    assert.equal(afterValid.json.stats.activeSubscriptions, baselineActive + 2);
+  });
+
   await t.test('public job visibility filters pending, rejected, revoked, suspended and blocked owners', async () => {
     const decide = (body, userId = ids.company) =>
       api(`/api/admin/job-permissions/${userId}`, {

@@ -5943,6 +5943,15 @@ async function subscriptionFor(userId) {
   };
 }
 
+function isActivePaidSubscription(subscription, now = Date.now()) {
+  if (!subscription || subscription.status !== 'active') return false;
+  const plan = SUBSCRIPTION_PLANS[subscription.plan];
+  if (!plan || Number(plan.amount) <= 0) return false;
+  if (!subscription.expires_at) return true;
+  const expires = Date.parse(subscription.expires_at);
+  return Number.isFinite(expires) && expires > now;
+}
+
 function publicPayment(row) {
   return {
     id: row.id,
@@ -6038,6 +6047,7 @@ app.post('/api/subscription/subscribe', requireAuth, async (req, res) => {
 app.use('/api/admin', adminLimiter);
 app.get('/api/admin/stats', requireAdmin, async (req, res) => {
   const count = async (sql, ...params) => (await db.prepare(sql).get(...params)).count;
+  const nowMs = Date.now();
   const stats = {
     users: await count('SELECT COUNT(*) AS count FROM users'),
     activeUsers: await count('SELECT COUNT(*) AS count FROM users WHERE is_blocked = 0'),
@@ -6089,9 +6099,13 @@ app.get('/api/admin/stats', requireAdmin, async (req, res) => {
     upcomingClasses: await count(
       "SELECT COUNT(*) AS count FROM live_classes WHERE status IN ('scheduled','live')"
     ),
-    activeSubscriptions: await count(
-      "SELECT COUNT(*) AS count FROM subscriptions WHERE status = 'active' AND plan <> 'free'"
-    ),
+    activeSubscriptions: (
+      await db
+        .prepare(
+          "SELECT plan, status, expires_at FROM subscriptions WHERE status = 'active' AND plan <> 'free'"
+        )
+        .all()
+    ).filter((row) => isActivePaidSubscription(row, nowMs)).length,
     pendingPayments: await count("SELECT COUNT(*) AS count FROM payments WHERE status = 'pending'"),
     revenue: (await db.prepare("SELECT COALESCE(SUM(amount), 0) AS total FROM payments WHERE status = 'paid'").get()).total
   };
