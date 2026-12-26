@@ -1938,6 +1938,64 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
     assert.equal(pendingOrg.permissionStatus, 'pending');
   });
 
+  await t.test('dashboard approved publishers count only eligible unblocked accounts', async () => {
+    const baselineStats = await api('/api/admin/stats', { cookie: cookies.admin });
+    assert.equal(baselineStats.status, 200);
+    assert.equal(typeof baselineStats.json.stats.approvedPublishers, 'number');
+    const baselineApproved = baselineStats.json.stats.approvedPublishers;
+    const baselinePending = baselineStats.json.stats.pendingPermissions;
+
+    const db = new Database(DB_FILE);
+    const now = '2000-01-01T00:00:00.000Z';
+    const insertUser = db.prepare(
+      `INSERT INTO users (name, email, role, password_hash, is_admin, is_blocked, created_at, updated_at)
+       VALUES (?, ?, ?, 'x', ?, ?, ?, ?)`
+    );
+    const insertPermission = db.prepare(
+      `INSERT INTO job_permissions (user_id, status, job_limit, requested_at)
+       VALUES (?, ?, ?, ?)`
+    );
+    const addUser = (name, email, role, isAdmin, isBlocked) =>
+      insertUser.run(name, email, role, isAdmin, isBlocked, now, now).lastInsertRowid;
+
+    // Counted: approved, unblocked, publishing role. Three users cover the
+    // multiple-publisher case and the shop-owner and trainer roles.
+    const approvedCompany = addUser('Approved Company', 'approved-company@test', 'company', 0, 0);
+    const approvedTrainer = addUser('Approved Trainer', 'approved-trainer@test', 'trainer', 0, 0);
+    const approvedShopOwner = addUser('Approved Shop Owner', 'approved-shop-owner@test', 'shop_owner', 0, 0);
+
+    // Excluded: approved but blocked.
+    const blockedApproved = addUser('Approved Blocked', 'approved-blocked@test', 'company', 0, 1);
+    // Excluded: approved but the role cannot publish.
+    const ineligibleApproved = addUser('Approved Ineligible', 'approved-ineligible@test', 'student', 0, 0);
+    // Excluded: admin account with an approved row and a publishing role.
+    const adminApproved = addUser('Approved Admin', 'approved-admin@test', 'company', 1, 0);
+
+    for (const userId of [approvedCompany, approvedTrainer, approvedShopOwner, blockedApproved, ineligibleApproved, adminApproved]) {
+      insertPermission.run(userId, 'approved', 5, now);
+    }
+    // Excluded: every non-approved permission status on a publishing role.
+    for (const [name, email, status] of [
+      ['Pending Org', 'approved-count-pending@test', 'pending'],
+      ['Rejected Org', 'approved-count-rejected@test', 'rejected'],
+      ['Revoked Org', 'approved-count-revoked@test', 'revoked'],
+      ['Suspended Org', 'approved-count-suspended@test', 'suspended']
+    ]) {
+      insertPermission.run(addUser(name, email, 'company', 0, 0), status, 5, now);
+    }
+    db.close();
+
+    const afterStats = await api('/api/admin/stats', { cookie: cookies.admin });
+    assert.equal(afterStats.status, 200);
+    // Only the three eligible, unblocked, non-admin publishers increase the count.
+    assert.equal(afterStats.json.stats.approvedPublishers, baselineApproved + 3);
+    // Only the new pending organization raises the pending count.
+    assert.equal(afterStats.json.stats.pendingPermissions, baselinePending + 1);
+    // The response shape stays the same.
+    assert.equal(typeof afterStats.json.stats.users, 'number');
+    assert.ok(Array.isArray(afterStats.json.roles));
+  });
+
   await t.test('dashboard active subscriptions exclude expired and inactive plans', async () => {
     const baselineStats = await api('/api/admin/stats', { cookie: cookies.admin });
     assert.equal(baselineStats.status, 200);

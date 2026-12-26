@@ -6086,7 +6086,16 @@ app.get('/api/admin/stats', requireAdmin, async (req, res) => {
     ),
     pendingJobs: await count("SELECT COUNT(*) AS count FROM jobs WHERE status = 'pending'"),
     approvedPublishers: await count(
-      "SELECT COUNT(*) AS count FROM job_permissions WHERE status = 'approved'"
+      `SELECT COUNT(*) AS count
+       FROM job_permissions jp
+       JOIN users u ON u.id = jp.user_id
+       WHERE jp.status = 'approved'
+         AND u.is_blocked = 0
+         AND u.is_admin = 0
+         AND u.role IN (${Array.from(ORG_ROLES)
+           .map(() => '?')
+           .join(', ')})`,
+      ...Array.from(ORG_ROLES)
     ),
     openReports: await count("SELECT COUNT(*) AS count FROM reports WHERE status = 'open'"),
     connections: await count("SELECT COUNT(*) AS count FROM connections WHERE status = 'accepted'"),
