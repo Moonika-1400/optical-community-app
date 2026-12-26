@@ -1007,7 +1007,10 @@ function exceedsLength(value, max) {
 }
 
 function isJobEligibleRole(role) {
-  return JOB_ELIGIBLE_ROLES.has(role);
+  if (!JOB_ELIGIBLE_ROLES) return false;
+  if (typeof JOB_ELIGIBLE_ROLES.has === 'function') return JOB_ELIGIBLE_ROLES.has(role);
+  if (Array.isArray(JOB_ELIGIBLE_ROLES)) return JOB_ELIGIBLE_ROLES.includes(role);
+  return false;
 }
 
 function normalizeHttpUrl(value) {
@@ -3053,6 +3056,7 @@ function jobSelect() {
 function isJobOwnerPublic(row) {
   if (!row || Boolean(row.owner_is_blocked)) return false;
   if (Boolean(row.owner_is_admin)) return true;
+  if (!isJobEligibleRole(row.owner_role)) return false;
   return !HIDDEN_JOB_PERMISSION_STATUSES.includes(row.owner_permission_status || '');
 }
 
@@ -3067,6 +3071,7 @@ app.get('/api/jobs', requireAuth, async (req, res) => {
     WHERE j.status = 'active'
       AND (j.deadline IS NULL OR j.deadline = '' OR j.deadline >= @today)
       AND u.is_blocked = 0
+      AND (u.is_admin = 1 OR u.role IN (${Array.from(JOB_ELIGIBLE_ROLES).map((role) => `'${role}'`).join(', ')}))
       AND (u.is_admin = 1 OR NOT EXISTS (
         SELECT 1 FROM job_permissions jp
         WHERE jp.user_id = j.user_id
@@ -3852,7 +3857,7 @@ app.post('/api/jobs/:id/apply', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
   const job = await db
     .prepare(
-      `SELECT j.*, u.is_admin AS owner_is_admin, u.is_blocked AS owner_is_blocked,
+      `SELECT j.*, u.role AS owner_role, u.is_admin AS owner_is_admin, u.is_blocked AS owner_is_blocked,
               (SELECT status FROM job_permissions jp WHERE jp.user_id = j.user_id) AS owner_permission_status
        FROM jobs j JOIN users u ON u.id = j.user_id
        WHERE j.id = ?`
@@ -6063,12 +6068,14 @@ app.get('/api/admin/stats', requireAdmin, async (req, res) => {
        WHERE j.status = 'active'
          AND (j.deadline IS NULL OR j.deadline = '' OR j.deadline >= ?)
          AND u.is_blocked = 0
+         AND (u.is_admin = 1 OR u.role IN (${Array.from(JOB_ELIGIBLE_ROLES).map(() => '?').join(', ')}))
          AND (u.is_admin = 1 OR NOT EXISTS (
            SELECT 1 FROM job_permissions jp
            WHERE jp.user_id = j.user_id
              AND jp.status IN (${HIDDEN_JOB_PERMISSION_STATUSES.map(() => '?').join(', ')})
          ))`,
       todayIso(),
+      ...Array.from(JOB_ELIGIBLE_ROLES),
       ...HIDDEN_JOB_PERMISSION_STATUSES
     ),
     companies: await count("SELECT COUNT(*) AS count FROM users WHERE role = 'company'"),

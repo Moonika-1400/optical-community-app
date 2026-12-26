@@ -2336,6 +2336,76 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
     }
   });
 
+  await t.test('dashboard active jobs require a job-eligible owner role', async () => {
+    const baselineResponse = await api('/api/admin/stats', { cookie: cookies.admin });
+    assert.equal(baselineResponse.status, 200);
+    const baseline = baselineResponse.json.stats.activeJobs;
+
+    const db = new Database(DB_FILE);
+    const createdAt = '2000-01-01T00:00:00.000Z';
+    const insertUser = (name, email, role, isAdmin = 0) =>
+      db
+        .prepare(
+          `INSERT INTO users (name, email, role, is_admin, password_hash, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'x', ?, ?)`
+        )
+        .run(name, email, role, isAdmin, createdAt, createdAt).lastInsertRowid;
+    const insertPermission = db.prepare(
+      `INSERT INTO job_permissions (user_id, status, job_limit, requested_at)
+       VALUES (?, ?, ?, ?)`
+    );
+    const insertJob = db.prepare(
+      `INSERT INTO jobs (user_id, title, company_name, description, category, location, employment_type, deadline, status, created_at)
+       VALUES (?, ?, 'Role Eligibility Test', 'Test description.', 'Optometry', 'Test City', 'Full-time', NULL, 'active', ?)`
+    );
+
+    const userIds = [];
+    try {
+      // Eligible owners with approved permission are counted.
+      for (const role of ['company', 'trainer', 'recruiter', 'shop_owner']) {
+        const userId = insertUser(`Role Eligible ${role}`, `role-eligible-${role}@test`, role, 0);
+        userIds.push(userId);
+        insertPermission.run(userId, 'approved', null, createdAt);
+        insertJob.run(userId, `Role Eligible Job ${role}`, createdAt);
+      }
+      // Admin owner is counted even with a hidden permission status.
+      const adminId = insertUser('Role Admin Owner', 'role-admin-owner@test', 'student', 1);
+      userIds.push(adminId);
+      insertPermission.run(adminId, 'suspended', null, createdAt);
+      insertJob.run(adminId, 'Role Admin Job', createdAt);
+
+      // Non-eligible owner with approved permission is excluded.
+      const ineligibleId = insertUser('Role Ineligible Owner', 'role-ineligible-owner@test', 'student', 0);
+      userIds.push(ineligibleId);
+      insertPermission.run(ineligibleId, 'approved', null, createdAt);
+      insertJob.run(ineligibleId, 'Role Ineligible Job', createdAt);
+
+      const statsResponse = await api('/api/admin/stats', { cookie: cookies.admin });
+      assert.equal(statsResponse.status, 200);
+      assert.equal(
+        statsResponse.json.stats.activeJobs,
+        baseline + 5,
+        'only eligible and admin owners counted'
+      );
+
+      const listResponse = await api('/api/jobs', { cookie: cookies.admin });
+      assert.equal(listResponse.status, 200);
+      const titles = listResponse.json.jobs.map((job) => job.title);
+      assert.ok(titles.includes('Role Eligible Job company'));
+      assert.ok(!titles.includes('Role Ineligible Job'));
+    } finally {
+      const deleteJob = db.prepare('DELETE FROM jobs WHERE user_id = ?');
+      const deletePermission = db.prepare('DELETE FROM job_permissions WHERE user_id = ?');
+      const deleteUser = db.prepare('DELETE FROM users WHERE id = ?');
+      for (const id of userIds) {
+        deleteJob.run(id);
+        deletePermission.run(id);
+        deleteUser.run(id);
+      }
+      db.close();
+    }
+  });
+
   await t.test('job permission transitions are validated and rejection closes jobs', async () => {
     const decide = (body, userId = ids.company) =>
       api(`/api/admin/job-permissions/${userId}`, {
