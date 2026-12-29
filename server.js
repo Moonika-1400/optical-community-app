@@ -2256,7 +2256,13 @@ app.post('/api/logout', async (req, res, next) => {
 
 app.get('/api/health', async (req, res) => {
   res.set('Cache-Control', 'no-store');
-  return res.json({ ok: true });
+  try {
+    await db.get('SELECT 1');
+    return res.json({ ok: true });
+  } catch {
+    console.error('Health database check failed');
+    return res.status(503).json({ ok: false });
+  }
 });
 
 // Authenticated Server-Sent Events stream. Each connection is bound to the

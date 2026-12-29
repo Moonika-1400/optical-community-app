@@ -264,6 +264,56 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
     assert.equal(response.json.ok, true);
   });
 
+  await t.test('health endpoint returns 503 when database check fails', async () => {
+    const previousEnv = { ...process.env };
+    process.env.NODE_ENV = 'test';
+    process.env.DATABASE_URL = '';
+    process.env.SUPABASE_DB_URL = '';
+    process.env.DB_FILE = ':memory:';
+    process.env.PORT = '0';
+    process.env.APP_ENCRYPTION_KEY = '';
+    process.env.ADMIN_EMAIL = ADMIN_EMAIL;
+    process.env.ADMIN_PASSWORD = ADMIN_PASSWORD;
+    process.env.BCRYPT_ROUNDS = '10';
+    process.env.APP_ORIGIN = 'http://127.0.0.1:0';
+    process.env.UPLOAD_DIR = path.join(TEST_DIR, 'uploads');
+
+    delete require.cache[require.resolve('../server')];
+    delete require.cache[require.resolve('../db')];
+
+    const { app } = require('../server');
+    const db = require('../db');
+    const originalGet = db.get;
+    db.get = async () => {
+      throw new Error('simulated database failure');
+    };
+
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise((resolve, reject) => {
+      server.once('listening', resolve);
+      server.once('error', reject);
+    });
+    const failurePort = server.address().port;
+    try {
+      const response = await fetch(`http://127.0.0.1:${failurePort}/api/health`);
+      assert.equal(response.status, 503);
+      const json = await response.json();
+      assert.equal(json.ok, false);
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+      const body = JSON.stringify(json);
+      assert(!body.includes('simulated database failure'));
+    } finally {
+      db.get = originalGet;
+      await new Promise((resolve) => server.close(resolve));
+      for (const key of Object.keys(process.env)) {
+        if (!(key in previousEnv)) delete process.env[key];
+      }
+      for (const key of Object.keys(previousEnv)) {
+        process.env[key] = previousEnv[key];
+      }
+    }
+  });
+
   await t.test('all eight roles register and invalid/duplicate roles are rejected', async () => {
     const names = {
       student: 'Sam Student',
