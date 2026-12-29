@@ -334,6 +334,10 @@
     const data = await App.api('/api/subscription');
     App.state.currency = data.currency || currency();
     const subscription = data.subscription;
+    const activePaid =
+      subscription.status === 'active' &&
+      subscription.plan !== 'free' &&
+      (!subscription.expiresAt || Date.parse(subscription.expiresAt) > Date.now());
     return `<section class="feed-card">
       <div class="page-head">
         <h1>Membership</h1>
@@ -351,9 +355,11 @@
               ${
                 subscription.plan === plan.id && subscription.status === 'active'
                   ? '<span class="status-badge status-verified">Current plan</span>'
-                  : `<button type="button" class="btn btn-secondary btn-sm" data-subscribe="${plan.id}">${
-                      plan.id === 'free' ? 'Use the free plan' : 'Request this plan'
-                    }</button>`
+                  : plan.id === 'free' && activePaid
+                    ? '<p class="form-help">Your paid plan is active. Ask an administrator to cancel it before switching to the free plan.</p>'
+                    : `<button type="button" class="btn btn-secondary btn-sm" data-subscribe="${plan.id}">${
+                        plan.id === 'free' ? 'Use the free plan' : 'Request this plan'
+                      }</button>`
               }
             </article>`
           )
@@ -608,6 +614,8 @@
                           <strong>${index + 1}. ${App.esc(lesson.title)}</strong>
                           <span>${lesson.completed ? 'Completed' : 'Not completed yet'}</span>
                         </div>
+                        ${item.canManage ? `<button type="button" class="btn btn-ghost btn-xs" data-move-lesson-up="${lesson.id}" ${index === 0 ? 'disabled' : ''} aria-label="Move lesson up">↑</button>
+                        <button type="button" class="btn btn-ghost btn-xs" data-move-lesson-down="${lesson.id}" ${index === lessons.length - 1 ? 'disabled' : ''} aria-label="Move lesson down">↓</button>` : ''}
                         <button type="button" class="btn btn-secondary btn-xs" data-open-lesson="${lesson.id}">${lesson.completed ? 'Review' : 'Open'}</button>
                       </div>`
                     )
@@ -645,6 +653,29 @@
         }
       })
     );
+    document.querySelectorAll('[data-move-lesson-up], [data-move-lesson-down]').forEach((button) => {
+      button.addEventListener('click', async () => {
+        const lessonId = Number(button.dataset.moveLessonUp || button.dataset.moveLessonDown);
+        const direction = button.hasAttribute('data-move-lesson-up') ? -1 : 1;
+        const currentIndex = lessons.findIndex((entry) => entry.id === lessonId);
+        const targetIndex = currentIndex + direction;
+        if (currentIndex < 0 || targetIndex < 0 || targetIndex >= lessons.length) return;
+        const ordered = lessons.map((entry) => entry.id);
+        [ordered[currentIndex], ordered[targetIndex]] = [ordered[targetIndex], ordered[currentIndex]];
+        const controls = document.querySelectorAll('[data-move-lesson-up], [data-move-lesson-down]');
+        controls.forEach((control) => { control.disabled = true; });
+        try {
+          await App.api(`/api/courses/${item.id}/lessons/order`, {
+            method: 'PATCH',
+            body: { lessonIds: ordered }
+          });
+          apply();
+        } catch (error) {
+          App.toast(error.message || 'Could not reorder lessons.', 'error');
+          apply();
+        }
+      });
+    });
     const enroll = document.querySelector('[data-enroll]');
     if (enroll) {
       enroll.addEventListener('click', async () => {

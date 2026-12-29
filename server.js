@@ -5290,25 +5290,40 @@ app.post('/api/courses/:id/lessons', requireAuth, async (req, res) => {
     }
   }
 
-  const position =
-    (await db.prepare('SELECT COALESCE(MAX(position), 0) AS value FROM lessons WHERE course_id = ?').get(courseId)).value + 1;
-  const result = await db
-    .prepare(
-      `INSERT INTO lessons (course_id, title, kind, content, video_url, material_path, material_name, position)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .run(
-      courseId,
-      title,
-      kind,
-      content || null,
-      videoUrl || null,
-      material ? material.path : null,
-      material ? material.name : null,
-      position
-    );
-  const lesson = await db.prepare('SELECT * FROM lessons WHERE id = ?').get(result.lastInsertRowid);
-  return res.status(201).json({ ok: true, lesson: await publicLesson(lesson, req.user, true) });
+  try {
+    const lesson = await db.transaction(async (tx) => {
+      const lockSql =
+        db.dialect === 'postgres'
+          ? 'SELECT * FROM courses WHERE id = ? FOR UPDATE'
+          : 'SELECT * FROM courses WHERE id = ?';
+      const lockedCourse = await tx.prepare(lockSql).get(courseId);
+      if (!lockedCourse) throw Object.assign(new Error('Course not found.'), { status: 404 });
+      if (lockedCourse.user_id !== req.user.id && !req.user.isAdmin) {
+        throw Object.assign(new Error('Only the course trainer can add lessons.'), { status: 403 });
+      }
+      const position =
+        (await tx.prepare('SELECT COALESCE(MAX(position), 0) AS value FROM lessons WHERE course_id = ?').get(courseId)).value + 1;
+      const result = await tx
+        .prepare(
+          `INSERT INTO lessons (course_id, title, kind, content, video_url, material_path, material_name, position)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          courseId,
+          title,
+          kind,
+          content || null,
+          videoUrl || null,
+          material ? material.path : null,
+          material ? material.name : null,
+          position
+        );
+      return await tx.prepare('SELECT * FROM lessons WHERE id = ?').get(result.lastInsertRowid);
+    });
+    return res.status(201).json({ ok: true, lesson: await publicLesson(lesson, req.user, true) });
+  } catch (error) {
+    return res.status(error.status || 500).json({ error: error.message || 'Could not add the lesson.' });
+  }
 });
 
 app.patch('/api/lessons/:id', requireAuth, async (req, res) => {
@@ -5373,18 +5388,86 @@ app.patch('/api/lessons/:id', requireAuth, async (req, res) => {
 
 app.delete('/api/lessons/:id', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
-  const lesson = await db
+  const existing = await db
     .prepare(
-      `SELECT l.*, c.user_id AS course_owner FROM lessons l
+      `SELECT l.course_id, c.user_id AS course_owner FROM lessons l
        JOIN courses c ON c.id = l.course_id WHERE l.id = ?`
     )
     .get(id);
-  if (!lesson) return res.status(404).json({ error: 'Lesson not found.' });
-  if (lesson.course_owner !== req.user.id && !req.user.isAdmin) {
+  if (!existing) return res.status(404).json({ error: 'Lesson not found.' });
+  if (existing.course_owner !== req.user.id && !req.user.isAdmin) {
     return res.status(403).json({ error: 'Only the course trainer can remove lessons.' });
   }
-  await db.prepare('DELETE FROM lessons WHERE id = ?').run(id);
-  return res.json({ ok: true });
+  try {
+    await db.transaction(async (tx) => {
+      const lockSql =
+        db.dialect === 'postgres'
+          ? 'SELECT * FROM courses WHERE id = ? FOR UPDATE'
+          : 'SELECT * FROM courses WHERE id = ?';
+      const lockedCourse = await tx.prepare(lockSql).get(existing.course_id);
+      if (!lockedCourse) throw Object.assign(new Error('Course not found.'), { status: 404 });
+      if (lockedCourse.user_id !== req.user.id && !req.user.isAdmin) {
+        throw Object.assign(new Error('Only the course trainer can remove lessons.'), { status: 403 });
+      }
+      const lesson = await tx
+        .prepare('SELECT id FROM lessons WHERE id = ? AND course_id = ?')
+        .get(id, existing.course_id);
+      if (!lesson) throw Object.assign(new Error('Lesson not found.'), { status: 404 });
+      await tx.prepare('DELETE FROM lessons WHERE id = ? AND course_id = ?').run(id, existing.course_id);
+    });
+    return res.json({ ok: true });
+  } catch (error) {
+    return res.status(error.status || 500).json({ error: error.message || 'Could not remove the lesson.' });
+  }
+});
+
+app.patch('/api/courses/:id/lessons/order', requireAuth, async (req, res) => {
+  const courseId = Number.parseInt(req.params.id, 10);
+  if (!Number.isFinite(courseId) || courseId <= 0) {
+    return res.status(400).json({ error: 'Enter a valid course.' });
+  }
+  if (!Array.isArray(req.body?.lessonIds)) {
+    return res.status(400).json({ error: 'lessonIds must be a list.' });
+  }
+  if (req.body.lessonIds.some((value) => typeof value !== 'number' && typeof value !== 'string')) {
+    return res.status(400).json({ error: 'lessonIds must contain positive integers.' });
+  }
+  const lessonIds = req.body.lessonIds.map((value) => Number(value));
+  if (lessonIds.some((id) => !Number.isInteger(id) || id <= 0)) {
+    return res.status(400).json({ error: 'lessonIds must contain positive integers.' });
+  }
+  if (new Set(lessonIds).size !== lessonIds.length) {
+    return res.status(400).json({ error: 'lessonIds must not contain duplicates.' });
+  }
+
+  try {
+    await db.transaction(async (tx) => {
+      const lockSql =
+        db.dialect === 'postgres'
+          ? 'SELECT * FROM courses WHERE id = ? FOR UPDATE'
+          : 'SELECT * FROM courses WHERE id = ?';
+      const course = await tx.prepare(lockSql).get(courseId);
+      if (!course) throw Object.assign(new Error('Course not found.'), { status: 404 });
+      if (course.user_id !== req.user.id && !req.user.isAdmin) {
+        throw Object.assign(new Error('Only the course trainer can reorder lessons.'), { status: 403 });
+      }
+      const rows = await tx
+        .prepare('SELECT id FROM lessons WHERE course_id = ?')
+        .all(courseId);
+      const currentIds = rows.map((row) => row.id);
+      if (lessonIds.length !== currentIds.length || lessonIds.some((id) => !currentIds.includes(id))) {
+        throw Object.assign(new Error('The lesson list is out of date.'), { status: 409 });
+      }
+      for (let index = 0; index < lessonIds.length; index += 1) {
+        await tx
+          .prepare('UPDATE lessons SET position = ? WHERE id = ? AND course_id = ?')
+          .run(index + 1, lessonIds[index], courseId);
+      }
+    });
+    return res.json({ ok: true });
+  } catch (error) {
+    return res.status(error.status || 500).json({ error: error.message || 'Could not reorder lessons.' });
+  }
 });
 
 app.post('/api/courses/:id/enroll', requireAuth, async (req, res) => {

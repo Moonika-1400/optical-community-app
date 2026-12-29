@@ -2594,3 +2594,320 @@ test('admin panels show edit only for scheduled classes and submit a prefilled P
     'standalone panel shows the error toast'
   );
 });
+test('lesson reorder changes course order and preserves lesson data', async () => {
+  const courseId = await createPublishedCourse('Lesson Reorder Data Course');
+  const first = await api(`/api/courses/${courseId}/lessons`, {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Lesson One', kind: 'text', content: 'First body' }
+  });
+  assert.equal(first.status, 201, first.text);
+  const second = await api(`/api/courses/${courseId}/lessons`, {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Lesson Two', kind: 'text', content: 'Second body' }
+  });
+  assert.equal(second.status, 201, second.text);
+  const firstId = first.json.lesson.id;
+  const secondId = second.json.lesson.id;
+
+  const reorder = await api(`/api/courses/${courseId}/lessons/order`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { lessonIds: [secondId, firstId] }
+  });
+  assert.equal(reorder.status, 200, reorder.text);
+
+  const detail = await api(`/api/courses/${courseId}`, { cookie: cookies.approvedTrainer });
+  assert.equal(detail.status, 200, detail.text);
+  assert.equal(detail.json.lessons[0].id, secondId);
+  assert.equal(detail.json.lessons[1].id, firstId);
+  assert.equal(detail.json.lessons[0].position, 1);
+  assert.equal(detail.json.lessons[1].position, 2);
+  assert.equal(detail.json.lessons[0].title, 'Lesson Two');
+  assert.equal(detail.json.lessons[1].title, 'Lesson One');
+});
+
+test('lesson reorder rejects malformed, duplicate, missing and foreign ids', async () => {
+  const courseId = await createPublishedCourse('Lesson Reorder Invalid Course');
+  const first = await api(`/api/courses/${courseId}/lessons`, {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Lesson One', kind: 'text', content: 'One' }
+  });
+  assert.equal(first.status, 201, first.text);
+  const second = await api(`/api/courses/${courseId}/lessons`, {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Lesson Two', kind: 'text', content: 'Two' }
+  });
+  assert.equal(second.status, 201, second.text);
+  const firstId = first.json.lesson.id;
+  const secondId = second.json.lesson.id;
+
+  const malformed = await api(`/api/courses/${courseId}/lessons/order`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { lessonIds: [firstId, 'bad'] }
+  });
+  assert.equal(malformed.status, 400, malformed.text);
+
+  const duplicate = await api(`/api/courses/${courseId}/lessons/order`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { lessonIds: [firstId, firstId] }
+  });
+  assert.equal(duplicate.status, 400, duplicate.text);
+
+  const missing = await api(`/api/courses/${courseId}/lessons/order`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { lessonIds: [firstId] }
+  });
+  assert.equal(missing.status, 409, missing.text);
+
+  const otherCourse = await createPublishedCourse('Lesson Reorder Foreign Course');
+  const foreign = await api(`/api/courses/${otherCourse}/lessons`, {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Foreign Lesson', kind: 'text', content: 'Foreign' }
+  });
+  assert.equal(foreign.status, 201, foreign.text);
+  const foreignId = foreign.json.lesson.id;
+
+  const foreignResult = await api(`/api/courses/${courseId}/lessons/order`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { lessonIds: [firstId, foreignId] }
+  });
+  assert.equal(foreignResult.status, 409, foreignResult.text);
+});
+
+test('lesson reorder requires owner or administrator', async () => {
+  const courseId = await createPublishedCourse('Lesson Reorder Permission Course');
+  const first = await api(`/api/courses/${courseId}/lessons`, {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Lesson One', kind: 'text', content: 'One' }
+  });
+  assert.equal(first.status, 201, first.text);
+  const second = await api(`/api/courses/${courseId}/lessons`, {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Lesson Two', kind: 'text', content: 'Two' }
+  });
+  assert.equal(second.status, 201, second.text);
+  const firstId = first.json.lesson.id;
+  const secondId = second.json.lesson.id;
+
+  const memberResult = await api(`/api/courses/${courseId}/lessons/order`, {
+    method: 'PATCH',
+    cookie: cookies.member,
+    body: { lessonIds: [secondId, firstId] }
+  });
+  assert.equal(memberResult.status, 403, memberResult.text);
+
+  const adminResult = await api(`/api/courses/${courseId}/lessons/order`, {
+    method: 'PATCH',
+    cookie: cookies.admin,
+    body: { lessonIds: [secondId, firstId] }
+  });
+  assert.equal(adminResult.status, 200, adminResult.text);
+});
+
+test('lesson reorder returns 409 for a stale list after an add', async () => {
+  const courseId = await createPublishedCourse('Lesson Reorder Stale Course');
+  const first = await api(`/api/courses/${courseId}/lessons`, {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Lesson One', kind: 'text', content: 'One' }
+  });
+  assert.equal(first.status, 201, first.text);
+  const second = await api(`/api/courses/${courseId}/lessons`, {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Lesson Two', kind: 'text', content: 'Two' }
+  });
+  assert.equal(second.status, 201, second.text);
+  const firstId = first.json.lesson.id;
+  const secondId = second.json.lesson.id;
+
+  const third = await api(`/api/courses/${courseId}/lessons`, {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Lesson Three', kind: 'text', content: 'Three' }
+  });
+  assert.equal(third.status, 201, third.text);
+
+  const stale = await api(`/api/courses/${courseId}/lessons/order`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { lessonIds: [firstId, secondId] }
+  });
+  assert.equal(stale.status, 409, stale.text);
+});
+
+test('concurrent lesson reorder requests leave valid positions', async () => {
+  const courseId = await createPublishedCourse('Lesson Reorder Concurrent Course');
+  const first = await api(`/api/courses/${courseId}/lessons`, {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Lesson One', kind: 'text', content: 'One' }
+  });
+  assert.equal(first.status, 201, first.text);
+  const second = await api(`/api/courses/${courseId}/lessons`, {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Lesson Two', kind: 'text', content: 'Two' }
+  });
+  assert.equal(second.status, 201, second.text);
+  const third = await api(`/api/courses/${courseId}/lessons`, {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Lesson Three', kind: 'text', content: 'Three' }
+  });
+  assert.equal(third.status, 201, third.text);
+  const ids = [first.json.lesson.id, second.json.lesson.id, third.json.lesson.id];
+  const reversed = [third.json.lesson.id, second.json.lesson.id, first.json.lesson.id];
+
+  const [a, b] = await Promise.all([
+    api(`/api/courses/${courseId}/lessons/order`, {
+      method: 'PATCH',
+      cookie: cookies.approvedTrainer,
+      body: { lessonIds: ids }
+    }),
+    api(`/api/courses/${courseId}/lessons/order`, {
+      method: 'PATCH',
+      cookie: cookies.approvedTrainer,
+      body: { lessonIds: reversed }
+    })
+  ]);
+  assert.ok(a.status === 200 || a.status === 409, a.text);
+  assert.ok(b.status === 200 || b.status === 409, b.text);
+
+  const detail = await api(`/api/courses/${courseId}`, { cookie: cookies.approvedTrainer });
+  assert.equal(detail.status, 200, detail.text);
+  const positions = detail.json.lessons.map((lesson) => lesson.position);
+  assert.deepEqual(positions, [1, 2, 3]);
+  const resultIds = detail.json.lessons.map((lesson) => lesson.id);
+  const valid =
+    JSON.stringify(resultIds) === JSON.stringify(ids) ||
+    JSON.stringify(resultIds) === JSON.stringify(reversed);
+  assert.ok(valid, 'final order must be one of the requested orders');
+});
+
+test('concurrent lesson add and reorder does not corrupt positions', async () => {
+  const courseId = await createPublishedCourse('Lesson Add Reorder Concurrent Course');
+  const first = await api(`/api/courses/${courseId}/lessons`, {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Lesson One', kind: 'text', content: 'One' }
+  });
+  assert.equal(first.status, 201, first.text);
+  const second = await api(`/api/courses/${courseId}/lessons`, {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Lesson Two', kind: 'text', content: 'Two' }
+  });
+  assert.equal(second.status, 201, second.text);
+  const firstId = first.json.lesson.id;
+  const secondId = second.json.lesson.id;
+
+  const [addResult, reorderResult] = await Promise.all([
+    api(`/api/courses/${courseId}/lessons`, {
+      method: 'POST',
+      cookie: cookies.approvedTrainer,
+      body: { title: 'Lesson Three', kind: 'text', content: 'Three' }
+    }),
+    api(`/api/courses/${courseId}/lessons/order`, {
+      method: 'PATCH',
+      cookie: cookies.approvedTrainer,
+      body: { lessonIds: [firstId, secondId] }
+    })
+  ]);
+  assert.equal(addResult.status, 201, addResult.text);
+  assert.ok(reorderResult.status === 200 || reorderResult.status === 409, reorderResult.text);
+
+  const detail = await api(`/api/courses/${courseId}`, { cookie: cookies.approvedTrainer });
+  assert.equal(detail.status, 200, detail.text);
+  const positions = detail.json.lessons.map((lesson) => lesson.position);
+  assert.equal(new Set(positions).size, positions.length, 'positions must be unique');
+  const sorted = [...detail.json.lessons].sort((a, b) => a.position - b.position || a.id - b.id);
+  assert.deepEqual(detail.json.lessons, sorted, 'lessons must stay ordered by position');
+});
+
+test('concurrent lesson delete and reorder does not corrupt positions', async () => {
+  const courseId = await createPublishedCourse('Lesson Delete Reorder Concurrent Course');
+  const first = await api(`/api/courses/${courseId}/lessons`, {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Lesson One', kind: 'text', content: 'One' }
+  });
+  assert.equal(first.status, 201, first.text);
+  const second = await api(`/api/courses/${courseId}/lessons`, {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Lesson Two', kind: 'text', content: 'Two' }
+  });
+  assert.equal(second.status, 201, second.text);
+  const third = await api(`/api/courses/${courseId}/lessons`, {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Lesson Three', kind: 'text', content: 'Three' }
+  });
+  assert.equal(third.status, 201, third.text);
+  const firstId = first.json.lesson.id;
+  const secondId = second.json.lesson.id;
+  const thirdId = third.json.lesson.id;
+
+  const [deleteResult, reorderResult] = await Promise.all([
+    api(`/api/lessons/${thirdId}`, {
+      method: 'DELETE',
+      cookie: cookies.approvedTrainer
+    }),
+    api(`/api/courses/${courseId}/lessons/order`, {
+      method: 'PATCH',
+      cookie: cookies.approvedTrainer,
+      body: { lessonIds: [firstId, secondId, thirdId] }
+    })
+  ]);
+  assert.equal(deleteResult.status, 200, deleteResult.text);
+  assert.ok(reorderResult.status === 200 || reorderResult.status === 409, reorderResult.text);
+
+  const detail = await api(`/api/courses/${courseId}`, { cookie: cookies.approvedTrainer });
+  assert.equal(detail.status, 200, detail.text);
+  const positions = detail.json.lessons.map((lesson) => lesson.position);
+  assert.equal(new Set(positions).size, positions.length, 'positions must be unique');
+  const sorted = [...detail.json.lessons].sort((a, b) => a.position - b.position || a.id - b.id);
+  assert.deepEqual(detail.json.lessons, sorted, 'lessons must stay ordered by position');
+});
+
+test('failed lesson reorder leaves positions unchanged', async () => {
+  const courseId = await createPublishedCourse('Lesson Reorder Failure Course');
+  const first = await api(`/api/courses/${courseId}/lessons`, {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Lesson One', kind: 'text', content: 'One' }
+  });
+  assert.equal(first.status, 201, first.text);
+  const second = await api(`/api/courses/${courseId}/lessons`, {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Lesson Two', kind: 'text', content: 'Two' }
+  });
+  assert.equal(second.status, 201, second.text);
+  const firstId = first.json.lesson.id;
+  const secondId = second.json.lesson.id;
+
+  const before = await api(`/api/courses/${courseId}`, { cookie: cookies.approvedTrainer });
+  const failed = await api(`/api/courses/${courseId}/lessons/order`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { lessonIds: [firstId, firstId] }
+  });
+  assert.equal(failed.status, 400, failed.text);
+
+  const after = await api(`/api/courses/${courseId}`, { cookie: cookies.approvedTrainer });
+  assert.deepEqual(after.json.lessons.map((lesson) => lesson.id), before.json.lessons.map((lesson) => lesson.id));
+  assert.deepEqual(after.json.lessons.map((lesson) => lesson.position), before.json.lessons.map((lesson) => lesson.position));
+});
