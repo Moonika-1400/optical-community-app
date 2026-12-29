@@ -670,3 +670,96 @@ test('recordings remain visible after a class ends', async () => {
   assert.equal(detail.json.liveClass.status, 'ended');
   assert.equal(detail.json.liveClass.recordingUrl, 'https://example.com/stage10-recording');
 });
+
+test('enrolled students keep access to an unpublished course and its lessons', async () => {
+  const created = await api('/api/courses', {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Unpublished Enrolled Course', summary: 'Hidden later', category: 'Optometry', level: 'Beginner', price: 0 }
+  });
+  assert.equal(created.status, 201, created.text);
+  const courseId = created.json.course.id;
+
+  const firstLesson = await api(`/api/courses/${courseId}/lessons`, {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'First Hidden Lesson', kind: 'text', content: 'First lesson body' }
+  });
+  assert.equal(firstLesson.status, 201, firstLesson.text);
+  const secondLesson = await api(`/api/courses/${courseId}/lessons`, {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Second Hidden Lesson', kind: 'text', content: 'Second lesson body' }
+  });
+  assert.equal(secondLesson.status, 201, secondLesson.text);
+
+  const enrolled = await api(`/api/courses/${courseId}/enroll`, {
+    method: 'POST',
+    cookie: cookies.member,
+    body: {}
+  });
+  assert.equal(enrolled.status, 200, enrolled.text);
+
+  const firstCompleted = await api(`/api/lessons/${firstLesson.json.lesson.id}/complete`, {
+    method: 'POST',
+    cookie: cookies.member,
+    body: {}
+  });
+  assert.equal(firstCompleted.status, 200, firstCompleted.text);
+
+  const unpublished = await api(`/api/courses/${courseId}`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { isPublished: false }
+  });
+  assert.equal(unpublished.status, 200, unpublished.text);
+  assert.equal(unpublished.json.course.isPublished, false);
+
+  await register('catalogueOutsider', 'Catalogue Outsider', 'catalogue-outsider@stage10.test', 'student');
+
+  // Non-enrolled student cannot open the unpublished course.
+  const outsiderDetail = await api(`/api/courses/${courseId}`, { cookie: cookies.catalogueOutsider });
+  assert.equal(outsiderDetail.status, 404, outsiderDetail.text);
+
+  // Non-enrolled student cannot see it in the public catalogue.
+  const outsiderList = await api('/api/courses', { cookie: cookies.catalogueOutsider });
+  assert.equal(outsiderList.status, 200, outsiderList.text);
+  assert.ok(!outsiderList.json.courses.some((course) => course.id === courseId));
+
+  // Enrolled student keeps access, lesson content and progress.
+  const memberDetail = await api(`/api/courses/${courseId}`, { cookie: cookies.member });
+  assert.equal(memberDetail.status, 200, memberDetail.text);
+  assert.equal(memberDetail.json.course.enrolled, true);
+  assert.equal(memberDetail.json.course.isPublished, false);
+  assert.equal(memberDetail.json.course.completedLessons, 1);
+  assert.equal(memberDetail.json.course.progress, 50);
+  const firstVisible = memberDetail.json.lessons.find((lesson) => lesson.id === firstLesson.json.lesson.id);
+  assert.equal(firstVisible.content, 'First lesson body');
+  assert.equal(firstVisible.completed, true);
+
+  // Enrolled course stays in My learning, but not in the public catalogue.
+  const memberList = await api('/api/courses?tab=enrolled', { cookie: cookies.member });
+  assert.equal(memberList.status, 200, memberList.text);
+  assert.ok(memberList.json.courses.some((course) => course.id === courseId));
+  const memberCatalogue = await api('/api/courses', { cookie: cookies.member });
+  assert.equal(memberCatalogue.status, 200, memberCatalogue.text);
+  assert.ok(!memberCatalogue.json.courses.some((course) => course.id === courseId));
+
+  // Enrolled student can finish remaining lessons after unpublish.
+  const secondCompleted = await api(`/api/lessons/${secondLesson.json.lesson.id}/complete`, {
+    method: 'POST',
+    cookie: cookies.member,
+    body: {}
+  });
+  assert.equal(secondCompleted.status, 200, secondCompleted.text);
+  const finished = await api(`/api/courses/${courseId}`, { cookie: cookies.member });
+  assert.equal(finished.status, 200, finished.text);
+  assert.equal(finished.json.course.completedLessons, 2);
+  assert.equal(finished.json.course.progress, 100);
+
+  // Owner and admin access stays unchanged.
+  const ownerDetail = await api(`/api/courses/${courseId}`, { cookie: cookies.approvedTrainer });
+  assert.equal(ownerDetail.status, 200, ownerDetail.text);
+  const adminDetail = await api(`/api/courses/${courseId}`, { cookie: cookies.admin });
+  assert.equal(adminDetail.status, 200, adminDetail.text);
+});

@@ -5108,7 +5108,7 @@ app.get('/api/courses/:id', requireAuth, async (req, res) => {
   const row = await db.prepare(`${courseSelect()} WHERE c.id = ?`).get(id);
   if (!row) return res.status(404).json({ error: 'Course not found.' });
   const course = await publicCourse(row, req.user);
-  if (!course.isPublished && !course.canManage) {
+  if (!course.isPublished && !course.canManage && !course.enrolled) {
     return res.status(404).json({ error: 'Course not found.' });
   }
   // Protected lesson content is available to course owners, administrators and
