@@ -5249,6 +5249,66 @@ app.post('/api/courses/:id/lessons', requireAuth, async (req, res) => {
   return res.status(201).json({ ok: true, lesson: await publicLesson(lesson, req.user, true) });
 });
 
+app.patch('/api/lessons/:id', requireAuth, async (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const lesson = await db
+    .prepare(
+      `SELECT l.*, c.user_id AS course_owner FROM lessons l
+       JOIN courses c ON c.id = l.course_id WHERE l.id = ?`
+    )
+    .get(id);
+  if (!lesson) return res.status(404).json({ error: 'Lesson not found.' });
+  if (lesson.course_owner !== req.user.id && !req.user.isAdmin) {
+    return res.status(403).json({ error: 'Only the course trainer can edit lessons.' });
+  }
+  // Only content fields can change. course_id, position, created_at and id are ignored.
+  const title = req.body?.title === undefined ? lesson.title : optionalText(req.body.title, 160);
+  const kind = req.body?.kind === undefined ? lesson.kind : optionalText(req.body.kind, 20);
+  const content =
+    req.body?.content === undefined ? lesson.content : optionalText(req.body.content, 5000);
+  const videoUrl =
+    req.body?.videoUrl === undefined ? lesson.video_url : normalizeHttpUrl(req.body.videoUrl);
+  if (title.length < 2) return res.status(400).json({ error: 'Enter a lesson title.' });
+  if (!LESSON_KINDS.includes(kind)) return res.status(400).json({ error: 'Choose a valid lesson type.' });
+  if (req.body?.videoUrl && !videoUrl) {
+    return res.status(400).json({ error: 'Enter a valid http:// or https:// video link.' });
+  }
+
+  let materialPath = lesson.material_path;
+  let materialName = lesson.material_name;
+  if (req.body?.attachment?.dataUrl) {
+    try {
+      const material = await saveAttachmentDataUrl(req.body.attachment.dataUrl, {
+        name: req.body.attachment.name
+      });
+      materialPath = material.path;
+      materialName = material.name;
+    } catch (error) {
+      return res.status(error.status || 400).json({ error: error.message });
+    }
+  }
+  if (kind === 'video' && !videoUrl && !materialPath) {
+    return res.status(400).json({ error: 'Add a video link or upload a video file.' });
+  }
+
+  await db
+    .prepare(
+      `UPDATE lessons SET title = ?, kind = ?, content = ?, video_url = ?,
+         material_path = ?, material_name = ? WHERE id = ?`
+    )
+    .run(
+      title,
+      kind,
+      content || null,
+      videoUrl || null,
+      materialPath || null,
+      materialName || null,
+      id
+    );
+  const row = await db.prepare('SELECT * FROM lessons WHERE id = ?').get(id);
+  return res.json({ ok: true, lesson: await publicLesson(row, req.user, true) });
+});
+
 app.delete('/api/lessons/:id', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
   const lesson = await db

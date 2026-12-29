@@ -180,7 +180,8 @@
       }
       ${restricted ? '' : extra ? `<div class="lesson-extra">${extra}</div>` : ''}
       <div class="oc-modal-actions">
-        ${canManage ? `<button type="button" class="btn btn-ghost danger-text" data-lesson-delete="${lesson.id}">Delete lesson</button>` : ''}
+        ${canManage ? `<button type="button" class="btn btn-secondary" data-lesson-edit="${lesson.id}">Edit lesson</button>
+        <button type="button" class="btn btn-ghost danger-text" data-lesson-delete="${lesson.id}">Delete lesson</button>` : ''}
         <button type="button" class="btn btn-secondary" data-modal-close>Close</button>
         ${
           enrolled && !lesson.completed
@@ -215,6 +216,13 @@
         }
       });
     }
+    const editLesson = dialog.querySelector('[data-lesson-edit]');
+    if (editLesson) {
+      editLesson.addEventListener('click', () => {
+        App.closeModal();
+        lessonFormModal(courseId, lesson);
+      });
+    }
     const remove = dialog.querySelector('[data-lesson-delete]');
     if (remove) {
       remove.addEventListener('click', async () => {
@@ -235,36 +243,43 @@
     }
   }
 
-  function lessonFormModal(courseId) {
+  function lessonFormModal(courseId, lesson = null) {
+    const kind = lesson ? lesson.kind : 'text';
     const dialog = App.modal(`
       <div class="oc-modal-head">
-        <h2>Add a lesson</h2>
+        <h2>${lesson ? 'Edit lesson' : 'Add a lesson'}</h2>
         <button type="button" class="icon-btn" data-modal-close aria-label="Close">×</button>
       </div>
       <form data-lesson-form>
         <label class="field"><span class="field-label">Lesson title</span>
-          <input name="title" maxlength="160" required placeholder="e.g. Retinoscopy practice">
+          <input name="title" maxlength="160" required value="${lesson ? App.escAttr(lesson.title) : ''}" placeholder="e.g. Retinoscopy practice">
         </label>
         <label class="field"><span class="field-label">Lesson type</span>
           <select name="kind">
-            <option value="text">Reading / notes</option>
-            <option value="video">Video</option>
-            <option value="material">Downloadable material</option>
+            <option value="text"${kind === 'text' ? ' selected' : ''}>Reading / notes</option>
+            <option value="video"${kind === 'video' ? ' selected' : ''}>Video</option>
+            <option value="material"${kind === 'material' ? ' selected' : ''}>Downloadable material</option>
           </select>
         </label>
         <label class="field"><span class="field-label">Notes or instructions</span>
-          <textarea name="content" rows="3" maxlength="5000"></textarea>
+          <textarea name="content" rows="3" maxlength="5000">${lesson ? App.esc(lesson.content) : ''}</textarea>
         </label>
         <label class="field"><span class="field-label">Video link (for video lessons)</span>
-          <input type="url" name="videoUrl" placeholder="https://…">
+          <input type="url" name="videoUrl" value="${lesson ? App.escAttr(lesson.videoUrl) : ''}" placeholder="https://…">
         </label>
-        <label class="field"><span class="field-label">Or upload a file</span>
+        <label class="field"><span class="field-label">${lesson && lesson.materialName ? 'Replace the file' : 'Or upload a file'}</span>
           <input type="file" name="file" accept="image/jpeg,image/png,image/webp,application/pdf,.doc,.docx,.txt,.zip,video/mp4,video/webm">
         </label>
-        <p class="form-help">Uploads are limited to 8 MB. Use a video link for longer recordings.</p>
+        <p class="form-help">Uploads are limited to 8 MB. Use a video link for longer recordings.${
+          lesson
+            ? ` Uploading a new file replaces the existing attachment${
+                lesson.materialName ? ` (${App.esc(lesson.materialName)})` : ''
+              }. Leave the file field empty to keep it.`
+            : ''
+        }</p>
         <div class="oc-modal-actions">
           <button type="button" class="btn btn-secondary" data-modal-close>Cancel</button>
-          <button type="submit" class="btn btn-primary">Add lesson</button>
+          <button type="submit" class="btn btn-primary">${lesson ? 'Save lesson' : 'Add lesson'}</button>
         </div>
       </form>
     `);
@@ -285,9 +300,12 @@
         if (file) {
           body.attachment = { name: file.name, dataUrl: await readFile(file) };
         }
-        await App.api(`/api/courses/${courseId}/lessons`, { method: 'POST', body });
+        await App.api(
+          lesson ? `/api/lessons/${lesson.id}` : `/api/courses/${courseId}/lessons`,
+          { method: lesson ? 'PATCH' : 'POST', body }
+        );
         App.closeModal();
-        App.toast('Lesson added.');
+        App.toast(lesson ? 'Lesson updated.' : 'Lesson added.');
         App.reloadRoute();
       } catch (error) {
         App.toast(error.message, 'error');

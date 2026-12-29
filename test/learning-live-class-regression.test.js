@@ -1374,3 +1374,413 @@ test('certificate page shows restricted verification wording', async () => {
   );
   assert.doesNotMatch(rendered, /Signed-in members can verify/);
 });
+
+async function createPublishedCourse(title) {
+  const course = await api('/api/courses', {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title, summary: title, category: 'Optometry', level: 'Beginner', price: 0 }
+  });
+  assert.equal(course.status, 201, course.text);
+  const courseId = course.json.course.id;
+  const published = await api(`/api/courses/${courseId}`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { isPublished: true }
+  });
+  assert.equal(published.status, 200, published.text);
+  return courseId;
+}
+
+test('lesson editing keeps the lesson id and preserves completion, progress and certificate', async () => {
+  const courseId = await createPublishedCourse('Lesson Edit Progress Course');
+  const first = await api(`/api/courses/${courseId}/lessons`, {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Original Lesson One', kind: 'text', content: 'Original body' }
+  });
+  assert.equal(first.status, 201, first.text);
+  const second = await api(`/api/courses/${courseId}/lessons`, {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Original Lesson Two', kind: 'text', content: 'Second body' }
+  });
+  assert.equal(second.status, 201, second.text);
+  const firstId = first.json.lesson.id;
+  const secondId = second.json.lesson.id;
+
+  const enrolled = await api(`/api/courses/${courseId}/enroll`, {
+    method: 'POST',
+    cookie: cookies.member,
+    body: {}
+  });
+  assert.equal(enrolled.status, 200, enrolled.text);
+
+  const firstCompleted = await api(`/api/lessons/${firstId}/complete`, {
+    method: 'POST',
+    cookie: cookies.member,
+    body: {}
+  });
+  assert.equal(firstCompleted.status, 200, firstCompleted.text);
+  assert.equal(firstCompleted.json.certificate, null);
+
+  const edited = await api(`/api/lessons/${firstId}`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Updated Lesson One', kind: 'text', content: 'Updated body', videoUrl: '' }
+  });
+  assert.equal(edited.status, 200, edited.text);
+  assert.equal(edited.json.lesson.id, firstId, 'lesson id is unchanged');
+  assert.equal(edited.json.lesson.title, 'Updated Lesson One');
+  assert.equal(edited.json.lesson.content, 'Updated body');
+  assert.equal(edited.json.lesson.position, first.json.lesson.position);
+  assert.equal(edited.json.lesson.createdAt, first.json.lesson.createdAt);
+
+  const afterEdit = await api(`/api/courses/${courseId}`, { cookie: cookies.member });
+  assert.equal(afterEdit.status, 200, afterEdit.text);
+  assert.equal(afterEdit.json.course.completedLessons, 1, 'completion is preserved');
+  assert.equal(afterEdit.json.course.progress, 50, 'progress is preserved');
+  const editedForMember = afterEdit.json.lessons.find((lesson) => lesson.id === firstId);
+  assert.equal(editedForMember.completed, true);
+  assert.equal(editedForMember.content, 'Updated body');
+  assert.equal(editedForMember.title, 'Updated Lesson One');
+  assert.equal(afterEdit.json.lessons.length, 2, 'no lesson was deleted or recreated');
+
+  const secondCompleted = await api(`/api/lessons/${secondId}/complete`, {
+    method: 'POST',
+    cookie: cookies.member,
+    body: {}
+  });
+  assert.equal(secondCompleted.status, 200, secondCompleted.text);
+  const code = secondCompleted.json.certificate && secondCompleted.json.certificate.code;
+  assert.ok(code, 'certificate is issued');
+
+  const editAfterCertificate = await api(`/api/lessons/${secondId}`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Renamed Lesson Two', kind: 'text', content: 'New second body' }
+  });
+  assert.equal(editAfterCertificate.status, 200, editAfterCertificate.text);
+  assert.equal(editAfterCertificate.json.lesson.id, secondId);
+
+  const finalDetail = await api(`/api/courses/${courseId}`, { cookie: cookies.member });
+  assert.equal(finalDetail.status, 200, finalDetail.text);
+  assert.equal(finalDetail.json.course.completedLessons, 2);
+  assert.equal(finalDetail.json.course.progress, 100);
+  assert.ok(finalDetail.json.certificate, 'certificate remains on the course');
+  assert.equal(finalDetail.json.certificate.code, code);
+  const finalFirst = finalDetail.json.lessons.find((lesson) => lesson.id === firstId);
+  assert.equal(finalFirst.completed, true, 'completion stays after a later edit');
+
+  const certificate = await api(`/api/certificates/${code}`, { cookie: cookies.member });
+  assert.equal(certificate.status, 200, certificate.text);
+  assert.equal(certificate.json.certificate.code, code);
+});
+
+test('lesson editing ignores attempts to change course, position, id and created time', async () => {
+  const courseA = await createPublishedCourse('Lesson Edit Ownership Course A');
+  const courseB = await createPublishedCourse('Lesson Edit Ownership Course B');
+  const lessonOne = await api(`/api/courses/${courseA}/lessons`, {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Fixed Lesson One', kind: 'text', content: 'One' }
+  });
+  assert.equal(lessonOne.status, 201, lessonOne.text);
+  const lessonTwo = await api(`/api/courses/${courseA}/lessons`, {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Fixed Lesson Two', kind: 'text', content: 'Two' }
+  });
+  assert.equal(lessonTwo.status, 201, lessonTwo.text);
+  const lessonId = lessonTwo.json.lesson.id;
+  const originalPosition = lessonTwo.json.lesson.position;
+  const originalCreatedAt = lessonTwo.json.lesson.createdAt;
+
+  const attempt = await api(`/api/lessons/${lessonId}`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: {
+      title: 'Renamed Fixed Lesson Two',
+      courseId: courseB,
+      course_id: courseB,
+      position: 99,
+      id: 123456,
+      created_at: '2000-01-01T00:00:00.000Z'
+    }
+  });
+  assert.equal(attempt.status, 200, attempt.text);
+  assert.equal(attempt.json.lesson.id, lessonId);
+  assert.equal(attempt.json.lesson.courseId, courseA, 'course cannot change');
+  assert.equal(attempt.json.lesson.position, originalPosition, 'position cannot change');
+  assert.equal(attempt.json.lesson.createdAt, originalCreatedAt, 'created time cannot change');
+
+  const detailA = await api(`/api/courses/${courseA}`, { cookie: cookies.approvedTrainer });
+  assert.equal(detailA.status, 200, detailA.text);
+  assert.equal(detailA.json.lessons.length, 2);
+  assert.equal(detailA.json.lessons.find((lesson) => lesson.id === lessonId).title, 'Renamed Fixed Lesson Two');
+
+  const detailB = await api(`/api/courses/${courseB}`, { cookie: cookies.approvedTrainer });
+  assert.equal(detailB.status, 200, detailB.text);
+  assert.equal(detailB.json.lessons.length, 0, 'lesson is not moved to another course');
+
+  const Database = require('better-sqlite3');
+  const raw = new Database(DB_FILE);
+  const row = raw.prepare('SELECT course_id, position, created_at FROM lessons WHERE id = ?').get(lessonId);
+  raw.close();
+  assert.equal(row.course_id, courseA);
+  assert.equal(row.position, originalPosition);
+  assert.equal(row.created_at, originalCreatedAt);
+});
+
+test('lesson material replacement is saved and enrolled students download the new file', async () => {
+  const courseId = await createPublishedCourse('Lesson Material Replace Course');
+  const oldData = 'data:text/plain;base64,' + Buffer.from('Old material').toString('base64');
+  const created = await api(`/api/courses/${courseId}/lessons`, {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: {
+      title: 'Material To Replace',
+      kind: 'material',
+      content: 'Material notes',
+      attachment: { name: 'old-material.txt', dataUrl: oldData }
+    }
+  });
+  assert.equal(created.status, 201, created.text);
+  const lessonId = created.json.lesson.id;
+  const oldPath = created.json.lesson.materialPath;
+  assert.ok(oldPath, 'old material path exists');
+
+  const enrolled = await api(`/api/courses/${courseId}/enroll`, {
+    method: 'POST',
+    cookie: cookies.member,
+    body: {}
+  });
+  assert.equal(enrolled.status, 200, enrolled.text);
+
+  const oldDownload = await fetch(baseUrl + oldPath, {
+    headers: { Cookie: cookies.member, Origin: baseUrl }
+  });
+  assert.equal(oldDownload.status, 200);
+  assert.equal(await oldDownload.text(), 'Old material');
+
+  const keepFile = await api(`/api/lessons/${lessonId}`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Material Title Only' }
+  });
+  assert.equal(keepFile.status, 200, keepFile.text);
+  assert.equal(keepFile.json.lesson.materialPath, oldPath, 'file is kept when no new file is sent');
+  assert.equal(keepFile.json.lesson.materialName, 'old-material.txt');
+
+  const newData = 'data:text/plain;base64,' + Buffer.from('New material').toString('base64');
+  const replaced = await api(`/api/lessons/${lessonId}`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: {
+      title: 'Material Replaced',
+      kind: 'material',
+      content: 'New material notes',
+      attachment: { name: 'new-material.txt', dataUrl: newData }
+    }
+  });
+  assert.equal(replaced.status, 200, replaced.text);
+  assert.equal(replaced.json.lesson.id, lessonId, 'lesson id is unchanged');
+  assert.equal(replaced.json.lesson.materialName, 'new-material.txt');
+  const newPath = replaced.json.lesson.materialPath;
+  assert.ok(newPath, 'new material path exists');
+  assert.notEqual(newPath, oldPath, 'new file has a new path');
+
+  const memberDetail = await api(`/api/courses/${courseId}`, { cookie: cookies.member });
+  assert.equal(memberDetail.status, 200, memberDetail.text);
+  const memberLesson = memberDetail.json.lessons.find((lesson) => lesson.id === lessonId);
+  assert.equal(memberLesson.materialPath, newPath);
+  assert.equal(memberLesson.materialName, 'new-material.txt');
+  assert.equal(memberLesson.title, 'Material Replaced');
+
+  const newDownload = await fetch(baseUrl + newPath, {
+    headers: { Cookie: cookies.member, Origin: baseUrl }
+  });
+  assert.equal(newDownload.status, 200, 'enrolled student can download the new file');
+  assert.equal(await newDownload.text(), 'New material');
+
+  // The old file stays on disk. It is no longer linked to a lesson, so the
+  // upload route denies new downloads. Lesson editing adds no file deletion.
+  const oldDiskPath = path.join(TEST_DIR, 'uploads', oldPath.replace('/uploads/', ''));
+  assert.ok(fs.existsSync(oldDiskPath), 'old file is not deleted by lesson editing');
+});
+
+test('lesson editing requires the course owner or an administrator', async () => {
+  await register('lessonOutsider', 'Lesson Outsider', 'lesson-outsider@stage10.test', 'student');
+  const courseId = await createPublishedCourse('Lesson Edit Authorization Course');
+  const created = await api(`/api/courses/${courseId}/lessons`, {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Protected Edit Lesson', kind: 'text', content: 'Original text' }
+  });
+  assert.equal(created.status, 201, created.text);
+  const lessonId = created.json.lesson.id;
+
+  const noAuth = await api(`/api/lessons/${lessonId}`, {
+    method: 'PATCH',
+    body: { title: 'No Auth Edit' }
+  });
+  assert.equal(noAuth.status, 401, noAuth.text);
+
+  const otherTrainer = await api(`/api/lessons/${lessonId}`, {
+    method: 'PATCH',
+    cookie: cookies.otherTrainer,
+    body: { title: 'Other Trainer Edit' }
+  });
+  assert.equal(otherTrainer.status, 403, otherTrainer.text);
+
+  const unenrolled = await api(`/api/lessons/${lessonId}`, {
+    method: 'PATCH',
+    cookie: cookies.lessonOutsider,
+    body: { title: 'Unenrolled Edit' }
+  });
+  assert.equal(unenrolled.status, 403, unenrolled.text);
+
+  const enrolledButNotOwner = await api(`/api/courses/${courseId}/enroll`, {
+    method: 'POST',
+    cookie: cookies.member,
+    body: {}
+  });
+  assert.equal(enrolledButNotOwner.status, 200, enrolledButNotOwner.text);
+  const enrolledEdit = await api(`/api/lessons/${lessonId}`, {
+    method: 'PATCH',
+    cookie: cookies.member,
+    body: { title: 'Enrolled Member Edit' }
+  });
+  assert.equal(enrolledEdit.status, 403, enrolledEdit.text);
+
+  const missing = await api('/api/lessons/999999', {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Missing Lesson Edit' }
+  });
+  assert.equal(missing.status, 404, missing.text);
+
+  const unchanged = await api(`/api/courses/${courseId}`, { cookie: cookies.approvedTrainer });
+  assert.equal(unchanged.status, 200, unchanged.text);
+  assert.equal(unchanged.json.lessons.find((lesson) => lesson.id === lessonId).title, 'Protected Edit Lesson');
+
+  const adminEdit = await api(`/api/lessons/${lessonId}`, {
+    method: 'PATCH',
+    cookie: cookies.admin,
+    body: { title: 'Admin Edited Lesson' }
+  });
+  assert.equal(adminEdit.status, 200, adminEdit.text);
+  assert.equal(adminEdit.json.lesson.id, lessonId);
+  assert.equal(adminEdit.json.lesson.title, 'Admin Edited Lesson');
+
+  const ownerEdit = await api(`/api/lessons/${lessonId}`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Owner Edited Lesson' }
+  });
+  assert.equal(ownerEdit.status, 200, ownerEdit.text);
+  assert.equal(ownerEdit.json.lesson.id, lessonId);
+  assert.equal(ownerEdit.json.lesson.title, 'Owner Edited Lesson');
+});
+
+test('lesson editing validates title, kind, video URL and video file requirement', async () => {
+  const courseId = await createPublishedCourse('Lesson Edit Validation Course');
+  const created = await api(`/api/courses/${courseId}/lessons`, {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Validation Lesson', kind: 'text', content: 'Text body' }
+  });
+  assert.equal(created.status, 201, created.text);
+  const lessonId = created.json.lesson.id;
+  const patch = (body) =>
+    api(`/api/lessons/${lessonId}`, { method: 'PATCH', cookie: cookies.approvedTrainer, body });
+
+  const shortTitle = await patch({ title: 'A' });
+  assert.equal(shortTitle.status, 400, shortTitle.text);
+
+  const badKind = await patch({ kind: 'quiz' });
+  assert.equal(badKind.status, 400, badKind.text);
+
+  const badUrl = await patch({ videoUrl: 'ftp://example.com/video.mp4' });
+  assert.equal(badUrl.status, 400, badUrl.text);
+
+  const badUrlText = await patch({ videoUrl: 'not a link' });
+  assert.equal(badUrlText.status, 400, badUrlText.text);
+
+  const videoWithoutMedia = await patch({ kind: 'video' });
+  assert.equal(videoWithoutMedia.status, 400, videoWithoutMedia.text);
+
+  const stillOriginal = await api(`/api/courses/${courseId}`, { cookie: cookies.approvedTrainer });
+  assert.equal(stillOriginal.status, 200, stillOriginal.text);
+  const row = stillOriginal.json.lessons.find((lesson) => lesson.id === lessonId);
+  assert.equal(row.title, 'Validation Lesson');
+  assert.equal(row.kind, 'text');
+  assert.equal(row.videoUrl, '');
+
+  const validVideo = await patch({ kind: 'video', videoUrl: 'https://example.com/new-video.mp4' });
+  assert.equal(validVideo.status, 200, validVideo.text);
+  assert.equal(validVideo.json.lesson.kind, 'video');
+  assert.equal(validVideo.json.lesson.videoUrl, 'https://example.com/new-video.mp4');
+
+  const clearVideo = await patch({ videoUrl: '' });
+  assert.equal(clearVideo.status, 400, clearVideo.text);
+
+  const materialData = 'data:text/plain;base64,' + Buffer.from('Guide').toString('base64');
+  const material = await patch({
+    kind: 'material',
+    attachment: { name: 'guide.txt', dataUrl: materialData }
+  });
+  assert.equal(material.status, 200, material.text);
+  assert.equal(material.json.lesson.kind, 'material');
+  assert.equal(material.json.lesson.materialName, 'guide.txt');
+});
+
+test('existing lesson deletion still works and keeps issued certificates', async () => {
+  const courseId = await createPublishedCourse('Lesson Delete Still Works Course');
+  const first = await api(`/api/courses/${courseId}/lessons`, {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Delete Keep Certificate One', kind: 'text', content: 'One' }
+  });
+  assert.equal(first.status, 201, first.text);
+  const second = await api(`/api/courses/${courseId}/lessons`, {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Delete Keep Certificate Two', kind: 'text', content: 'Two' }
+  });
+  assert.equal(second.status, 201, second.text);
+  const enrolled = await api(`/api/courses/${courseId}/enroll`, {
+    method: 'POST',
+    cookie: cookies.member,
+    body: {}
+  });
+  assert.equal(enrolled.status, 200, enrolled.text);
+  for (const lesson of [first.json.lesson, second.json.lesson]) {
+    const done = await api(`/api/lessons/${lesson.id}/complete`, {
+      method: 'POST',
+      cookie: cookies.member,
+      body: {}
+    });
+    assert.equal(done.status, 200, done.text);
+  }
+  const mine = await api('/api/certificates/mine', { cookie: cookies.member });
+  assert.equal(mine.status, 200, mine.text);
+  assert.ok(mine.json.certificates.some((item) => item.courseId === courseId), 'certificate exists');
+
+  const otherDelete = await api(`/api/lessons/${second.json.lesson.id}`, {
+    method: 'DELETE',
+    cookie: cookies.otherTrainer
+  });
+  assert.equal(otherDelete.status, 403, otherDelete.text);
+
+  const deleted = await api(`/api/lessons/${second.json.lesson.id}`, {
+    method: 'DELETE',
+    cookie: cookies.approvedTrainer
+  });
+  assert.equal(deleted.status, 200, deleted.text);
+
+  const detail = await api(`/api/courses/${courseId}`, { cookie: cookies.member });
+  assert.equal(detail.status, 200, detail.text);
+  assert.equal(detail.json.lessons.length, 1);
+  assert.ok(detail.json.certificate, 'certificate remains after lesson deletion');
+});
