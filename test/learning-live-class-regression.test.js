@@ -1784,3 +1784,794 @@ test('existing lesson deletion still works and keeps issued certificates', async
   assert.equal(detail.json.lessons.length, 1);
   assert.ok(detail.json.certificate, 'certificate remains after lesson deletion');
 });
+
+// ---------------------------------------------------------------------------
+// Live-class editing and rescheduling (Pair 4, Improvement 2)
+// ---------------------------------------------------------------------------
+
+test('trainer can edit and reschedule an own scheduled live class and keeps records', async () => {
+  const future = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  const later = new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString();
+  const course = await api('/api/courses', {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Live Class Edit Course', summary: 'Edit course', category: 'Optometry', level: 'Beginner', price: 0 }
+  });
+  assert.equal(course.status, 201, course.text);
+  const courseId = course.json.course.id;
+
+  const created = await api('/api/live-classes', {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: {
+      title: 'Editable Live Class',
+      description: 'Old description',
+      scheduledAt: future,
+      durationMinutes: 90,
+      courseId,
+      meetingUrl: 'https://example.com/old-room'
+    }
+  });
+  assert.equal(created.status, 201, created.text);
+  const liveId = created.json.liveClass.id;
+  const originalTrainerId = created.json.liveClass.trainer.id;
+
+  const joined = await api(`/api/live-classes/${liveId}/join`, {
+    method: 'POST',
+    cookie: cookies.member,
+    body: {}
+  });
+  assert.equal(joined.status, 200, joined.text);
+  assert.equal(joined.json.meetingUrl, 'https://example.com/old-room');
+
+  const chat = await api(`/api/live-classes/${liveId}/chat`, {
+    method: 'POST',
+    cookie: cookies.member,
+    body: { body: 'Keep this class message' }
+  });
+  assert.equal(chat.status, 201, chat.text);
+
+  const question = await api(`/api/live-classes/${liveId}/questions`, {
+    method: 'POST',
+    cookie: cookies.member,
+    body: { question: 'Keep this class question?' }
+  });
+  assert.equal(question.status, 201, question.text);
+
+  const edited = await api(`/api/live-classes/${liveId}`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: {
+      title: 'Updated Live Class',
+      description: 'New description',
+      scheduledAt: later,
+      meetingUrl: 'https://example.com/new-room',
+      courseId: 999999,
+      durationMinutes: 15,
+      trainerId: 1
+    }
+  });
+  assert.equal(edited.status, 200, edited.text);
+  assert.equal(edited.json.liveClass.id, liveId, 'class id is unchanged');
+  assert.equal(edited.json.liveClass.title, 'Updated Live Class');
+  assert.equal(edited.json.liveClass.description, 'New description');
+  assert.equal(edited.json.liveClass.scheduledAt, later);
+  assert.equal(edited.json.liveClass.status, 'scheduled');
+  assert.equal(edited.json.liveClass.durationMinutes, 90, 'duration cannot be changed by editing');
+  assert.equal(edited.json.liveClass.courseId, courseId, 'course association is unchanged');
+  assert.equal(edited.json.liveClass.courseTitle, 'Live Class Edit Course');
+  assert.equal(edited.json.liveClass.trainer.id, originalTrainerId, 'owner is unchanged');
+  assert.equal(edited.json.liveClass.meetingUrl, '', 'meeting URL stays private in responses');
+
+  // A blank meeting link keeps the current room.
+  const blankLink = await api(`/api/live-classes/${liveId}`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Updated Live Class Again', meetingUrl: '' }
+  });
+  assert.equal(blankLink.status, 200, blankLink.text);
+  const rejoined = await api(`/api/live-classes/${liveId}/join`, {
+    method: 'POST',
+    cookie: cookies.member,
+    body: {}
+  });
+  assert.equal(rejoined.status, 200, rejoined.text);
+  assert.equal(rejoined.json.meetingUrl, 'https://example.com/new-room');
+
+  const detail = await api(`/api/live-classes/${liveId}`, { cookie: cookies.member });
+  assert.equal(detail.status, 200, detail.text);
+  const liveClass = detail.json.liveClass;
+  assert.equal(liveClass.id, liveId);
+  assert.equal(liveClass.title, 'Updated Live Class Again');
+  assert.equal(liveClass.status, 'scheduled');
+  assert.equal(liveClass.courseId, courseId);
+  assert.equal(liveClass.trainer.id, originalTrainerId);
+  assert.equal(liveClass.attendeeCount, 1, 'attendance is kept');
+  assert.ok(detail.json.chat.some((message) => message.body === 'Keep this class message'), 'chat is kept');
+  assert.ok(detail.json.questions.some((entry) => entry.question === 'Keep this class question?'), 'questions are kept');
+  assert.equal(detail.json.attending, true);
+
+  const Database = require('better-sqlite3');
+  const raw = new Database(DB_FILE);
+  const row = raw.prepare('SELECT * FROM live_classes WHERE id = ?').get(liveId);
+  const attendanceCount = raw.prepare('SELECT COUNT(*) AS count FROM live_class_attendance WHERE class_id = ?').get(liveId).count;
+  const messageCount = raw.prepare('SELECT COUNT(*) AS count FROM live_class_messages WHERE class_id = ?').get(liveId).count;
+  const questionCount = raw.prepare('SELECT COUNT(*) AS count FROM live_class_questions WHERE class_id = ?').get(liveId).count;
+  raw.close();
+  assert.ok(row, 'class row still exists');
+  assert.equal(row.trainer_id, originalTrainerId);
+  assert.equal(row.course_id, courseId);
+  assert.equal(row.duration_minutes, 90);
+  assert.equal(row.status, 'scheduled');
+  assert.equal(attendanceCount, 1);
+  assert.equal(messageCount, 1);
+  assert.equal(questionCount, 1);
+});
+
+test('live class editing enforces trainer ownership and admin access', async () => {
+  const future = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  const nextWeek = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+  const created = await api('/api/live-classes', {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Owned Live Edit Class', scheduledAt: future, durationMinutes: 60 }
+  });
+  assert.equal(created.status, 201, created.text);
+  const liveId = created.json.liveClass.id;
+
+  const noAuth = await api(`/api/live-classes/${liveId}`, {
+    method: 'PATCH',
+    body: { title: 'No Auth Edit' }
+  });
+  assert.equal(noAuth.status, 401, noAuth.text);
+
+  const member = await api(`/api/live-classes/${liveId}`, {
+    method: 'PATCH',
+    cookie: cookies.member,
+    body: { title: 'Member Edit' }
+  });
+  assert.equal(member.status, 403, member.text);
+
+  const otherTrainer = await api(`/api/live-classes/${liveId}`, {
+    method: 'PATCH',
+    cookie: cookies.otherTrainer,
+    body: { title: 'Other Trainer Edit', scheduledAt: nextWeek }
+  });
+  assert.equal(otherTrainer.status, 403, otherTrainer.text);
+
+  const missing = await api('/api/live-classes/999999', {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Missing Class Edit' }
+  });
+  assert.equal(missing.status, 404, missing.text);
+
+  const unchanged = await api(`/api/live-classes/${liveId}`, { cookie: cookies.approvedTrainer });
+  assert.equal(unchanged.status, 200, unchanged.text);
+  assert.equal(unchanged.json.liveClass.title, 'Owned Live Edit Class');
+  assert.equal(unchanged.json.liveClass.scheduledAt, future);
+
+  const adminEdit = await api(`/api/live-classes/${liveId}`, {
+    method: 'PATCH',
+    cookie: cookies.admin,
+    body: { title: 'Admin Edited Live Class', scheduledAt: nextWeek }
+  });
+  assert.equal(adminEdit.status, 200, adminEdit.text);
+  assert.equal(adminEdit.json.liveClass.id, liveId);
+  assert.equal(adminEdit.json.liveClass.title, 'Admin Edited Live Class');
+  assert.equal(adminEdit.json.liveClass.scheduledAt, nextWeek);
+  assert.equal(adminEdit.json.liveClass.status, 'scheduled');
+  assert.equal(adminEdit.json.liveClass.trainer.id, ids.approvedTrainer, 'owner stays the trainer');
+});
+
+test('live class editing validates fields and rejects non-scheduled classes', async () => {
+  const future = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  const past = new Date(Date.now() - 60 * 1000).toISOString();
+  const created = await api('/api/live-classes', {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Validation Live Edit Class', scheduledAt: future, durationMinutes: 60 }
+  });
+  assert.equal(created.status, 201, created.text);
+  const liveId = created.json.liveClass.id;
+
+  const shortTitle = await api(`/api/live-classes/${liveId}`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'A' }
+  });
+  assert.equal(shortTitle.status, 400, shortTitle.text);
+  assert.equal(shortTitle.json.error, 'Enter a class title.');
+
+  const invalidDate = await api(`/api/live-classes/${liveId}`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { scheduledAt: 'not-a-date' }
+  });
+  assert.equal(invalidDate.status, 400, invalidDate.text);
+  assert.equal(invalidDate.json.error, 'Choose a valid date and time for the class.');
+
+  const pastDate = await api(`/api/live-classes/${liveId}`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { scheduledAt: past }
+  });
+  assert.equal(pastDate.status, 400, pastDate.text);
+  assert.equal(pastDate.json.error, 'Choose a future date and time for the class.');
+
+  const badMeeting = await api(`/api/live-classes/${liveId}`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { meetingUrl: 'ftp://example.com/room' }
+  });
+  assert.equal(badMeeting.status, 400, badMeeting.text);
+  assert.equal(badMeeting.json.error, 'Enter a valid http:// or https:// meeting link.');
+
+  const unchanged = await api(`/api/live-classes/${liveId}`, { cookie: cookies.approvedTrainer });
+  assert.equal(unchanged.status, 200, unchanged.text);
+  assert.equal(unchanged.json.liveClass.title, 'Validation Live Edit Class');
+  assert.equal(unchanged.json.liveClass.scheduledAt, future);
+  assert.equal(unchanged.json.liveClass.status, 'scheduled');
+
+  // Existing transition rules still reject ending a scheduled class.
+  const invalidMove = await api(`/api/live-classes/${liveId}`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { status: 'ended' }
+  });
+  assert.equal(invalidMove.status, 400, invalidMove.text);
+  assert.equal(invalidMove.json.error, 'Invalid live class status transition.');
+
+  const started = await api(`/api/live-classes/${liveId}`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { status: 'live' }
+  });
+  assert.equal(started.status, 200, started.text);
+
+  // A live class cannot be edited, and an edit cannot be combined with a status move.
+  const liveEdit = await api(`/api/live-classes/${liveId}`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Live Edit Rejected' }
+  });
+  assert.equal(liveEdit.status, 400, liveEdit.text);
+  assert.equal(liveEdit.json.error, 'Only scheduled live classes can be edited.');
+  const combined = await api(`/api/live-classes/${liveId}`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Combined Edit Rejected', status: 'ended' }
+  });
+  assert.equal(combined.status, 400, combined.text);
+  const stillLive = await api(`/api/live-classes/${liveId}`, { cookie: cookies.approvedTrainer });
+  assert.equal(stillLive.json.liveClass.status, 'live');
+  assert.equal(stillLive.json.liveClass.title, 'Validation Live Edit Class');
+
+  // Existing status and recording update still works on a live class.
+  const ended = await api(`/api/live-classes/${liveId}`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { status: 'ended', recordingUrl: 'https://example.com/edit-recording' }
+  });
+  assert.equal(ended.status, 200, ended.text);
+  assert.equal(ended.json.liveClass.status, 'ended');
+  assert.equal(ended.json.liveClass.recordingUrl, 'https://example.com/edit-recording');
+
+  const endedEdit = await api(`/api/live-classes/${liveId}`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { scheduledAt: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString() }
+  });
+  assert.equal(endedEdit.status, 400, endedEdit.text);
+  assert.equal(endedEdit.json.error, 'Only scheduled live classes can be edited.');
+
+  const cancelledCourse = await api('/api/live-classes', {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Cancelled Edit Rejected Class', scheduledAt: future, durationMinutes: 60 }
+  });
+  assert.equal(cancelledCourse.status, 201, cancelledCourse.text);
+  const cancelledId = cancelledCourse.json.liveClass.id;
+  const cancelled = await api(`/api/admin/live-classes/${cancelledId}`, {
+    method: 'PATCH',
+    cookie: cookies.admin,
+    body: { action: 'cancel' }
+  });
+  assert.equal(cancelled.status, 200, cancelled.text);
+  const cancelledEdit = await api(`/api/live-classes/${cancelledId}`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Cancelled Edit Rejected' }
+  });
+  assert.equal(cancelledEdit.status, 400, cancelledEdit.text);
+  assert.equal(cancelledEdit.json.error, 'Only scheduled live classes can be edited.');
+});
+
+function localDateTimeValueForTest(value) {
+  const date = new Date(value);
+  const pad = (number) => String(number).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
+    date.getHours()
+  )}:${pad(date.getMinutes())}`;
+}
+
+function createTrainerEditRoom(status, { failPatch = false } = {}) {
+  const clickHandlers = {};
+  const container = {
+    innerHTML: '',
+    querySelector(selector) {
+      if (selector === '[data-live-edit]') {
+        return {
+          addEventListener(name, handler) {
+            if (name === 'click') clickHandlers.click = handler;
+          }
+        };
+      }
+      return null;
+    }
+  };
+  const state = { calls: [], toasts: [], modalHtml: '', closed: 0, failPatch, submit: null, form: null, submitButton: null };
+  let current = {
+    id: 7,
+    title: 'Original Edit Class',
+    description: 'Original description',
+    scheduledAt: '2030-01-02T10:00:00.000Z',
+    durationMinutes: 90,
+    status,
+    isLive: status === 'live',
+    recordingUrl: '',
+    attendeeCount: 0,
+    canManage: true,
+    trainer: { name: 'Trainer' },
+    courseTitle: 'Course Title'
+  };
+  const App = {
+    state: {},
+    pages: {},
+    loading() {},
+    render() {},
+    esc: (value) => String(value ?? ''),
+    escAttr: (value) => String(value ?? ''),
+    fullDate: (value) => String(value),
+    timeAgo: (value) => String(value),
+    toast(message, kind) {
+      state.toasts.push({ message, kind: kind || 'success' });
+    },
+    modal(html) {
+      state.modalHtml = html;
+      const submitButton = { disabled: false };
+      const form = {
+        title: { value: '' },
+        description: { value: '' },
+        scheduledAt: { value: '' },
+        meetingUrl: { value: '' },
+        addEventListener(name, handler) {
+          if (name === 'submit') state.submit = handler;
+        },
+        querySelector() {
+          return submitButton;
+        }
+      };
+      state.form = form;
+      state.submitButton = submitButton;
+      return {
+        querySelector(selector) {
+          return selector === '[data-live-form]' ? form : null;
+        }
+      };
+    },
+    closeModal() {
+      state.closed += 1;
+    },
+    confirm: async () => true,
+    reloadRoute() {},
+    async api(pathname, options = {}) {
+      state.calls.push({ pathname, options });
+      if (options.method === 'PATCH') {
+        if (state.failPatch) throw new Error('Choose a future date and time for the class.');
+        current = { ...current, ...options.body };
+        return { ok: true, liveClass: current };
+      }
+      return { liveClass: { ...current }, questions: [], chat: [], attending: false, canTeach: true };
+    }
+  };
+  const document = {
+    hidden: false,
+    title: '',
+    addEventListener() {},
+    querySelector(selector) {
+      return selector === '[data-live-panels]' ? container : null;
+    }
+  };
+  const window = {
+    OCApp: App,
+    location: { pathname: '/live/7' },
+    setInterval() {
+      return 1;
+    },
+    clearInterval() {},
+    addEventListener() {}
+  };
+  const source = fs.readFileSync(path.join(ROOT, 'public', 'js', 'app-learning.js'), 'utf8');
+  vm.runInNewContext(source, {
+    window,
+    document,
+    console,
+    setTimeout,
+    clearTimeout,
+    FormData: class {}
+  });
+  return {
+    state,
+    async render() {
+      await App.pages.liveClass({ params: { id: '7' } });
+      return container.innerHTML;
+    },
+    async clickEdit() {
+      await clickHandlers.click();
+    }
+  };
+}
+
+test('trainer live-class edit control is prefilled and submits a PATCH update', async () => {
+  for (const status of ['live', 'ended', 'cancelled']) {
+    const locked = await createTrainerEditRoom(status).render();
+    assert.doesNotMatch(locked, /data-live-edit/, `no Edit button for ${status} classes`);
+  }
+
+  const room = createTrainerEditRoom('scheduled');
+  const html = await room.render();
+  assert.match(html, /data-live-edit>Edit class<\/button>/, 'Edit button shows for scheduled classes');
+  assert.match(html, /data-live-status="live">Start class<\/button>/, 'status controls stay');
+  assert.match(html, /data-live-status="cancelled">Cancel class<\/button>/, 'cancel control stays');
+
+  room.state.calls.length = 0;
+  await room.clickEdit();
+  assert.match(room.state.modalHtml, /Edit live class/);
+  assert.match(room.state.modalHtml, /value="Original Edit Class"/);
+  assert.match(room.state.modalHtml, /Original description/);
+  assert.ok(
+    room.state.modalHtml.includes(`value="${localDateTimeValueForTest('2030-01-02T10:00:00.000Z')}"`),
+    'scheduled date is prefilled in local time'
+  );
+
+  room.state.form.title.value = 'Rescheduled Edit Class';
+  room.state.form.description.value = 'Updated description';
+  room.state.form.scheduledAt.value = '2030-02-03T11:30';
+  room.state.form.meetingUrl.value = '';
+  await room.state.submit({ preventDefault() {} });
+
+  const patch = room.state.calls.find((call) => call.options.method === 'PATCH');
+  assert.ok(patch, 'edit sends a PATCH request');
+  assert.equal(patch.pathname, '/api/live-classes/7');
+  assert.equal(patch.options.body.title, 'Rescheduled Edit Class');
+  assert.equal(patch.options.body.description, 'Updated description');
+  assert.equal(patch.options.body.meetingUrl, '');
+  assert.equal(patch.options.body.scheduledAt, new Date('2030-02-03T11:30').toISOString());
+  assert.ok(!('status' in patch.options.body), 'edit does not send a status');
+  assert.equal(room.state.closed, 1, 'modal closes after save');
+  assert.equal(room.state.toasts.at(-1).message, 'Live class updated.');
+  assert.equal(room.state.toasts.at(-1).kind, 'success');
+  const refresh = room.state.calls.filter((call) => !call.options.method || call.options.method === 'GET');
+  assert.equal(refresh.at(-1).pathname, '/api/live-classes/7', 'class refreshes after save');
+
+  const failed = createTrainerEditRoom('scheduled', { failPatch: true });
+  await failed.render();
+  await failed.clickEdit();
+  failed.state.form.title.value = 'Failed Edit Class';
+  failed.state.form.scheduledAt.value = '2030-02-03T11:30';
+  failed.state.form.meetingUrl.value = '';
+  await failed.state.submit({ preventDefault() {} });
+  assert.equal(failed.state.closed, 0, 'modal stays open on error');
+  assert.equal(failed.state.toasts.at(-1).kind, 'error');
+  assert.equal(failed.state.toasts.at(-1).message, 'Choose a future date and time for the class.');
+  assert.equal(failed.state.submitButton.disabled, false, 'save button is enabled again on error');
+});
+
+function createAdminUserPanelEditHarness(status, { failPatch = false } = {}) {
+  const listeners = {};
+  const state = { calls: [], toasts: [], modalHtml: '', closed: 0, reloaded: 0, failPatch, submit: null, form: null, submitButton: null };
+  const item = { ...adminLiveClassItem(status), description: 'Admin description here' };
+  let current = { ...item };
+  const App = {
+    ROLE_LABELS: {},
+    pages: {},
+    state: { user: { isAdmin: true } },
+    loading() {},
+    render() {},
+    error() {},
+    esc: (value) => String(value ?? ''),
+    escAttr: (value) => String(value ?? ''),
+    fullDate: (value) => String(value),
+    toast(message, kind) {
+      state.toasts.push({ message, kind: kind || 'success' });
+    },
+    closeModal() {
+      state.closed += 1;
+    },
+    reloadRoute() {
+      state.reloaded += 1;
+    },
+    modal(html) {
+      state.modalHtml = html;
+      const submitButton = { disabled: false };
+      const form = {
+        title: { value: '' },
+        description: { value: '' },
+        scheduledAt: { value: '' },
+        meetingUrl: { value: '' },
+        addEventListener(name, handler) {
+          if (name === 'submit') state.submit = handler;
+        },
+        querySelector() {
+          return submitButton;
+        }
+      };
+      state.form = form;
+      state.submitButton = submitButton;
+      return {
+        querySelector(selector) {
+          return selector === '[data-admin-live-edit-form]' ? form : null;
+        }
+      };
+    },
+    async api(pathname, options = {}) {
+      state.calls.push({ pathname, options });
+      if (pathname === '/api/admin/live-classes') return { classes: [current] };
+      if (options.method === 'PATCH') {
+        if (state.failPatch) throw new Error('Choose a future date and time for the class.');
+        current = { ...current, ...options.body };
+        return { ok: true, liveClass: current };
+      }
+      return {};
+    }
+  };
+  const document = {
+    title: '',
+    addEventListener(name, handler) {
+      listeners[name] = handler;
+    },
+    querySelector() {
+      return null;
+    },
+    querySelectorAll() {
+      return [];
+    }
+  };
+  const window = { OCApp: App };
+  const source = fs.readFileSync(path.join(ROOT, 'public', 'js', 'app-admin.js'), 'utf8');
+  const marker = '})();';
+  const markerAt = source.lastIndexOf(marker);
+  assert.ok(markerAt !== -1, 'test hook marker is found in app-admin.js');
+  const instrumented = `${source.slice(0, markerAt)}  window.__renderAdminLive = renderLive;\n${source.slice(markerAt)}`;
+  vm.runInNewContext(instrumented, { window, document, console, setTimeout, clearTimeout });
+  return {
+    state,
+    async render() {
+      return window.__renderAdminLive();
+    },
+    async clickEdit() {
+      const button = { dataset: { id: String(item.id) } };
+      await listeners.click({
+        target: {
+          closest: (selector) => (selector === '[data-admin-live-edit]' ? button : null)
+        }
+      });
+    }
+  };
+}
+
+function createStandaloneAdminEditHarness(status, { failPatch = false } = {}) {
+  const item = { ...adminLiveClassItem(status), description: 'Standalone description here' };
+  const state = { requests: [], toasts: [], failPatch, editClick: null, submit: null, form: null };
+  const main = {
+    innerHTML: '',
+    querySelectorAll(selector) {
+      if (selector !== '[data-action]') return [];
+      return [
+        {
+          dataset: { action: 'live-edit', id: String(item.id) },
+          addEventListener(name, handler) {
+            if (name === 'click') state.editClick = handler;
+          }
+        }
+      ];
+    }
+  };
+  const modalRoot = { hidden: true, innerHTML: '', onclick: null, querySelector: () => null };
+  const toastRoot = {
+    appendChild(element) {
+      state.toasts.push(element.textContent);
+    }
+  };
+  const form = {
+    title: { value: '' },
+    description: { value: '' },
+    scheduledAt: { value: '' },
+    meetingUrl: { value: '' },
+    addEventListener(name, handler) {
+      if (name === 'submit') state.submit = handler;
+    }
+  };
+  state.form = form;
+  const fetchStub = async (url, options = {}) => {
+    const method = (options && options.method) || 'GET';
+    const body = options && options.body ? JSON.parse(options.body) : undefined;
+    state.requests.push({ url, method, body });
+    if (url.endsWith(`/api/live-classes/${item.id}`) && method === 'PATCH') {
+      if (state.failPatch) {
+        return {
+          ok: false,
+          status: 400,
+          statusText: 'Bad Request',
+          text: async () => JSON.stringify({ error: 'Choose a future date and time for the class.' })
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        text: async () => JSON.stringify({ ok: true, liveClass: { ...item, ...body } })
+      };
+    }
+    if (url.includes('/api/admin/live-classes')) {
+      return {
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        text: async () => JSON.stringify({ classes: [item] })
+      };
+    }
+    return { ok: true, status: 200, statusText: 'OK', text: async () => JSON.stringify({}) };
+  };
+  const document = {
+    addEventListener() {},
+    querySelector(selector) {
+      if (selector === '#adminMain') return main;
+      if (selector === '#adminModal') return modalRoot;
+      if (selector === '#liveClassEditForm') return form;
+      if (selector === '#adminToasts') return toastRoot;
+      return null;
+    },
+    querySelectorAll() {
+      return [];
+    },
+    createElement() {
+      return { textContent: '', className: '', style: {}, remove() {} };
+    }
+  };
+  const window = { ADMIN_PANEL_CONFIG: {}, confirm: () => true };
+  const source = fs.readFileSync(path.join(ROOT, 'public', 'admin-panel', 'assets', 'app.js'), 'utf8');
+  const marker = '})();';
+  const markerAt = source.lastIndexOf(marker);
+  assert.ok(markerAt !== -1, 'test hook marker is found in the admin panel');
+  const instrumented = `${source.slice(0, markerAt)}  window.__renderAdminLive = renderLive;\n${source.slice(markerAt)}`;
+  vm.runInNewContext(instrumented, {
+    window,
+    document,
+    console,
+    setTimeout: (handler) => {
+      try {
+        handler();
+      } catch {
+        /* ignore timer callback errors in the test DOM */
+      }
+      return 1;
+    },
+    clearTimeout() {},
+    fetch: fetchStub
+  });
+  return {
+    state,
+    main,
+    modalRoot,
+    async render() {
+      await window.__renderAdminLive(main);
+      return main.innerHTML;
+    },
+    async clickEdit() {
+      await state.editClick();
+    },
+    async submit() {
+      await state.submit({ preventDefault() {} });
+    }
+  };
+}
+
+test('admin panels show edit only for scheduled classes and submit a prefilled PATCH update', async () => {
+  for (const status of ['live', 'ended', 'cancelled']) {
+    const userPanelHtml = await createAdminUserPanelEditHarness(status).render();
+    assert.doesNotMatch(userPanelHtml, /data-admin-live-edit/, `User Panel hides Edit for ${status}`);
+    const standalone = createStandaloneAdminEditHarness(status);
+    const standaloneHtml = await standalone.render();
+    assert.doesNotMatch(standaloneHtml, /data-action="live-edit"/, `Admin Panel hides Edit for ${status}`);
+  }
+
+  const userPanel = createAdminUserPanelEditHarness('scheduled');
+  const userPanelHtml = await userPanel.render();
+  assert.match(userPanelHtml, /data-admin-live-edit data-id="11">Edit<\/button>/, 'User Panel shows Edit');
+  assert.match(userPanelHtml, /data-admin-live="cancel" data-id="11">Cancel<\/button>/, 'User Panel keeps Cancel');
+  assert.match(userPanelHtml, /href="\/live\/11">View<\/a>/, 'User Panel keeps View');
+
+  await userPanel.clickEdit();
+  assert.match(userPanel.state.modalHtml, /Edit live class/);
+  assert.match(userPanel.state.modalHtml, /value="Admin Control Class"/);
+  assert.match(userPanel.state.modalHtml, /Admin description here/);
+  assert.ok(
+    userPanel.state.modalHtml.includes(`value="${localDateTimeValueForTest('2026-12-29T10:00:00.000Z')}"`),
+    'User Panel prefills the local date and time'
+  );
+  userPanel.state.form.title.value = 'Admin User Panel Edit';
+  userPanel.state.form.description.value = 'Updated by admin';
+  userPanel.state.form.scheduledAt.value = '2030-03-04T09:15';
+  userPanel.state.form.meetingUrl.value = 'https://example.com/admin-room';
+  await userPanel.state.submit({ preventDefault() {} });
+  const userPanelPatch = userPanel.state.calls.find((call) => call.options.method === 'PATCH');
+  assert.ok(userPanelPatch, 'User Panel edit sends a PATCH request');
+  assert.equal(userPanelPatch.pathname, '/api/live-classes/11');
+  assert.equal(userPanelPatch.options.body.title, 'Admin User Panel Edit');
+  assert.equal(userPanelPatch.options.body.description, 'Updated by admin');
+  assert.equal(userPanelPatch.options.body.meetingUrl, 'https://example.com/admin-room');
+  assert.equal(userPanelPatch.options.body.scheduledAt, new Date('2030-03-04T09:15').toISOString());
+  assert.ok(!('status' in userPanelPatch.options.body), 'User Panel edit does not send a status');
+  assert.equal(userPanel.state.closed, 1);
+  assert.equal(userPanel.state.toasts.at(-1).message, 'Live class updated.');
+  assert.equal(userPanel.state.reloaded, 1, 'User Panel reloads after save');
+
+  const userPanelFailed = createAdminUserPanelEditHarness('scheduled', { failPatch: true });
+  await userPanelFailed.render();
+  await userPanelFailed.clickEdit();
+  userPanelFailed.state.form.title.value = 'Failed Admin Edit';
+  userPanelFailed.state.form.scheduledAt.value = '2030-03-04T09:15';
+  userPanelFailed.state.form.meetingUrl.value = '';
+  await userPanelFailed.state.submit({ preventDefault() {} });
+  assert.equal(userPanelFailed.state.closed, 0);
+  assert.equal(userPanelFailed.state.toasts.at(-1).kind, 'error');
+  assert.equal(userPanelFailed.state.submitButton.disabled, false);
+
+  const standalone = createStandaloneAdminEditHarness('scheduled');
+  const standaloneHtml = await standalone.render();
+  assert.match(standaloneHtml, /data-action="live-edit" data-id="11">Edit<\/button>/, 'standalone panel shows Edit');
+  assert.match(standaloneHtml, /data-action="live-cancel" data-id="11">Cancel<\/button>/, 'standalone panel keeps Cancel');
+
+  await standalone.clickEdit();
+  assert.equal(standalone.modalRoot.hidden, false, 'edit modal opens');
+  assert.match(standalone.modalRoot.innerHTML, /Edit live class/);
+  assert.match(standalone.modalRoot.innerHTML, /value="Admin Control Class"/);
+  assert.match(standalone.modalRoot.innerHTML, /Standalone description here/);
+  assert.ok(
+    standalone.modalRoot.innerHTML.includes(`value="${localDateTimeValueForTest('2026-12-29T10:00:00.000Z')}"`),
+    'standalone panel prefills the local date and time'
+  );
+  const listRequestsBefore = standalone.state.requests.filter((entry) => entry.url.includes('/api/admin/live-classes')).length;
+  standalone.state.form.title.value = 'Standalone Admin Edit';
+  standalone.state.form.description.value = 'Updated in standalone';
+  standalone.state.form.scheduledAt.value = '2030-04-05T14:45';
+  standalone.state.form.meetingUrl.value = '';
+  await standalone.submit();
+  const standalonePatch = standalone.state.requests.find((entry) => entry.method === 'PATCH');
+  assert.ok(standalonePatch, 'standalone edit sends a PATCH request');
+  assert.ok(standalonePatch.url.endsWith('/api/live-classes/11'));
+  assert.equal(standalonePatch.body.title, 'Standalone Admin Edit');
+  assert.equal(standalonePatch.body.description, 'Updated in standalone');
+  assert.equal(standalonePatch.body.meetingUrl, '');
+  assert.equal(standalonePatch.body.scheduledAt, new Date('2030-04-05T14:45').toISOString());
+  assert.ok(!('status' in standalonePatch.body), 'standalone edit does not send a status');
+  assert.equal(standalone.modalRoot.hidden, true, 'edit modal closes after save');
+  assert.ok(standalone.state.toasts.includes('Live class updated.'));
+  const listRequestsAfter = standalone.state.requests.filter((entry) => entry.url.includes('/api/admin/live-classes')).length;
+  assert.equal(listRequestsAfter, listRequestsBefore + 1, 'standalone panel reloads the list after save');
+
+  const standaloneFailed = createStandaloneAdminEditHarness('scheduled', { failPatch: true });
+  await standaloneFailed.render();
+  await standaloneFailed.clickEdit();
+  standaloneFailed.state.form.title.value = 'Failed Standalone Edit';
+  standaloneFailed.state.form.scheduledAt.value = '2030-04-05T14:45';
+  standaloneFailed.state.form.meetingUrl.value = '';
+  await standaloneFailed.submit();
+  assert.equal(standaloneFailed.modalRoot.hidden, false, 'modal stays open on error');
+  assert.ok(
+    standaloneFailed.state.toasts.includes('Choose a future date and time for the class.'),
+    'standalone panel shows the error toast'
+  );
+});

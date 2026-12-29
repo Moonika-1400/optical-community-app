@@ -717,42 +717,68 @@
     </article>`;
   }
 
-  function liveClassModal(courses) {
+  function localDateTimeInput(value) {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return '';
+    const pad = (number) => String(number).padStart(2, '0');
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
+      date.getHours()
+    )}:${pad(date.getMinutes())}`;
+  }
+
+  function liveClassModal(courses, liveClass = null) {
+    const editing = Boolean(liveClass);
     const dialog = App.modal(`
       <div class="oc-modal-head">
-        <h2>Schedule a live class</h2>
+        <h2>${editing ? 'Edit live class' : 'Schedule a live class'}</h2>
         <button type="button" class="icon-btn" data-modal-close aria-label="Close">×</button>
       </div>
       <form data-live-form>
         <label class="field"><span class="field-label">Class title</span>
-          <input name="title" maxlength="140" required placeholder="e.g. Contact lens fitting workshop">
+          <input name="title" maxlength="140" required value="${editing ? App.escAttr(liveClass.title) : ''}" placeholder="e.g. Contact lens fitting workshop">
         </label>
         <div class="form-grid">
           <label class="field"><span class="field-label">Date and time</span>
-            <input type="datetime-local" name="scheduledAt" required>
+            <input type="datetime-local" name="scheduledAt" required value="${editing ? App.escAttr(localDateTimeInput(liveClass.scheduledAt)) : ''}">
           </label>
-          <label class="field"><span class="field-label">Duration (minutes)</span>
-            <input type="number" name="durationMinutes" min="15" max="480" value="60" required>
-          </label>
+          ${
+            editing
+              ? `<label class="field"><span class="field-label">Duration (minutes)</span>
+                  <input type="number" value="${liveClass.durationMinutes}" disabled>
+                </label>`
+              : `<label class="field"><span class="field-label">Duration (minutes)</span>
+                  <input type="number" name="durationMinutes" min="15" max="480" value="60" required>
+                </label>`
+          }
         </div>
-        <label class="field"><span class="field-label">Related course (optional)</span>
-          <select name="courseId">
-            <option value="">No course</option>
-            ${courses
-              .map((course) => `<option value="${course.id}">${App.esc(course.title)}</option>`)
-              .join('')}
-          </select>
-        </label>
+        ${
+          editing
+            ? `<label class="field"><span class="field-label">Related course</span>
+                <input type="text" value="${App.escAttr(liveClass.courseTitle || 'No course')}" disabled>
+              </label>`
+            : `<label class="field"><span class="field-label">Related course (optional)</span>
+                <select name="courseId">
+                  <option value="">No course</option>
+                  ${courses
+                    .map((course) => `<option value="${course.id}">${App.esc(course.title)}</option>`)
+                    .join('')}
+                </select>
+              </label>`
+        }
         <label class="field"><span class="field-label">Meeting link (optional)</span>
-          <input type="url" name="meetingUrl" placeholder="https://…">
+          <input type="url" name="meetingUrl" placeholder="${editing ? 'Leave blank to keep the current video room' : 'https://…'}">
         </label>
         <label class="field"><span class="field-label">Description</span>
-          <textarea name="description" rows="3" maxlength="3000"></textarea>
+          <textarea name="description" rows="3" maxlength="3000">${editing ? App.esc(liveClass.description) : ''}</textarea>
         </label>
-        <p class="form-help">Leave the meeting link blank and a video room is created automatically. Students join from the class page and can ask questions in the chat.</p>
+        <p class="form-help">${
+          editing
+            ? 'Leave the meeting link blank to keep the current video room. Status, duration, course and existing attendance, chat and questions stay the same.'
+            : 'Leave the meeting link blank and a video room is created automatically. Students join from the class page and can ask questions in the chat.'
+        }</p>
         <div class="oc-modal-actions">
           <button type="button" class="btn btn-secondary" data-modal-close>Cancel</button>
-          <button type="submit" class="btn btn-primary">Schedule class</button>
+          <button type="submit" class="btn btn-primary">${editing ? 'Save changes' : 'Schedule class'}</button>
         </div>
       </form>
     `);
@@ -763,6 +789,23 @@
       const button = form.querySelector('[type="submit"]');
       button.disabled = true;
       try {
+        if (editing) {
+          const body = {
+            title: form.title.value.trim(),
+            description: form.description.value.trim(),
+            meetingUrl: form.meetingUrl.value.trim(),
+            scheduledAt: new Date(form.scheduledAt.value).toISOString()
+          };
+          await App.api(`/api/live-classes/${liveClass.id}`, { method: 'PATCH', body });
+          App.closeModal();
+          App.toast('Live class updated.');
+          if (document.querySelector('[data-live-panels]')) {
+            await loadLiveRoom(liveClass.id);
+          } else {
+            App.reloadRoute();
+          }
+          return;
+        }
         const body = {};
         new FormData(form).forEach((value, key) => {
           body[key] = typeof value === 'string' ? value.trim() : value;
@@ -890,7 +933,8 @@
           }
           ${
             item.canManage
-              ? `${trainerStatusActions(item.status)
+              ? `${item.status === 'scheduled' ? '<button type="button" class="btn btn-secondary" data-live-edit>Edit class</button>' : ''}
+                 ${trainerStatusActions(item.status)
                   .map(
                     (action) =>
                       `<button type="button" class="btn btn-secondary" data-live-status="${action.status}">${action.label}</button>`
@@ -962,6 +1006,10 @@
               </form>`
         }
       </section>`;
+    const editButton = container.querySelector('[data-live-edit]');
+    if (editButton) {
+      editButton.addEventListener('click', () => liveClassModal([], item));
+    }
   }
 
   async function loadLiveRoom(id) {

@@ -648,9 +648,73 @@
   // Live classes
   // ---------------------------------------------------------------------------
 
+  let adminLiveClasses = [];
+
+  function adminLiveDateTimeValue(value) {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return '';
+    const pad = (number) => String(number).padStart(2, '0');
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
+      date.getHours()
+    )}:${pad(date.getMinutes())}`;
+  }
+
+  function openLiveClassEditModal(item) {
+    const dialog = App.modal(`
+      <div class="oc-modal-head">
+        <h2>Edit live class</h2>
+        <button type="button" class="icon-btn" data-modal-close aria-label="Close">×</button>
+      </div>
+      <form data-admin-live-edit-form>
+        <label class="field"><span class="field-label">Class title</span>
+          <input name="title" maxlength="140" required value="${App.escAttr(item.title)}">
+        </label>
+        <label class="field"><span class="field-label">Date and time</span>
+          <input type="datetime-local" name="scheduledAt" required value="${App.escAttr(adminLiveDateTimeValue(item.scheduledAt))}">
+        </label>
+        <label class="field"><span class="field-label">Meeting link (optional)</span>
+          <input type="url" name="meetingUrl" placeholder="Leave blank to keep the current video room">
+        </label>
+        <label class="field"><span class="field-label">Description</span>
+          <textarea name="description" rows="3" maxlength="3000">${App.esc(item.description)}</textarea>
+        </label>
+        <p class="form-help">Trainer: ${App.esc(item.trainer.name)} · ${item.durationMinutes} minutes${item.courseTitle ? ` · ${App.esc(item.courseTitle)}` : ''}. Leave the meeting link blank to keep the current video room. Status, duration, course and existing attendance, chat and questions stay the same.</p>
+        <div class="oc-modal-actions">
+          <button type="button" class="btn btn-secondary" data-modal-close>Cancel</button>
+          <button type="submit" class="btn btn-primary">Save changes</button>
+        </div>
+      </form>
+    `);
+    if (!dialog) return;
+    const form = dialog.querySelector('[data-admin-live-edit-form]');
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const button = form.querySelector('[type="submit"]');
+      button.disabled = true;
+      try {
+        await App.api(`/api/live-classes/${item.id}`, {
+          method: 'PATCH',
+          body: {
+            title: form.title.value.trim(),
+            description: form.description.value.trim(),
+            meetingUrl: form.meetingUrl.value.trim(),
+            scheduledAt: new Date(form.scheduledAt.value).toISOString()
+          }
+        });
+        App.closeModal();
+        App.toast('Live class updated.');
+        App.reloadRoute();
+      } catch (error) {
+        App.toast(error.message, 'error');
+        button.disabled = false;
+      }
+    });
+  }
+
   async function renderLive(query) {
     const data = await App.api('/api/admin/live-classes');
     const classes = data.classes || [];
+    adminLiveClasses = classes;
     return adminShell(
       'live',
       `${pageHead('Live classes', 'Cancel scheduled sessions or end live classes. Trainers manage their own classes.')}
@@ -669,6 +733,7 @@
                         <td class="num">${item.attendeeCount}</td>
                         <td>${statusBadge(item.status === 'live' ? 'approved' : item.status === 'scheduled' ? 'pending' : item.status)}</td>
                         <td class="admin-actions-cell">
+                          ${item.status === 'scheduled' ? `<button class="btn btn-ghost btn-xs" data-admin-live-edit data-id="${item.id}">Edit</button>` : ''}
                           ${item.status === 'live' ? `<button class="btn btn-ghost btn-xs" data-admin-live="end" data-id="${item.id}">End</button>` : ''}
                           ${item.status !== 'ended' && item.status !== 'cancelled' ? `<button class="btn btn-ghost btn-xs danger-text" data-admin-live="cancel" data-id="${item.id}">Cancel</button>` : ''}
                           <a class="btn btn-ghost btn-xs" href="/live/${item.id}">View</a>
@@ -1008,6 +1073,15 @@
         App.toast(error.message, 'error');
         courseButton.disabled = false;
       }
+      return;
+    }
+
+    const liveEditButton = event.target.closest('[data-admin-live-edit]');
+    if (liveEditButton) {
+      const liveClass = adminLiveClasses.find(
+        (item) => String(item.id) === String(liveEditButton.dataset.id)
+      );
+      if (liveClass) openLiveClassEditModal(liveClass);
       return;
     }
 

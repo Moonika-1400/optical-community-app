@@ -724,6 +724,51 @@
     }).catch((e) => { main.innerHTML = '<p class="field-error">' + escapeHtml(e.message) + '</p>'; });
   }
 
+  function liveDateTimeValue(value) {
+    const date = new Date(value);
+    if (isNaN(date.getTime())) return '';
+    const pad = (n) => String(n).padStart(2, '0');
+    return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) +
+      'T' + pad(date.getHours()) + ':' + pad(date.getMinutes());
+  }
+
+  function openLiveClassEditModal(c) {
+    if (!c) return;
+    openModal(
+      '<div class="admin-modal">' +
+      '<h3>Edit live class</h3>' +
+      '<form id="liveClassEditForm">' +
+      '<label class="field"><span>Class title</span><input name="title" maxlength="140" value="' + escapeHtml(c.title || '') + '" required></label>' +
+      '<label class="field"><span>Date and time</span><input type="datetime-local" name="scheduledAt" value="' + escapeHtml(liveDateTimeValue(c.scheduledAt)) + '" required></label>' +
+      '<label class="field"><span>Meeting link (optional)</span><input type="url" name="meetingUrl" placeholder="Leave blank to keep the current video room"></label>' +
+      '<label class="field"><span>Description</span><textarea name="description" rows="3" maxlength="3000">' + escapeHtml(c.description || '') + '</textarea></label>' +
+      '<p class="field-hint">Trainer: ' + escapeHtml(c.trainer && c.trainer.name ? c.trainer.name : '') + ' \u00b7 ' + escapeHtml(c.durationMinutes || 60) + ' minutes' + (c.courseTitle ? ' \u00b7 ' + escapeHtml(c.courseTitle) : '') + '. Leave the meeting link blank to keep the current video room. Status, duration, course and existing attendance, chat and questions stay the same.</p>' +
+      '<div class="admin-modal-actions">' +
+      '<button type="button" class="btn btn-secondary" data-close-modal>Cancel</button>' +
+      '<button type="submit" class="btn btn-primary">Save changes</button>' +
+      '</div></form></div>'
+    );
+    const form = $('#liveClassEditForm');
+    if (!form) return;
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        await request('/api/live-classes/' + c.id, {
+          method: 'PATCH',
+          body: {
+            title: form.title.value.trim(),
+            description: form.description.value.trim(),
+            meetingUrl: form.meetingUrl.value.trim(),
+            scheduledAt: new Date(form.scheduledAt.value).toISOString()
+          }
+        });
+        closeModal();
+        toast('Live class updated.');
+        renderSection('live');
+      } catch (err) { toast(err.message); }
+    });
+  }
+
   async function renderLive(main) {
     const d = await request('/api/admin/live-classes');
     const classes = d.classes || d.liveClasses || d.items || [];
@@ -732,6 +777,7 @@
     main.innerHTML = table(['Title', 'Trainer', 'Status', 'Scheduled', 'Actions'], pageClasses.map((c) => [
       escapeHtml(c.title), escapeHtml(c.trainer && c.trainer.name ? c.trainer.name : ''), escapeHtml(c.status || ''),
       escapeHtml(c.scheduledAt || ''),
+      (c.status === 'scheduled' ? '<button class="btn btn-secondary btn-sm" data-action="live-edit" data-id="' + c.id + '">Edit</button> ' : '') +
       (c.status === 'live' ? '<button class="btn btn-secondary btn-sm" data-action="live-end" data-id="' + c.id + '">End</button> ' : '') +
       (c.status === 'scheduled' || c.status === 'live' ? '<button class="btn btn-secondary btn-sm" data-action="live-cancel" data-id="' + c.id + '">Cancel</button>' : '')
     ])) + pager('live', page, classes.length, (nextPage) => { state.pages.live = nextPage; renderSection('live'); });
@@ -739,8 +785,12 @@
     main.querySelectorAll('[data-action]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const id = btn.dataset.id;
-        const action = btn.dataset.action === 'live-end' ? 'end' : 'cancel';
         const cls = classes.find((c) => String(c.id) === String(id));
+        if (btn.dataset.action === 'live-edit') {
+          openLiveClassEditModal(cls);
+          return;
+        }
+        const action = btn.dataset.action === 'live-end' ? 'end' : 'cancel';
         const title = cls && cls.title ? ' "' + cls.title + '"' : '';
         const message = (action === 'end' ? 'End live class' : 'Cancel live class') + title + '? This is a terminal action and cannot be reversed.';
         if (!window.confirm(message)) return;

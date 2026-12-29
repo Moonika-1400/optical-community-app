@@ -5653,9 +5653,58 @@ app.patch('/api/live-classes/:id', requireAuth, async (req, res) => {
   if (req.body?.recordingUrl && !recordingUrl) {
     return res.status(400).json({ error: 'Enter a valid http:// or https:// recording link.' });
   }
-  await db.prepare(
-    'UPDATE live_classes SET status = ?, recording_url = ?, updated_at = ? WHERE id = ?'
-  ).run(status, recordingUrl || null, new Date().toISOString(), id);
+  // Content edits apply to scheduled classes only. Status moves keep the existing rules.
+  const hasEdits = ['title', 'description', 'scheduledAt', 'meetingUrl'].some(
+    (key) => req.body?.[key] !== undefined
+  );
+  let title = existing.title;
+  let description = existing.description;
+  let scheduledAt = existing.scheduled_at;
+  let meetingUrl = existing.meeting_url;
+  if (hasEdits) {
+    if (existing.status !== 'scheduled') {
+      return res.status(400).json({ error: 'Only scheduled live classes can be edited.' });
+    }
+    if (req.body?.title !== undefined) title = optionalText(req.body.title, 140);
+    if (req.body?.description !== undefined) {
+      description = optionalText(req.body.description, 3000) || null;
+    }
+    if (req.body?.meetingUrl !== undefined) {
+      const requestedUrl = optionalText(req.body.meetingUrl, 500);
+      if (requestedUrl) {
+        meetingUrl = normalizeHttpUrl(requestedUrl);
+        if (!meetingUrl) {
+          return res.status(400).json({ error: 'Enter a valid http:// or https:// meeting link.' });
+        }
+      }
+    }
+    if (req.body?.scheduledAt !== undefined) {
+      const parsedDate = Date.parse(optionalText(req.body.scheduledAt, 40));
+      if (!Number.isFinite(parsedDate)) {
+        return res.status(400).json({ error: 'Choose a valid date and time for the class.' });
+      }
+      if (parsedDate <= Date.now()) {
+        return res.status(400).json({ error: 'Choose a future date and time for the class.' });
+      }
+      scheduledAt = new Date(parsedDate).toISOString();
+    }
+    if (title.length < 3) return res.status(400).json({ error: 'Enter a class title.' });
+  }
+  await db
+    .prepare(
+      `UPDATE live_classes SET status = ?, recording_url = ?, title = ?, description = ?,
+         scheduled_at = ?, meeting_url = ?, updated_at = ? WHERE id = ?`
+    )
+    .run(
+      status,
+      recordingUrl || null,
+      title,
+      description || null,
+      scheduledAt,
+      meetingUrl || null,
+      new Date().toISOString(),
+      id
+    );
   const row = await db.prepare(`${liveClassSelect()} WHERE lc.id = ?`).get(id);
   return res.json({ ok: true, liveClass: publicLiveClass(row, req.user) });
 });
