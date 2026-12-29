@@ -5386,7 +5386,7 @@ app.get('/api/certificates/:code/pdf', requireAuth, async (req, res) => {
   doc.fontSize(12).fillColor('#4b5563').text(`Certificate code: ${certificate.code}`, 0, 406, { align: 'center' });
 
   doc.fontSize(10).fillColor('#6b7280').text(
-    'Signed-in members can verify this certificate using the code above.',
+    'Only the certificate owner and administrators can verify this certificate using the code above.',
     0,
     pageHeight - 92,
     { align: 'center' }
@@ -5487,6 +5487,9 @@ app.post('/api/live-classes', requireAuth, async (req, res) => {
   if (Number.isFinite(courseId)) {
     course = await db.prepare('SELECT * FROM courses WHERE id = ?').get(courseId);
     if (!course) return res.status(400).json({ error: 'Choose a valid course.' });
+    if (course.user_id !== req.user.id && !req.user.isAdmin) {
+      return res.status(403).json({ error: 'Only the course trainer can link this course.' });
+    }
   }
   if (req.body?.meetingUrl && !meetingUrl) {
     return res.status(400).json({ error: 'Enter a valid http:// or https:// meeting link.' });

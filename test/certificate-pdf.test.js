@@ -251,6 +251,8 @@ test('certificate owner can download a genuine PDF with correct details', async 
     assert.match(text, /PDF Certificate Course/);
     assert.match(text, /Optometry/);
     assert.match(text, new RegExp(certificateCode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.match(text, /Only the certificate owner and administrators can verify this certificate using the code above\./);
+    assert.doesNotMatch(text, /Signed-in members can verify/);
   } else {
     assert.ok(buffer.includes(Buffer.from('Member Account')) || buffer.length > 100, 'PDF structure is retained without pdftotext');
   }

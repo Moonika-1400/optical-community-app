@@ -1261,3 +1261,116 @@ test('live-class creation rejects past and current times and preserves date vali
   assert.equal(futureResult.status, 201, futureResult.text);
   assert.equal(futureResult.json.liveClass.status, 'scheduled');
 });
+
+test('live-class course links require course ownership unless requester is an administrator', async () => {
+  const future = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  const createdCourse = await api('/api/courses', {
+    method: 'POST',
+    cookie: cookies.approvedTrainer,
+    body: { title: 'Live Class Link Course', summary: 'Ownership test', category: 'Optometry', level: 'Beginner', price: 0 }
+  });
+  assert.equal(createdCourse.status, 201, createdCourse.text);
+  const courseId = createdCourse.json.course.id;
+
+  async function createClass(cookie, title, extra = {}) {
+    return api('/api/live-classes', {
+      method: 'POST',
+      cookie,
+      body: { title, scheduledAt: future, durationMinutes: 60, ...extra }
+    });
+  }
+
+  // Trainer links their own course.
+  const ownLink = await createClass(cookies.approvedTrainer, 'Own Course Link Class', { courseId });
+  assert.equal(ownLink.status, 201, ownLink.text);
+  assert.equal(ownLink.json.liveClass.courseId, courseId);
+
+  // Standalone class creation without a course still works.
+  const standalone = await createClass(cookies.approvedTrainer, 'Standalone Ownership Class');
+  assert.equal(standalone.status, 201, standalone.text);
+  assert.equal(standalone.json.liveClass.courseId, null);
+
+  // Another trainer cannot link this course and the request inserts nothing.
+  const otherLink = await createClass(cookies.otherTrainer, 'Other Trainer Link Class', { courseId });
+  assert.equal(otherLink.status, 403, otherLink.text);
+  assert.equal(otherLink.json.error, 'Only the course trainer can link this course.');
+  const otherMine = await api('/api/live-classes?tab=mine', { cookie: cookies.otherTrainer });
+  assert.equal(otherMine.status, 200, otherMine.text);
+  assert.ok(!otherMine.json.classes.some((item) => item.title === 'Other Trainer Link Class'));
+
+  // Nonexistent course keeps the existing 400 response and inserts nothing.
+  const missingLink = await createClass(cookies.approvedTrainer, 'Missing Course Link Class', { courseId: 999999 });
+  assert.equal(missingLink.status, 400, missingLink.text);
+  assert.equal(missingLink.json.error, 'Choose a valid course.');
+  const trainerMine = await api('/api/live-classes?tab=mine', { cookie: cookies.approvedTrainer });
+  assert.equal(trainerMine.status, 200, trainerMine.text);
+  assert.ok(!trainerMine.json.classes.some((item) => item.title === 'Missing Course Link Class'));
+
+  // An administrator can link another trainer's course.
+  const adminLink = await createClass(cookies.admin, 'Admin Other Course Link Class', { courseId });
+  assert.equal(adminLink.status, 201, adminLink.text);
+  assert.equal(adminLink.json.liveClass.courseId, courseId);
+});
+
+test('certificate page shows restricted verification wording', async () => {
+  let rendered = '';
+  const App = {
+    state: {},
+    pages: {},
+    loading() {},
+    render(html) {
+      rendered = html;
+    },
+    error(message) {
+      throw new Error(message);
+    },
+    esc: (value) => String(value ?? ''),
+    escAttr: (value) => String(value ?? ''),
+    fullDate: (value) => String(value),
+    async api() {
+      return {
+        certificate: {
+          code: 'OC-TEST-CODE',
+          courseTitle: 'Certificate Wording Course',
+          category: 'Optometry',
+          recipientName: 'Member Account',
+          issuedAt: '2026-12-29T00:00:00.000Z'
+        }
+      };
+    }
+  };
+  const document = {
+    title: '',
+    addEventListener() {},
+    querySelector() {
+      return null;
+    },
+    querySelectorAll() {
+      return [];
+    }
+  };
+  const window = {
+    OCApp: App,
+    addEventListener() {},
+    setInterval() {
+      return 1;
+    },
+    clearInterval() {}
+  };
+  const source = fs.readFileSync(path.join(ROOT, 'public', 'js', 'app-learning.js'), 'utf8');
+  vm.runInNewContext(source, {
+    window,
+    document,
+    console,
+    setTimeout,
+    clearTimeout,
+    FormData: class {}
+  });
+
+  await App.pages.certificate({ params: { code: 'OC-TEST-CODE' } });
+  assert.match(
+    rendered,
+    /Only the certificate owner and administrators can verify this certificate with the code above\./
+  );
+  assert.doesNotMatch(rendered, /Signed-in members can verify/);
+});
