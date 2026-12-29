@@ -285,7 +285,7 @@
     html += '</ul></section>';
     html += '<section class="panel"><div class="panel-head"><div><h3>Recent activity</h3><small>Audit trail</small></div><div class="panel-head-actions"><button type="button" class="btn btn-ghost btn-sm" data-goto="activity">View all</button></div></div>';
     if (actions.length) {
-      html += '<ul class="timeline">' + actions.map((a) => '<li><span class="timeline-icon" aria-hidden="true">' + escapeHtml((a.adminName || 'A').slice(0, 2).toUpperCase()) + '</span><div class="timeline-copy"><strong>' + escapeHtml(a.action || '') + '</strong> — ' + escapeHtml((a.targetType || '') + (a.targetId ? ' #' + a.targetId : '')) + '<small>' + escapeHtml(a.adminName || '') + ' · ' + escapeHtml(a.createdAt || '') + '</small></div></li>').join('') + '</ul>';
+      html += '<ul class="timeline">' + actions.map((a) => '<li><span class="timeline-icon" aria-hidden="true">' + escapeHtml((a.adminName || 'A').slice(0, 2).toUpperCase()) + '</span><div class="timeline-copy"><strong>' + escapeHtml(a.action || '') + '</strong> — ' + escapeHtml((a.targetType || '') + (a.targetId ? ' #' + a.targetId : '')) + '<small>' + escapeHtml(a.adminName || '') + ' · ' + escapeHtml(formatAdminDate(a.createdAt)) + '</small></div></li>').join('') + '</ul>';
     } else {
       html += '<p class="empty-state">No recent activity.</p>';
     }
@@ -776,7 +776,7 @@
     const pageClasses = pageSlice(classes, page);
     main.innerHTML = table(['Title', 'Trainer', 'Status', 'Scheduled', 'Actions'], pageClasses.map((c) => [
       escapeHtml(c.title), escapeHtml(c.trainer && c.trainer.name ? c.trainer.name : ''), escapeHtml(c.status || ''),
-      escapeHtml(c.scheduledAt || ''),
+      escapeHtml(formatAdminDate(c.scheduledAt)),
       (c.status === 'scheduled' ? '<button class="btn btn-secondary btn-sm" data-action="live-edit" data-id="' + c.id + '">Edit</button> ' : '') +
       (c.status === 'live' ? '<button class="btn btn-secondary btn-sm" data-action="live-end" data-id="' + c.id + '">End</button> ' : '') +
       (c.status === 'scheduled' || c.status === 'live' ? '<button class="btn btn-secondary btn-sm" data-action="live-cancel" data-id="' + c.id + '">Cancel</button>' : '')
@@ -921,7 +921,7 @@
       const actions = d.actions || [];
       const pageActions = pageSlice(actions, page);
       let html = table(['When', 'Admin user', 'Action', 'Target', 'Details'], pageActions.map((a) => [
-        escapeHtml(a.createdAt || ''),
+        escapeHtml(formatAdminDate(a.createdAt)),
         escapeHtml(a.adminName || ''),
         escapeHtml(a.action || ''),
         escapeHtml((a.targetType || '') + (a.targetId ? ' #' + a.targetId : '')),

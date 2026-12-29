@@ -183,6 +183,25 @@ before(async () => {
   await approveTrainer('otherTrainer');
 });
 
+test('admin panel timestamp displays use formatAdminDate', () => {
+  const source = fs.readFileSync(path.join(ROOT, 'public', 'admin-panel', 'assets', 'app.js'), 'utf8');
+  assert.equal((source.match(/escapeHtml\(formatAdminDate\(a\.createdAt\)\)/g) || []).length, 2);
+  assert.equal((source.match(/escapeHtml\(formatAdminDate\(c\.scheduledAt\)\)/g) || []).length, 1);
+  assert.ok(!source.includes("escapeHtml(a.createdAt || '')"));
+  assert.ok(!source.includes("escapeHtml(c.scheduledAt || '')"));
+
+  const match = source.match(/function formatAdminDate\(value\) \{[\s\S]*?\n  \}/);
+  assert.ok(match, 'formatAdminDate helper exists');
+  const formatAdminDate = new Function('return ' + match[0].replace(/^function formatAdminDate/, 'function formatAdminDate'))();
+  // evaluate in global scope by wrapping
+  const fn = new Function(match[0] + '\nreturn formatAdminDate;')();
+  assert.equal(fn(null), 'Not set');
+  assert.equal(fn(undefined), 'Not set');
+  assert.equal(fn('   '), 'Not set');
+  assert.equal(fn('not-a-date'), 'not-a-date');
+  assert.notEqual(fn('2026-01-02 03:04:05'), '2026-01-02 03:04:05');
+});
+
 after(async () => {
   await stopServer();
   fs.rmSync(TEST_DIR, { recursive: true, force: true });
