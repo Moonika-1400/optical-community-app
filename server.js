@@ -1520,6 +1520,42 @@ async function logAdminAction(req, action, targetType = null, targetId = null, d
   ).run(req.user.id, action, targetType, targetId, optionalText(details, 1000));
 }
 
+// Safe wrappers for detached background work. The underlying functions stay
+// strict when awaited, but these wrappers prevent unhandled rejections.
+async function createNotificationSafe(userId, payload) {
+  try {
+    return await createNotification(userId, payload);
+  } catch (error) {
+    console.error('Notification insert failed');
+    return null;
+  }
+}
+
+async function logAdminActionSafe(req, action, targetType = null, targetId = null, details = '', executor = db) {
+  try {
+    return await logAdminAction(req, action, targetType, targetId, details, executor);
+  } catch (error) {
+    console.error('Admin audit log failed');
+    return null;
+  }
+}
+
+async function notifyAdminsSafe(payload) {
+  let ids = [];
+  try {
+    ids = await adminUserIds();
+  } catch (error) {
+    console.error('Admin notification lookup failed');
+    return;
+  }
+  for (const id of ids) {
+    void createNotification(id, payload).catch((error) => {
+      console.error('Notification insert failed');
+    });
+  }
+}
+
+
 // Record one activity event after the operation it describes has succeeded.
 // Logging never breaks the request: a failure is reported to the server log and
 // the original response is still sent. Call this only from a branch that
@@ -2571,8 +2607,8 @@ app.delete('/api/posts/:id', requireAuth, async (req, res) => {
   await db.prepare('DELETE FROM posts WHERE id = ?').run(id);
   if (post.image_path) removeUpload(post.image_path);
   if (req.user.isAdmin && post.user_id !== req.user.id) {
-    logAdminAction(req, 'post.delete', 'post', id, 'Removed a community post');
-    createNotification(post.user_id, {
+    logAdminActionSafe(req, 'post.delete', 'post', id, 'Removed a community post');
+    createNotificationSafe(post.user_id, {
       actorId: req.user.id,
       type: 'moderation',
       title: 'Your post was removed',
@@ -2600,7 +2636,7 @@ app.post('/api/posts/:id/like', requireAuth, async (req, res) => {
     await db.prepare('INSERT INTO post_likes (post_id, user_id) VALUES (?, ?)').run(id, req.user.id);
     liked = true;
     await logActivity(req.user.id, 'post.liked', 'post', id);
-    createNotification(post.user_id, {
+    createNotificationSafe(post.user_id, {
       actorId: req.user.id,
       type: 'like',
       title: `${req.user.name} liked your post`,
@@ -2672,7 +2708,7 @@ app.post('/api/posts/:id/comments', requireAuth, async (req, res) => {
     )
     .get(result.lastInsertRowid);
 
-  createNotification(post.user_id, {
+  createNotificationSafe(post.user_id, {
     actorId: req.user.id,
     type: parent ? 'reply' : 'comment',
     title: parent ? `${req.user.name} replied to a comment` : `${req.user.name} commented on your post`,
@@ -2680,7 +2716,7 @@ app.post('/api/posts/:id/comments', requireAuth, async (req, res) => {
     link: '/home#post-' + id
   });
   if (parent && parent.user_id !== post.user_id) {
-    createNotification(parent.user_id, {
+    createNotificationSafe(parent.user_id, {
       actorId: req.user.id,
       type: 'reply',
       title: `${req.user.name} replied to your comment`,
@@ -2710,7 +2746,7 @@ app.delete('/api/comments/:id', requireAuth, async (req, res) => {
   await db.prepare('DELETE FROM post_comments WHERE id = ?').run(id);
   await logActivity(req.user.id, 'comment.deleted', 'comment', id, { postId: row.post_id });
   if (req.user.isAdmin && row.user_id !== req.user.id) {
-    logAdminAction(req, 'comment.delete', 'comment', id, 'Removed a community comment');
+    logAdminActionSafe(req, 'comment.delete', 'comment', id, 'Removed a community comment');
   }
   return res.json({ ok: true });
 });
@@ -2720,7 +2756,7 @@ app.post('/api/posts/:id/share', requireAuth, async (req, res) => {
   const post = await db.prepare('SELECT id, user_id FROM posts WHERE id = ?').get(id);
   if (!post) return res.status(404).json({ error: 'Post not found.' });
   await db.prepare('INSERT INTO post_shares (post_id, user_id) VALUES (?, ?)').run(id, req.user.id);
-  createNotification(post.user_id, {
+  createNotificationSafe(post.user_id, {
     actorId: req.user.id,
     type: 'share',
     title: `${req.user.name} shared your post`,
@@ -3012,7 +3048,7 @@ app.post('/api/connections/:userId/request', requireAuth, async (req, res) => {
   }
 
   if (outcome.notify) {
-    createNotification(targetId, outcome.notify);
+    createNotificationSafe(targetId, outcome.notify);
   }
   return res.status(outcome.statusCode).json(outcome.body);
 });
@@ -3038,7 +3074,7 @@ app.post('/api/connections/:userId/respond', requireAuth, async (req, res) => {
   );
 
   if (action === 'accept') {
-    createNotification(targetId, {
+    createNotificationSafe(targetId, {
       actorId: req.user.id,
       type: 'connection_accepted',
       title: `${req.user.name} accepted your connection request`,
@@ -3649,8 +3685,8 @@ app.patch('/api/jobs/:id', requireAuth, async (req, res, next) => {
     );
 
     if (req.user.isAdmin && existing.user_id !== req.user.id && status === 'removed') {
-      logAdminAction(req, 'job.remove', 'job', id, `Removed: ${existing.title}`);
-      createNotification(existing.user_id, {
+      logAdminActionSafe(req, 'job.remove', 'job', id, `Removed: ${existing.title}`);
+      createNotificationSafe(existing.user_id, {
         actorId: req.user.id,
         type: 'job_removed',
         title: 'Your job post was removed',
@@ -3683,8 +3719,8 @@ app.delete('/api/jobs/:id', requireAuth, async (req, res) => {
     id
   );
   if (req.user.isAdmin && existing.user_id !== req.user.id) {
-    logAdminAction(req, 'job.remove', 'job', id, `Removed: ${existing.title}`);
-    createNotification(existing.user_id, {
+    logAdminActionSafe(req, 'job.remove', 'job', id, `Removed: ${existing.title}`);
+    createNotificationSafe(existing.user_id, {
       actorId: req.user.id,
       type: 'job_removed',
       title: 'Your job post was removed',
@@ -3774,7 +3810,7 @@ app.post('/api/reports', requireAuth, async (req, res) => {
   await db.prepare(
     `INSERT INTO reports (reporter_id, target_type, target_id, reason) VALUES (?, ?, ?, ?)`
   ).run(req.user.id, targetType, targetId, reason);
-  notifyAdmins({
+  notifyAdminsSafe({
     actorId: req.user.id,
     type: 'report',
     title: 'New community report',
@@ -3970,7 +4006,7 @@ app.post('/api/jobs/:id/apply', requireAuth, async (req, res) => {
     return res.status(500).json({ error: 'Could not save your application. Please try again.' });
   }
 
-  createNotification(job.user_id, {
+  createNotificationSafe(job.user_id, {
     actorId: req.user.id,
     type: 'job_application',
     title: 'New job application',
@@ -4136,7 +4172,7 @@ app.patch('/api/applications/:id', requireAuth, async (req, res) => {
     accepted: 'accepted',
     rejected: 'not selected'
   };
-  createNotification(application.user_id, {
+  createNotificationSafe(application.user_id, {
     actorId: req.user.id,
     type: 'application_update',
     title: `Your application was ${labels[status]}`,
@@ -5385,7 +5421,7 @@ app.post('/api/lessons/:id/complete', requireAuth, async (req, res) => {
   ).run(id, req.user.id);
   const certificate = await issueCertificateIfComplete(req.user.id, lesson.course_id);
   if (certificate) {
-    createNotification(req.user.id, {
+    createNotificationSafe(req.user.id, {
       type: 'certificate',
       title: 'Course completed — certificate issued',
       body: `Your certificate code is ${certificate.code}.`,
@@ -5781,7 +5817,7 @@ app.post('/api/live-classes/:id/questions', requireAuth, async (req, res) => {
     req.user.id,
     question
   );
-  createNotification(liveClass.trainer_id, {
+  createNotificationSafe(liveClass.trainer_id, {
     actorId: req.user.id,
     type: 'live_question',
     title: 'New question in your live class',
@@ -5811,7 +5847,7 @@ app.patch('/api/live-classes/:id/questions/:questionId', requireAuth, async (req
   await db.prepare(
     'UPDATE live_class_questions SET answer = ?, answered_by = ?, answered_at = ? WHERE id = ?'
   ).run(answer, req.user.id, new Date().toISOString(), questionId);
-  createNotification(question.user_id, {
+  createNotificationSafe(question.user_id, {
     actorId: req.user.id,
     type: 'live_answer',
     title: 'Your question was answered',
@@ -7235,7 +7271,7 @@ app.patch('/api/admin/jobs/:id', requireAdmin, async (req, res) => {
     new Date().toISOString(),
     id
   );
-  logAdminAction(req, `job.${action}`, 'job', id, `${job.title}`);
+  logAdminActionSafe(req, `job.${action}`, 'job', id, `${job.title}`);
   const titles = {
     remove: 'Your job post was removed',
     close: 'Your job post was closed',
@@ -7243,7 +7279,7 @@ app.patch('/api/admin/jobs/:id', requireAdmin, async (req, res) => {
     approve: 'Your job post was approved and is now live',
     reject: 'Your job post was not approved'
   };
-  createNotification(job.user_id, {
+  createNotificationSafe(job.user_id, {
     actorId: req.user.id,
     type: 'job_decision',
     title: titles[action],
@@ -7298,8 +7334,8 @@ app.patch('/api/admin/reports/:id', requireAdmin, async (req, res) => {
     req.user.id,
     id
   );
-  logAdminAction(req, `report.${action}`, report.target_type, report.target_id, report.reason);
-  createNotification(report.reporter_id, {
+  logAdminActionSafe(req, `report.${action}`, report.target_type, report.target_id, report.reason);
+  createNotificationSafe(report.reporter_id, {
     actorId: req.user.id,
     type: 'report',
     title: 'Your report was reviewed',
@@ -7361,9 +7397,9 @@ app.patch('/api/admin/courses/:id', requireAdmin, async (req, res) => {
     new Date().toISOString(),
     id
   );
-  logAdminAction(req, `course.${action}`, 'course', id, course.title);
+  logAdminActionSafe(req, `course.${action}`, 'course', id, course.title);
   if (course.user_id !== req.user.id) {
-    createNotification(course.user_id, {
+    createNotificationSafe(course.user_id, {
       actorId: req.user.id,
       type: 'course_decision',
       title: action === 'publish' ? 'Your course was published' : 'Your course was unpublished',
@@ -7398,8 +7434,8 @@ app.patch('/api/admin/live-classes/:id', requireAdmin, async (req, res) => {
     new Date().toISOString(),
     id
   );
-  logAdminAction(req, `live_class.${action}`, 'live_class', id, liveClass.title);
-  createNotification(liveClass.trainer_id, {
+  logAdminActionSafe(req, `live_class.${action}`, 'live_class', id, liveClass.title);
+  createNotificationSafe(liveClass.trainer_id, {
     actorId: req.user.id,
     type: 'live_decision',
     title: action === 'cancel' ? 'Your live class was cancelled' : 'Your live class was ended',
