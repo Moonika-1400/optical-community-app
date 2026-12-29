@@ -828,6 +828,22 @@
     if (button) button.addEventListener('click', () => liveClassModal(courses));
   };
 
+  function trainerStatusActions(status) {
+    if (status === 'scheduled') {
+      return [
+        { status: 'live', label: 'Start class' },
+        { status: 'cancelled', label: 'Cancel class' }
+      ];
+    }
+    if (status === 'live') {
+      return [
+        { status: 'ended', label: 'End class' },
+        { status: 'cancelled', label: 'Cancel class' }
+      ];
+    }
+    return [];
+  }
+
   function renderLivePanels(container, data) {
     const item = data.liveClass;
     container.innerHTML = `
@@ -856,9 +872,12 @@
           }
           ${
             item.canManage
-              ? `<button type="button" class="btn btn-secondary" data-live-status="${
-                  item.status === 'live' ? 'ended' : 'live'
-                }">${item.status === 'live' ? 'End class' : 'Start class'}</button>
+              ? `${trainerStatusActions(item.status)
+                  .map(
+                    (action) =>
+                      `<button type="button" class="btn btn-secondary" data-live-status="${action.status}">${action.label}</button>`
+                  )
+                  .join('')}
                  <button type="button" class="btn btn-secondary" data-live-recording>Set recording link</button>`
               : ''
           }
@@ -1203,11 +1222,21 @@
     if (statusButton) {
       statusButton.disabled = true;
       const id = window.location.pathname.split('/').filter(Boolean).pop();
+      const nextStatus = statusButton.dataset.liveStatus;
       try {
         await App.api(`/api/live-classes/${id}`, {
           method: 'PATCH',
-          body: { status: statusButton.dataset.liveStatus }
+          body: { status: nextStatus }
         });
+        App.toast(
+          nextStatus === 'live'
+            ? 'Class started.'
+            : nextStatus === 'ended'
+            ? 'Class ended.'
+            : nextStatus === 'cancelled'
+            ? 'Class cancelled.'
+            : 'Class updated.'
+        );
         await loadLiveRoom(id);
       } catch (error) {
         App.toast(error.message, 'error');

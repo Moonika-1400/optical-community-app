@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
+const vm = require('node:vm');
 const { test, before, after } = require('node:test');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -762,4 +763,252 @@ test('enrolled students keep access to an unpublished course and its lessons', a
   assert.equal(ownerDetail.status, 200, ownerDetail.text);
   const adminDetail = await api(`/api/courses/${courseId}`, { cookie: cookies.admin });
   assert.equal(adminDetail.status, 200, adminDetail.text);
+});
+
+// ---------------------------------------------------------------------------
+// Trainer live-class controls (audit Issue 1)
+// ---------------------------------------------------------------------------
+
+function createTrainerRoom(status) {
+  const listener = {};
+  const container = { innerHTML: '', querySelector: () => null };
+  const state = { status, calls: [], toasts: [] };
+
+  function liveClassData() {
+    return {
+      liveClass: {
+        id: 1,
+        title: 'Trainer Control Class',
+        description: '',
+        scheduledAt: '2026-12-29T10:00:00.000Z',
+        durationMinutes: 60,
+        status: state.status,
+        isLive: state.status === 'live',
+        recordingUrl: '',
+        attendeeCount: 0,
+        canManage: true,
+        trainer: { name: 'Trainer' },
+        courseTitle: ''
+      },
+      questions: [],
+      chat: [],
+      attending: false,
+      canTeach: true
+    };
+  }
+
+  const App = {
+    state: {},
+    pages: {},
+    loading() {},
+    render() {},
+    esc: (value) => String(value ?? ''),
+    escAttr: (value) => String(value ?? ''),
+    fullDate: (value) => String(value),
+    timeAgo: (value) => String(value),
+    toast(message, kind) {
+      state.toasts.push({ message, kind: kind || 'success' });
+    },
+    modal() {
+      return null;
+    },
+    closeModal() {},
+    confirm: async () => true,
+    async api(pathname, options = {}) {
+      state.calls.push({ pathname, options });
+      if (options.method === 'PATCH' && options.body && options.body.status) {
+        state.status = options.body.status;
+      }
+      if (options.method === 'PATCH') return { ok: true };
+      return liveClassData();
+    }
+  };
+
+  const document = {
+    hidden: false,
+    title: '',
+    addEventListener(name, handler) {
+      listener[name] = handler;
+    },
+    querySelector(selector) {
+      return selector === '[data-live-panels]' ? container : null;
+    }
+  };
+
+  const window = {
+    OCApp: App,
+    location: { pathname: '/live/1' },
+    setInterval() {
+      return 1;
+    },
+    clearInterval() {},
+    addEventListener() {}
+  };
+
+  const source = fs.readFileSync(path.join(ROOT, 'public', 'js', 'app-learning.js'), 'utf8');
+  vm.runInNewContext(source, {
+    window,
+    document,
+    console,
+    setTimeout,
+    clearTimeout,
+    FormData: class {}
+  });
+
+  return {
+    state,
+    async render() {
+      await App.pages.liveClass({ params: { id: '1' } });
+      return container.innerHTML;
+    },
+    async clickStatus(nextStatus) {
+      const button = { disabled: false, dataset: { liveStatus: nextStatus } };
+      await listener.click({
+        target: { closest: (selector) => (selector === '[data-live-status]' ? button : null) }
+      });
+      return button;
+    }
+  };
+}
+
+test('trainer controls show only valid status actions for each class status', async () => {
+  const scheduled = await createTrainerRoom('scheduled').render();
+  assert.match(scheduled, /data-live-status="live">Start class<\/button>/);
+  assert.match(scheduled, /data-live-status="cancelled">Cancel class<\/button>/);
+  assert.doesNotMatch(scheduled, /data-live-status="ended"/);
+
+  const live = await createTrainerRoom('live').render();
+  assert.match(live, /data-live-status="ended">End class<\/button>/);
+  assert.match(live, /data-live-status="cancelled">Cancel class<\/button>/);
+  assert.doesNotMatch(live, /data-live-status="live"/);
+
+  const ended = await createTrainerRoom('ended').render();
+  assert.doesNotMatch(ended, /data-live-status=/);
+
+  const cancelled = await createTrainerRoom('cancelled').render();
+  assert.doesNotMatch(cancelled, /data-live-status=/);
+});
+
+test('trainer status actions send valid PATCH updates, show feedback and refresh', async () => {
+  const room = createTrainerRoom('scheduled');
+  await room.render();
+  room.state.calls.length = 0;
+
+  await room.clickStatus('live');
+  let patch = room.state.calls.find((call) => call.options.method === 'PATCH');
+  assert.ok(patch, 'start sends a PATCH request');
+  assert.equal(patch.pathname, '/api/live-classes/1');
+  assert.equal(patch.options.body.status, 'live');
+  assert.equal(room.state.status, 'live');
+  assert.equal(room.state.toasts.at(-1).message, 'Class started.');
+  assert.equal(room.state.toasts.at(-1).kind, 'success');
+
+  room.state.calls.length = 0;
+  await room.clickStatus('ended');
+  patch = room.state.calls.find((call) => call.options.method === 'PATCH');
+  assert.ok(patch, 'end sends a PATCH request');
+  assert.equal(patch.options.body.status, 'ended');
+  assert.equal(room.state.status, 'ended');
+  assert.equal(room.state.toasts.at(-1).message, 'Class ended.');
+  assert.equal(room.state.toasts.at(-1).kind, 'success');
+  assert.equal(
+    room.state.calls.filter((call) => call.options.method !== 'PATCH').length,
+    1,
+    'class is refreshed after the action'
+  );
+
+  const cancelling = createTrainerRoom('scheduled');
+  await cancelling.render();
+  cancelling.state.calls.length = 0;
+  await cancelling.clickStatus('cancelled');
+  patch = cancelling.state.calls.find((call) => call.options.method === 'PATCH');
+  assert.ok(patch, 'cancel sends a PATCH request');
+  assert.equal(patch.options.body.status, 'cancelled');
+  assert.equal(cancelling.state.status, 'cancelled');
+  assert.equal(cancelling.state.toasts.at(-1).message, 'Class cancelled.');
+  assert.equal(cancelling.state.toasts.at(-1).kind, 'success');
+  assert.equal(
+    cancelling.state.calls.filter((call) => call.options.method !== 'PATCH').length,
+    1,
+    'class is refreshed after cancel'
+  );
+});
+
+test('trainers can start, end and cancel classes through valid PATCH transitions', async () => {
+  const future = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+
+  async function create(title) {
+    const created = await api('/api/live-classes', {
+      method: 'POST',
+      cookie: cookies.approvedTrainer,
+      body: { title, scheduledAt: future, durationMinutes: 60 }
+    });
+    assert.equal(created.status, 201, created.text);
+    return created.json.liveClass.id;
+  }
+
+  // Trainer cancels a scheduled class.
+  const scheduledId = await create('Trainer Cancel Scheduled Class');
+  const scheduledCancelled = await api(`/api/live-classes/${scheduledId}`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { status: 'cancelled' }
+  });
+  assert.equal(scheduledCancelled.status, 200, scheduledCancelled.text);
+  assert.equal(scheduledCancelled.json.liveClass.status, 'cancelled');
+  const scheduledDetail = await api(`/api/live-classes/${scheduledId}`, {
+    cookie: cookies.approvedTrainer
+  });
+  assert.equal(scheduledDetail.json.liveClass.status, 'cancelled');
+
+  // Cancelled classes cannot restart or end.
+  for (const status of ['live', 'ended']) {
+    const invalid = await api(`/api/live-classes/${scheduledId}`, {
+      method: 'PATCH',
+      cookie: cookies.approvedTrainer,
+      body: { status }
+    });
+    assert.equal(invalid.status, 400, invalid.text);
+  }
+
+  // Trainer starts then cancels a live class.
+  const liveId = await create('Trainer Cancel Live Class');
+  const started = await api(`/api/live-classes/${liveId}`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { status: 'live' }
+  });
+  assert.equal(started.status, 200, started.text);
+  assert.equal(started.json.liveClass.status, 'live');
+  const liveCancelled = await api(`/api/live-classes/${liveId}`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { status: 'cancelled' }
+  });
+  assert.equal(liveCancelled.status, 200, liveCancelled.text);
+  assert.equal(liveCancelled.json.liveClass.status, 'cancelled');
+
+  // Existing start and end flow still works, and ended classes stay terminal.
+  const normalId = await create('Trainer Normal Start End Class');
+  const normalStart = await api(`/api/live-classes/${normalId}`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { status: 'live' }
+  });
+  assert.equal(normalStart.status, 200, normalStart.text);
+  const normalEnd = await api(`/api/live-classes/${normalId}`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { status: 'ended' }
+  });
+  assert.equal(normalEnd.status, 200, normalEnd.text);
+  assert.equal(normalEnd.json.liveClass.status, 'ended');
+  for (const status of ['live', 'cancelled']) {
+    const invalid = await api(`/api/live-classes/${normalId}`, {
+      method: 'PATCH',
+      cookie: cookies.approvedTrainer,
+      body: { status }
+    });
+    assert.equal(invalid.status, 400, invalid.text);
+  }
 });
