@@ -5477,6 +5477,9 @@ app.post('/api/live-classes', requireAuth, async (req, res) => {
   if (!Number.isFinite(scheduledAt)) {
     return res.status(400).json({ error: 'Choose a valid date and time for the class.' });
   }
+  if (scheduledAt <= Date.now()) {
+    return res.status(400).json({ error: 'Choose a future date and time for the class.' });
+  }
   if (duration < 15 || duration > 480) {
     return res.status(400).json({ error: 'Choose a duration between 15 and 480 minutes.' });
   }

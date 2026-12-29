@@ -1012,3 +1012,252 @@ test('trainers can start, end and cancel classes through valid PATCH transitions
     assert.equal(invalid.status, 400, invalid.text);
   }
 });
+
+// ---------------------------------------------------------------------------
+// Admin live-class controls and scheduling validation (audit Issues 2 and 4)
+// ---------------------------------------------------------------------------
+
+function adminLiveClassItem(status) {
+  return {
+    id: 11,
+    title: 'Admin Control Class',
+    courseTitle: '',
+    durationMinutes: 60,
+    trainer: { name: 'Trainer' },
+    scheduledAt: '2026-12-29T10:00:00.000Z',
+    attendeeCount: 0,
+    status
+  };
+}
+
+async function userPanelAdminLiveHtml(status) {
+  const App = {
+    ROLE_LABELS: {},
+    pages: {},
+    state: { user: { isAdmin: true } },
+    loading() {},
+    render() {},
+    error() {},
+    toast() {},
+    esc: (value) => String(value ?? ''),
+    escAttr: (value) => String(value ?? ''),
+    fullDate: (value) => String(value),
+    async api() {
+      return { classes: [adminLiveClassItem(status)] };
+    }
+  };
+  const document = {
+    title: '',
+    addEventListener() {},
+    querySelector() {
+      return null;
+    },
+    querySelectorAll() {
+      return [];
+    }
+  };
+  const source = fs.readFileSync(path.join(ROOT, 'public', 'js', 'app-admin.js'), 'utf8');
+  const marker = '})();';
+  const markerAt = source.lastIndexOf(marker);
+  assert.ok(markerAt !== -1, 'test hook marker is found in app-admin.js');
+  const instrumented = `${source.slice(0, markerAt)}  window.__renderAdminLive = renderLive;\n${source.slice(markerAt)}`;
+  const window = { OCApp: App };
+  vm.runInNewContext(instrumented, { window, document, console, setTimeout, clearTimeout });
+  return window.__renderAdminLive();
+}
+
+async function standaloneAdminLiveHtml(status) {
+  const main = { innerHTML: '', querySelectorAll: () => [] };
+  const fetchStub = async () => ({
+    ok: true,
+    status: 200,
+    statusText: 'OK',
+    text: async () => JSON.stringify({ classes: [adminLiveClassItem(status)] })
+  });
+  const document = {
+    addEventListener() {},
+    querySelector() {
+      return null;
+    },
+    querySelectorAll() {
+      return [];
+    },
+    body: { classList: { add() {}, remove() {} } },
+    createElement() {
+      return { style: {}, classList: { add() {} }, remove() {} };
+    }
+  };
+  const window = { ADMIN_PANEL_CONFIG: {}, confirm: () => true };
+  const source = fs.readFileSync(path.join(ROOT, 'public', 'admin-panel', 'assets', 'app.js'), 'utf8');
+  const marker = '})();';
+  const markerAt = source.lastIndexOf(marker);
+  assert.ok(markerAt !== -1, 'test hook marker is found in the admin panel');
+  const instrumented = `${source.slice(0, markerAt)}  window.__renderAdminLive = renderLive;\n${source.slice(markerAt)}`;
+  vm.runInNewContext(instrumented, {
+    window,
+    document,
+    console,
+    setTimeout,
+    clearTimeout,
+    fetch: fetchStub
+  });
+  await window.__renderAdminLive(main);
+  return main.innerHTML;
+}
+
+test('administrator live-class actions follow the allowed status transitions', async () => {
+  const future = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+
+  async function create(title) {
+    const created = await api('/api/live-classes', {
+      method: 'POST',
+      cookie: cookies.approvedTrainer,
+      body: { title, scheduledAt: future, durationMinutes: 60 }
+    });
+    assert.equal(created.status, 201, created.text);
+    return created.json.liveClass.id;
+  }
+
+  async function adminAction(id, action) {
+    return api(`/api/admin/live-classes/${id}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action }
+    });
+  }
+
+  // Scheduled -> cancel succeeds.
+  const scheduledCancelId = await create('Admin Scheduled Cancel Class');
+  const scheduledCancel = await adminAction(scheduledCancelId, 'cancel');
+  assert.equal(scheduledCancel.status, 200, scheduledCancel.text);
+  assert.equal(scheduledCancel.json.liveClass.status, 'cancelled');
+
+  // Scheduled -> end is rejected, and the class stays scheduled.
+  const scheduledEndId = await create('Admin Scheduled End Class');
+  const scheduledEnd = await adminAction(scheduledEndId, 'end');
+  assert.equal(scheduledEnd.status, 400, scheduledEnd.text);
+  const scheduledDetail = await api(`/api/live-classes/${scheduledEndId}`, {
+    cookie: cookies.approvedTrainer
+  });
+  assert.equal(scheduledDetail.json.liveClass.status, 'scheduled');
+
+  // Live -> end succeeds. End on an ended class is a 200 no-op; cancel is rejected with 400.
+  const liveEndId = await create('Admin Live End Class');
+  const liveStart = await api(`/api/live-classes/${liveEndId}`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { status: 'live' }
+  });
+  assert.equal(liveStart.status, 200, liveStart.text);
+  const liveEnd = await adminAction(liveEndId, 'end');
+  assert.equal(liveEnd.status, 200, liveEnd.text);
+  assert.equal(liveEnd.json.liveClass.status, 'ended');
+  const endedCancel = await adminAction(liveEndId, 'cancel');
+  assert.equal(endedCancel.status, 400, endedCancel.text);
+  // The existing transition table allows ended -> ended as a no-op.
+  const endedEnd = await adminAction(liveEndId, 'end');
+  assert.equal(endedEnd.status, 200, endedEnd.text);
+  assert.equal(endedEnd.json.liveClass.status, 'ended');
+
+  // Live -> cancel succeeds; cancelled classes reject end and cancel.
+  const liveCancelId = await create('Admin Live Cancel Class');
+  const liveStart2 = await api(`/api/live-classes/${liveCancelId}`, {
+    method: 'PATCH',
+    cookie: cookies.approvedTrainer,
+    body: { status: 'live' }
+  });
+  assert.equal(liveStart2.status, 200, liveStart2.text);
+  const liveCancel = await adminAction(liveCancelId, 'cancel');
+  assert.equal(liveCancel.status, 200, liveCancel.text);
+  assert.equal(liveCancel.json.liveClass.status, 'cancelled');
+  const cancelledEnd = await adminAction(liveCancelId, 'end');
+  assert.equal(cancelledEnd.status, 400, cancelledEnd.text);
+  // The existing transition table allows cancelled -> cancelled as a no-op.
+  const cancelledCancel = await adminAction(liveCancelId, 'cancel');
+  assert.equal(cancelledCancel.status, 200, cancelledCancel.text);
+  assert.equal(cancelledCancel.json.liveClass.status, 'cancelled');
+});
+
+test('admin panels show only valid live-class actions for each status', async () => {
+  const expected = {
+    scheduled: { end: false, cancel: true },
+    live: { end: true, cancel: true },
+    ended: { end: false, cancel: false },
+    cancelled: { end: false, cancel: false }
+  };
+
+  for (const status of ['scheduled', 'live', 'ended', 'cancelled']) {
+    const userPanelHtml = await userPanelAdminLiveHtml(status);
+    assert.equal(
+      userPanelHtml.includes('data-admin-live="end"'),
+      expected[status].end,
+      `User Panel End button for ${status}`
+    );
+    assert.equal(
+      userPanelHtml.includes('data-admin-live="cancel"'),
+      expected[status].cancel,
+      `User Panel Cancel button for ${status}`
+    );
+    assert.match(userPanelHtml, /href="\/live\/11">View<\/a>/, 'User Panel keeps the View link');
+
+    const standaloneHtml = await standaloneAdminLiveHtml(status);
+    assert.equal(
+      standaloneHtml.includes('data-action="live-end"'),
+      expected[status].end,
+      `standalone Admin Panel End button for ${status}`
+    );
+    assert.equal(
+      standaloneHtml.includes('data-action="live-cancel"'),
+      expected[status].cancel,
+      `standalone Admin Panel Cancel button for ${status}`
+    );
+  }
+});
+
+test('live-class creation rejects past and current times and preserves date validation', async () => {
+  const future = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+  const past = new Date(Date.now() - 60 * 1000).toISOString();
+  const now = new Date().toISOString();
+
+  async function post(title, scheduledAt) {
+    const body = { title, durationMinutes: 60 };
+    if (scheduledAt !== undefined) body.scheduledAt = scheduledAt;
+    return api('/api/live-classes', {
+      method: 'POST',
+      cookie: cookies.approvedTrainer,
+      body
+    });
+  }
+
+  const pastResult = await post('Past Live Class', past);
+  assert.equal(pastResult.status, 400, pastResult.text);
+  assert.equal(pastResult.json.error, 'Choose a future date and time for the class.');
+
+  const nowResult = await post('Current Live Class', now);
+  assert.equal(nowResult.status, 400, nowResult.text);
+  assert.equal(nowResult.json.error, 'Choose a future date and time for the class.');
+
+  const missingResult = await post('Missing Date Live Class');
+  assert.equal(missingResult.status, 400, missingResult.text);
+  assert.equal(missingResult.json.error, 'Choose a valid date and time for the class.');
+
+  const invalidResult = await post('Invalid Date Live Class', 'not-a-date');
+  assert.equal(invalidResult.status, 400, invalidResult.text);
+  assert.equal(invalidResult.json.error, 'Choose a valid date and time for the class.');
+
+  // Rejected requests do not insert records.
+  const mine = await api('/api/live-classes?tab=mine', { cookie: cookies.approvedTrainer });
+  assert.equal(mine.status, 200, mine.text);
+  for (const title of [
+    'Past Live Class',
+    'Current Live Class',
+    'Missing Date Live Class',
+    'Invalid Date Live Class'
+  ]) {
+    assert.ok(!mine.json.classes.some((item) => item.title === title), `${title} is not inserted`);
+  }
+
+  const futureResult = await post('Future Live Class', future);
+  assert.equal(futureResult.status, 201, futureResult.text);
+  assert.equal(futureResult.json.liveClass.status, 'scheduled');
+});

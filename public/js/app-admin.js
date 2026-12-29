@@ -653,7 +653,7 @@
     const classes = data.classes || [];
     return adminShell(
       'live',
-      `${pageHead('Live classes', 'End or cancel scheduled sessions. Trainers manage their own classes.')}
+      `${pageHead('Live classes', 'Cancel scheduled sessions or end live classes. Trainers manage their own classes.')}
       <section class="admin-card">
         <div class="admin-table-wrap">
           <table class="admin-table">
@@ -669,8 +669,8 @@
                         <td class="num">${item.attendeeCount}</td>
                         <td>${statusBadge(item.status === 'live' ? 'approved' : item.status === 'scheduled' ? 'pending' : item.status)}</td>
                         <td class="admin-actions-cell">
-                          ${item.status !== 'ended' && item.status !== 'cancelled' ? `<button class="btn btn-ghost btn-xs" data-admin-live="end" data-id="${item.id}">End</button>` : ''}
-                          ${item.status !== 'cancelled' ? `<button class="btn btn-ghost btn-xs danger-text" data-admin-live="cancel" data-id="${item.id}">Cancel</button>` : ''}
+                          ${item.status === 'live' ? `<button class="btn btn-ghost btn-xs" data-admin-live="end" data-id="${item.id}">End</button>` : ''}
+                          ${item.status !== 'ended' && item.status !== 'cancelled' ? `<button class="btn btn-ghost btn-xs danger-text" data-admin-live="cancel" data-id="${item.id}">Cancel</button>` : ''}
                           <a class="btn btn-ghost btn-xs" href="/live/${item.id}">View</a>
                         </td>
                       </tr>`

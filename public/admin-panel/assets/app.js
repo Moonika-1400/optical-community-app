@@ -732,8 +732,8 @@
     main.innerHTML = table(['Title', 'Trainer', 'Status', 'Scheduled', 'Actions'], pageClasses.map((c) => [
       escapeHtml(c.title), escapeHtml(c.trainer && c.trainer.name ? c.trainer.name : ''), escapeHtml(c.status || ''),
       escapeHtml(c.scheduledAt || ''),
-      '<button class="btn btn-secondary btn-sm" data-action="live-end" data-id="' + c.id + '">End</button> ' +
-      '<button class="btn btn-secondary btn-sm" data-action="live-cancel" data-id="' + c.id + '">Cancel</button>'
+      (c.status === 'live' ? '<button class="btn btn-secondary btn-sm" data-action="live-end" data-id="' + c.id + '">End</button> ' : '') +
+      (c.status === 'scheduled' || c.status === 'live' ? '<button class="btn btn-secondary btn-sm" data-action="live-cancel" data-id="' + c.id + '">Cancel</button>' : '')
     ])) + pager('live', page, classes.length, (nextPage) => { state.pages.live = nextPage; renderSection('live'); });
 
     main.querySelectorAll('[data-action]').forEach((btn) => {
