@@ -56,6 +56,26 @@ const {
 
 const app = express();
 
+// Wrap Express 4 route handlers so a rejected promise is forwarded to the
+// central error middleware instead of becoming an unhandled rejection.
+const asyncHandler = (handler) => (req, res, next) =>
+  Promise.resolve(handler(req, res, next)).catch(next);
+for (const method of ['get', 'post', 'patch', 'put', 'delete']) {
+  const register = app[method].bind(app);
+  app[method] = (path, ...handlers) => {
+    const wrapped = handlers.map((handler) =>
+      Array.isArray(handler)
+        ? handler.map((item) =>
+            typeof item === 'function' ? asyncHandler(item) : item
+          )
+        : typeof handler === 'function'
+          ? asyncHandler(handler)
+          : handler
+    );
+    return register(path, ...wrapped);
+  };
+}
+
 // P1 Stage 5: authenticated Server-Sent Events for real-time chat and
 // notification updates. This hub is process-local; polling remains the fallback
 // and the multi-instance limitation is documented in realtime.js and DEPLOYMENT.md.
@@ -7834,7 +7854,7 @@ app.get('/uploads/:folder/:filename', requireAuth, async (req, res, next) => {
 // real administration UI is the protected /admin app.
 app.use(
   '/admin-panel',
-  requireAdminPage,
+  asyncHandler(requireAdminPage),
   express.static(path.join(publicDir, 'admin-panel'), {
     extensions: ['html'],
     index: 'index.html',
