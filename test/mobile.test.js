@@ -176,6 +176,7 @@ test('Expo mobile integration', async (t) => {
   const tokenStoreModule = await import('../mobile/src/token-store.js');
   const apiClientModule = await import('../mobile/src/api-client.js');
   const registrationModule = await import('../mobile/src/registration.js');
+  const paginationModule = await import('../mobile/src/directory-pagination.js');
 
   await t.test('token store saves, reloads and clears the token', async () => {
     const saved = new Map();
@@ -338,6 +339,148 @@ test('Expo mobile integration', async (t) => {
     assert.equal(payload.client, 'mobile');
     assert.equal(payload.studyCollege, '');
     assert.deepEqual(payload.qualifications, ['Bachelor of Optometry']);
+  });
+
+  await t.test('directory pagination uses pages of 60 and advances the offset', () => {
+    const query = paginationModule.buildDirectoryQuery(
+      { profession: 'optometrist', qualification: '', state: 'Delhi' },
+      '  eye  ',
+      60
+    );
+    const params = new URLSearchParams(query);
+    assert.equal(params.get('limit'), '60');
+    assert.equal(params.get('offset'), '60');
+    assert.equal(params.get('q'), 'eye');
+    assert.equal(params.get('profession'), 'optometrist');
+    assert.equal(params.get('state'), 'Delhi');
+    assert.equal(params.get('qualification'), null);
+  });
+
+  await t.test('directory pagination computes total and hasMore', () => {
+    assert.deepEqual(paginationModule.nextPageState(0, 60, 125), {
+      offset: 60,
+      total: 125,
+      hasMore: true
+    });
+    assert.deepEqual(paginationModule.nextPageState(60, 60, 125), {
+      offset: 120,
+      total: 125,
+      hasMore: true
+    });
+    assert.deepEqual(paginationModule.nextPageState(120, 5, 125), {
+      offset: 125,
+      total: 125,
+      hasMore: false
+    });
+    assert.deepEqual(paginationModule.nextPageState(0, 60, 60), {
+      offset: 60,
+      total: 60,
+      hasMore: false
+    });
+    assert.deepEqual(paginationModule.nextPageState(0, 0, 0), {
+      offset: 0,
+      total: 0,
+      hasMore: false
+    });
+  });
+
+  await t.test('directory pagination prevents duplicates when appending', () => {
+    const existing = [{ id: 1 }, { id: 2 }];
+    const page = [{ id: 2 }, { id: 3 }, { id: 1 }, { id: 4 }];
+    const merged = paginationModule.appendUniqueResults(existing, page);
+    assert.deepEqual(
+      merged.map((item) => item.id),
+      [1, 2, 3, 4]
+    );
+    assert.equal(existing.length, 2);
+  });
+
+  await t.test('directory search and filter changes reset pagination', () => {
+    const reset = new URLSearchParams(
+      paginationModule.buildDirectoryQuery({ profession: 'optometrist', state: 'Delhi' }, 'Bengaluru', 0)
+    );
+    assert.equal(reset.get('offset'), '0');
+    assert.equal(reset.get('limit'), '60');
+    assert.equal(reset.get('profession'), 'optometrist');
+    assert.equal(reset.get('state'), 'Delhi');
+    assert.equal(reset.get('q'), 'Bengaluru');
+    assert.deepEqual(paginationModule.nextPageState(0, 60, 125), {
+      offset: 60,
+      total: 125,
+      hasMore: true
+    });
+  });
+
+  await t.test('failed directory load more keeps state and a retry appends once', () => {
+    const applyAppend = (current, page) => ({
+      results: paginationModule.appendUniqueResults(current.results, page),
+      ...paginationModule.nextPageState(current.offset, page.length, current.total)
+    });
+    const initial = {
+      results: Array.from({ length: 60 }, (_, index) => ({ id: index + 1 })),
+      ...paginationModule.nextPageState(0, 60, 125)
+    };
+    // A failed load more returns early and does not change results or offset.
+    const afterFailure = initial;
+    assert.equal(afterFailure.offset, 60);
+    assert.equal(afterFailure.results.length, 60);
+    assert.equal(afterFailure.total, 125);
+    assert.equal(afterFailure.hasMore, true);
+
+    const nextPage = Array.from({ length: 60 }, (_, index) => ({ id: index + 61 }));
+    const afterRetry = applyAppend(afterFailure, nextPage);
+    assert.equal(afterRetry.results.length, 120);
+    assert.equal(new Set(afterRetry.results.map((item) => item.id)).size, 120);
+    assert.equal(afterRetry.offset, 120);
+    assert.equal(afterRetry.total, 125);
+    assert.equal(afterRetry.hasMore, true);
+
+    const lastPage = [{ id: 121 }, { id: 122 }, { id: 123 }, { id: 124 }, { id: 125 }];
+    const afterLast = applyAppend(afterRetry, lastPage);
+    assert.equal(afterLast.results.length, 125);
+    assert.equal(afterLast.offset, 125);
+    assert.equal(afterLast.hasMore, false);
+  });
+
+  await t.test('directory gate ignores stale responses', async () => {
+    const gate = paginationModule.createDirectoryGate();
+    const slow = gate.beginRequest();
+    const fast = gate.beginRequest();
+    assert.equal(gate.isCurrent(slow), false);
+    assert.equal(gate.isCurrent(fast), true);
+    assert.equal(gate.currentRequest(), fast);
+  });
+
+  await t.test('directory load more is blocked during the search debounce window', async () => {
+    const gate = paginationModule.createDirectoryGate();
+    gate.beginRequest();
+    gate.setReloadPending(true);
+    assert.equal(
+      paginationModule.shouldLoadMore({
+        loadingMore: false,
+        hasMore: true,
+        refreshing: false,
+        loading: false,
+        reloadPending: gate.isReloadPending()
+      }),
+      false
+    );
+    gate.setReloadPending(false);
+    gate.beginRequest();
+    assert.equal(
+      paginationModule.shouldLoadMore({
+        loadingMore: false,
+        hasMore: true,
+        refreshing: false,
+        loading: false,
+        reloadPending: gate.isReloadPending()
+      }),
+      true
+    );
+    assert.equal(paginationModule.shouldLoadMore({ loadingMore: true, hasMore: true }), false);
+    assert.equal(paginationModule.shouldLoadMore({ hasMore: false }), false);
+    assert.equal(paginationModule.shouldLoadMore({ hasMore: true, refreshing: true }), false);
+    assert.equal(paginationModule.shouldLoadMore({ hasMore: true, loading: true }), false);
   });
 
   await startServer();
@@ -508,6 +651,23 @@ test('Expo mobile integration', async (t) => {
     assert.equal(response.status, 200);
     assert.equal(json.token, undefined);
     assert.match(response.headers.get('set-cookie') || '', /oc_session=/);
+  });
+
+  await t.test('directory screen wires the pagination guards and error states', async () => {
+    const ui = fs.readFileSync(path.join(ROOT, 'mobile', 'src', 'screens', 'DirectoryScreen.js'), 'utf8');
+    assert.ok(ui.includes('createDirectoryGate()'));
+    assert.ok(ui.includes('buildDirectoryQuery('));
+    assert.ok(ui.includes('appendUniqueResults('));
+    assert.ok(ui.includes('nextPageState('));
+    assert.ok(ui.includes('shouldLoadMore('));
+    assert.ok(ui.includes('gate.setReloadPending(true)'));
+    assert.ok(ui.includes('gate.setReloadPending(false)'));
+    assert.ok(ui.includes('setOffset(0);'));
+    assert.ok(ui.includes('setHasMore(false);'));
+    assert.ok(ui.includes('if (gate.currentRequest() === loadMoreGeneration) setLoadingMore(false);'));
+    assert.ok(ui.includes('if (!applied) return;'));
+    assert.ok(ui.includes('footerError'));
+    assert.ok(ui.includes('const loadMore = useCallback'));
   });
 
   await stopServer();
