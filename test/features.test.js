@@ -9,6 +9,7 @@ const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const net = require('node:net');
+const vm = require('node:vm');
 const os = require('node:os');
 const path = require('node:path');
 const { test, before, after } = require('node:test');
@@ -3660,6 +3661,267 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
       assert.ok(result, `public member must match ${query}`);
       assert.ok(result.profession.length > 0);
     }
+  });
+
+  await t.test('G2b: directory pagination', async () => {
+    const pageOne = await api('/api/directory?limit=2&offset=0', { cookie: cookies.company });
+    assert.equal(pageOne.status, 200);
+    assert.equal(pageOne.json.limit, 2);
+    assert.equal(pageOne.json.offset, 0);
+    assert.ok(Array.isArray(pageOne.json.results));
+    assert.ok(pageOne.json.results.length <= 2);
+    assert.equal(pageOne.json.results.length, Math.min(2, pageOne.json.total));
+
+    const all = await api('/api/directory?limit=100&offset=0', { cookie: cookies.company });
+    assert.equal(all.status, 200);
+    assert.equal(all.json.total, pageOne.json.total);
+    assert.ok(all.json.results.length <= all.json.total);
+
+    const pageTwo = await api('/api/directory?limit=2&offset=2', { cookie: cookies.company });
+    assert.equal(pageTwo.status, 200);
+    assert.equal(pageTwo.json.offset, 2);
+    const firstIds = new Set(pageOne.json.results.map((item) => item.id));
+    assert.ok(!pageTwo.json.results.some((item) => firstIds.has(item.id)));
+
+    const beyondEnd = await api('/api/directory?limit=2&offset=' + (all.json.total + 5), {
+      cookie: cookies.company
+    });
+    assert.equal(beyondEnd.status, 200);
+    assert.equal(beyondEnd.json.results.length, 0);
+
+    const invalid = await api('/api/directory?limit=0&offset=-3', { cookie: cookies.company });
+    assert.equal(invalid.status, 200);
+    assert.equal(invalid.json.limit, 60);
+    assert.equal(invalid.json.offset, 0);
+
+    const emptyFilter = await api('/api/directory?profession=directory-pagination-no-match&limit=5', {
+      cookie: cookies.company
+    });
+    assert.equal(emptyFilter.status, 200);
+    assert.equal(emptyFilter.json.total, 0);
+    assert.equal(emptyFilter.json.results.length, 0);
+
+    await api('/api/profile/privacy', {
+      method: 'PATCH',
+      cookie: cookies.student,
+      body: { isPrivate: true }
+    });
+
+    const nonConnectionFiltered = await api('/api/directory?profession=vision_technician&limit=100', {
+      cookie: cookies.company
+    });
+    assert.equal(nonConnectionFiltered.status, 200);
+    assert.ok(!nonConnectionFiltered.json.results.some((item) => item.id === ids.student));
+    assert.equal(nonConnectionFiltered.json.total, nonConnectionFiltered.json.results.length);
+
+    const connectedFiltered = await api('/api/directory?profession=vision_technician&limit=100', {
+      cookie: cookies.optician
+    });
+    assert.equal(connectedFiltered.status, 200);
+    assert.ok(connectedFiltered.json.results.some((item) => item.id === ids.student));
+    assert.ok(connectedFiltered.json.total > 0);
+
+    await api('/api/profile/privacy', {
+      method: 'PATCH',
+      cookie: cookies.student,
+      body: { isPrivate: false }
+    });
+
+    const oneAtATime = await api('/api/directory?limit=1&offset=0', { cookie: cookies.company });
+    assert.equal(oneAtATime.status, 200);
+    if (oneAtATime.json.total > 1) {
+      const second = await api('/api/directory?limit=1&offset=1', { cookie: cookies.company });
+      assert.equal(second.status, 200);
+      assert.notEqual(second.json.results[0].id, oneAtATime.json.results[0].id);
+    }
+  });
+
+  function createDirectoryHarness() {
+    const elements = {};
+    const createdButtons = [];
+    function makeElement(id) {
+      const listeners = {};
+      return {
+        id: id || '',
+        innerHTML: '',
+        textContent: '',
+        value: '',
+        disabled: false,
+        style: {},
+        listeners,
+        addEventListener(type, handler) {
+          listeners[type] = handler;
+        },
+        appendChild() {},
+        insertAdjacentElement(_position, child) {
+          createdButtons.push(child);
+        }
+      };
+    }
+    [
+      'directoryFilters',
+      'directoryResults',
+      'directoryCount',
+      'dirProfession',
+      'dirQualification',
+      'dirWorkplace',
+      'dirStates'
+    ].forEach((id) => {
+      elements[id] = makeElement(id);
+    });
+
+    const document = {
+      getElementById(id) {
+        return elements[id] || null;
+      },
+      createElement() {
+        return makeElement();
+      }
+    };
+
+    const directoryCalls = [];
+    const window = {
+      OC: {
+        api(pathname) {
+          if (pathname === '/api/registration/options') {
+            return Promise.resolve({
+              professions: [{ id: 'optometrist', label: 'Optometrist', qualifications: [] }],
+              workplaceTypes: [],
+              states: []
+            });
+          }
+          return new Promise((resolve, reject) => {
+            directoryCalls.push({ pathname, resolve, reject });
+          });
+        }
+      },
+      setTimeout,
+      clearTimeout
+    };
+
+    class FakeFormData {
+      forEach() {}
+    }
+
+    const source = fs.readFileSync(path.join(ROOT, 'public', 'js', 'directory.js'), 'utf8');
+    vm.runInNewContext(source, {
+      window,
+      document,
+      console,
+      setTimeout,
+      clearTimeout,
+      FormData: FakeFormData,
+      URLSearchParams
+    });
+
+    return {
+      elements,
+      directoryCalls,
+      get button() {
+        return createdButtons[0];
+      }
+    };
+  }
+
+  function directoryItem(id, name) {
+    return { id, name, qualifications: [], city: 'City' };
+  }
+
+  async function flushDirectory() {
+    for (let i = 0; i < 5; i += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  }
+
+  await t.test('directory stale request protection is present and load more errors restore state', async () => {
+    const ui = fs.readFileSync(path.join(ROOT, 'public', 'js', 'directory.js'), 'utf8');
+    assert.ok(ui.includes('const id = ++requestId;'));
+    assert.ok(ui.includes("if (id !== requestId) return 'stale';"));
+    assert.ok(ui.includes('const outcome = await load(false);'));
+    assert.ok(ui.includes("if (outcome === 'stale') return;"));
+    assert.ok(ui.includes('async function loadMore'));
+
+    const harness = createDirectoryHarness();
+    const button = harness.button;
+    await flushDirectory();
+    assert.equal(harness.directoryCalls.length, 1);
+    harness.directoryCalls[0].resolve({
+      results: [directoryItem(1, 'First Person')],
+      total: 3
+    });
+    await flushDirectory();
+    assert.equal(button.textContent, 'Load more');
+    assert.equal(button.disabled, false);
+    assert.equal(button.style.display, '');
+
+    const failedClick = button.listeners.click();
+    assert.equal(button.disabled, true);
+    assert.equal(button.textContent, 'Loading...');
+    assert.equal(harness.directoryCalls.length, 2);
+    harness.directoryCalls[1].reject(new Error('network fail'));
+    await failedClick;
+    assert.equal(button.disabled, false);
+    assert.equal(button.textContent, 'Load more');
+    assert.match(harness.elements.directoryResults.innerHTML, /Could not load the directory/);
+
+    const retryClick = button.listeners.click();
+    assert.equal(harness.directoryCalls.length, 3, 'loadingMore is reset after a failed load more');
+    harness.directoryCalls[2].resolve({
+      results: [directoryItem(2, 'Second Person')],
+      total: 3
+    });
+    await retryClick;
+    assert.equal(button.disabled, false);
+    assert.equal(button.textContent, 'Load more');
+    assert.match(harness.elements.directoryResults.innerHTML, /First Person/);
+    assert.match(harness.elements.directoryResults.innerHTML, /Second Person/);
+  });
+
+  await t.test('stale failed load more cannot overwrite newer load more state', async () => {
+    const harness = createDirectoryHarness();
+    const button = harness.button;
+    await flushDirectory();
+    harness.directoryCalls[0].resolve({
+      results: [directoryItem(1, 'First Person')],
+      total: 3
+    });
+    await flushDirectory();
+
+    const staleClick = button.listeners.click();
+    assert.equal(button.disabled, true);
+    assert.equal(button.textContent, 'Loading...');
+    assert.equal(harness.directoryCalls.length, 2);
+
+    harness.elements.directoryFilters.listeners.submit({ preventDefault() {} });
+    await flushDirectory();
+    assert.equal(harness.directoryCalls.length, 3);
+    harness.directoryCalls[2].resolve({
+      results: [directoryItem(1, 'First Person')],
+      total: 3
+    });
+    await flushDirectory();
+    assert.equal(button.disabled, false);
+    assert.equal(button.textContent, 'Load more');
+
+    const newerClick = button.listeners.click();
+    assert.equal(button.disabled, true);
+    assert.equal(button.textContent, 'Loading...');
+    assert.equal(harness.directoryCalls.length, 4);
+
+    harness.directoryCalls[1].reject(new Error('stale network fail'));
+    await staleClick;
+    assert.equal(button.disabled, true, 'stale failure must not enable the button');
+    assert.equal(button.textContent, 'Loading...', 'stale failure must not change the button text');
+    assert.doesNotMatch(harness.elements.directoryResults.innerHTML, /Could not load the directory/);
+
+    harness.directoryCalls[3].resolve({
+      results: [directoryItem(2, 'Second Person')],
+      total: 3
+    });
+    await newerClick;
+    assert.equal(button.disabled, false);
+    assert.equal(button.textContent, 'Load more');
+    assert.match(harness.elements.directoryResults.innerHTML, /Second Person/);
   });
 
   await t.test('G6: reverse connection requests after decline', async () => {

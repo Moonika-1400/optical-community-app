@@ -12,9 +12,21 @@
   const stateList = document.getElementById('dirStates');
   if (!filters || !results) return;
 
+  const PAGE_SIZE = 60;
   let options = null;
   let timer = null;
   let requestId = 0;
+  let offset = 0;
+  let total = 0;
+  let loadingMore = false;
+  let allResults = [];
+  let loadMoreButton = document.createElement('button');
+  loadMoreButton.type = 'button';
+  loadMoreButton.className = 'btn btn-secondary';
+  loadMoreButton.textContent = 'Load more';
+  loadMoreButton.style.display = 'none';
+  if (results) results.insertAdjacentElement('afterend', loadMoreButton);
+  loadMoreButton.addEventListener('click', loadMore);
 
   function escapeHtml(value) {
     return String(value)
@@ -95,32 +107,77 @@
     </article>`;
   }
 
-  async function load() {
-    const id = ++requestId;
+  function queryParams(offsetValue) {
     const params = new URLSearchParams();
     new FormData(filters).forEach((value, key) => {
       const text = String(value || '').trim();
       if (text) params.set(key, text);
     });
-    const query = params.toString();
+    params.set('limit', String(PAGE_SIZE));
+    params.set('offset', String(offsetValue));
+    return params.toString();
+  }
+
+  function renderResults(items) {
+    results.innerHTML = items.length
+      ? items.map(card).join('')
+      : '<div class="ec-empty">No professionals match these filters yet.</div>';
+    count.textContent = `${items.length} of ${total} ${total === 1 ? 'professional' : 'professionals'} found`;
+    if (loadMoreButton) {
+      loadMoreButton.style.display = items.length < total ? '' : 'none';
+      loadMoreButton.disabled = false;
+      loadMoreButton.textContent = 'Load more';
+    }
+  }
+
+  async function load(reset) {
+    if (reset) {
+      offset = 0;
+      total = 0;
+      allResults = [];
+      loadingMore = false;
+    }
+    const id = ++requestId;
     try {
-      const data = await window.OC.api(`/api/directory${query ? `?${query}` : ''}`);
-      if (id !== requestId) return;
-      const items = data.results || [];
-      results.innerHTML = items.length
-        ? items.map(card).join('')
-        : '<div class="ec-empty">No professionals match these filters yet.</div>';
-      count.textContent = `${items.length} ${items.length === 1 ? 'professional' : 'professionals'} found`;
+      const data = await window.OC.api(`/api/directory?${queryParams(offset)}`);
+      if (id !== requestId) return 'stale';
+      const page = data.results || [];
+      const next = reset
+        ? page
+        : [...allResults, ...page.filter((item) => !allResults.some((existing) => existing.id === item.id))];
+      allResults = next;
+      offset = next.length;
+      total = Number(data.total || next.length);
+      renderResults(next);
+      return 'ok';
     } catch (error) {
-      if (id !== requestId) return;
+      if (id !== requestId) return 'stale';
       results.innerHTML = '<div class="ec-empty">Could not load the directory. Reload the page to try again.</div>';
       count.textContent = error.message || 'Directory unavailable';
+      if (loadMoreButton) loadMoreButton.style.display = 'none';
+      return 'error';
+    }
+  }
+
+  async function loadMore() {
+    if (loadingMore || offset >= total) return;
+    loadingMore = true;
+    if (loadMoreButton) {
+      loadMoreButton.disabled = true;
+      loadMoreButton.textContent = 'Loading...';
+    }
+    const outcome = await load(false);
+    if (outcome === 'stale') return;
+    loadingMore = false;
+    if (loadMoreButton) {
+      loadMoreButton.disabled = false;
+      loadMoreButton.textContent = 'Load more';
     }
   }
 
   function scheduleLoad() {
     window.clearTimeout(timer);
-    timer = window.setTimeout(load, 250);
+    timer = window.setTimeout(() => load(true), 250);
   }
 
   filters.addEventListener('input', scheduleLoad);
@@ -132,7 +189,7 @@
   });
   filters.addEventListener('submit', (event) => {
     event.preventDefault();
-    load();
+    load(true);
   });
 
   results.addEventListener('click', async (event) => {
@@ -162,6 +219,6 @@
     }
     fillSelects();
     fillQualifications();
-    await load();
+    await load(true);
   })();
 })();
