@@ -7679,7 +7679,11 @@ app.get('/api/registration/options', async (req, res) => {
 // included; only professional profile data is returned.
 app.get('/api/directory', requireAuth, async (req, res, next) => {
   try {
-    const where = ['u.is_blocked = 0', 'u.eyeconnect_profession IS NOT NULL'];
+    const where = [
+      'u.is_blocked = 0',
+      "COALESCE(u.is_admin, 0) = 0",
+      "(u.eyeconnect_profession IS NOT NULL OR u.role IN ('optician', 'trainer', 'recruiter', 'professional', 'employer'))"
+    ];
     const params = [];
     const visibilitySql =
       "(COALESCE(u.is_private, 0) = 0 OR u.id = ? OR ? = 1 OR EXISTS (" +

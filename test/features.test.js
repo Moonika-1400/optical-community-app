@@ -3894,6 +3894,61 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
     cleanupDb.close();
   });
 
+  await t.test('G2d: Discover People name search includes role-only accounts', async () => {
+    const roleOnlyCases = [
+      { id: ids.optician, name: 'Oscar Optician' },
+      { id: ids.trainer, name: 'Tara Trainer' },
+      { id: ids.recruiter, name: 'Rita Recruiter' }
+    ];
+
+    for (const item of roleOnlyCases) {
+      const response = await api(`/api/directory?q=${encodeURIComponent(item.name)}`, {
+        cookie: cookies.company
+      });
+      assert.equal(response.status, 200, response.text);
+      assert.ok(
+        response.json.results.some((result) => result.name === item.name),
+        `${item.name} should be found by name`
+      );
+    }
+
+    const recruiterId = ids.recruiter;
+
+    const adminResponse = await api(
+      `/api/directory?q=${encodeURIComponent('Platform Administrator')}`,
+      { cookie: cookies.company }
+    );
+    assert.equal(adminResponse.status, 200, adminResponse.text);
+    assert.ok(
+      !adminResponse.json.results.some(
+        (item) => item.name === 'Platform Administrator'
+      ),
+      'administrator accounts must stay excluded'
+    );
+
+    const blockResponse = await api(`/api/admin/users/${recruiterId}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'block', reason: 'G2d blocked account' }
+    });
+    assert.equal(blockResponse.status, 200, blockResponse.text);
+    const blockedResponse = await api(
+      `/api/directory?q=${encodeURIComponent('Rita Recruiter')}`,
+      { cookie: cookies.company }
+    );
+    assert.equal(blockedResponse.status, 200, blockedResponse.text);
+    assert.ok(
+      !blockedResponse.json.results.some((item) => item.id === recruiterId),
+      'blocked accounts must stay excluded'
+    );
+    const unblockResponse = await api(`/api/admin/users/${recruiterId}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'unblock' }
+    });
+    assert.equal(unblockResponse.status, 200, unblockResponse.text);
+  });
+
   await t.test('profile page renders the private-account notice only for hidden profiles', async () => {
     const source = fs.readFileSync(path.join(ROOT, 'public', 'js', 'app-profile.js'), 'utf8');
 
