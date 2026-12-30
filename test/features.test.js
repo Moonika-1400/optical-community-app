@@ -3736,6 +3736,164 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
     }
   });
 
+  await t.test('G2c: private profile hidden fields stay private in network search and profiles', async () => {
+    const profileUpdate = await api('/api/profile', {
+      method: 'PATCH',
+      cookie: cookies.student,
+      body: {
+        headline: 'Private Headline Token',
+        bio: 'Private Bio Token',
+        skills: 'Private Skill Token',
+        location: 'Private Location Token',
+        organizationName: 'Private Org Token'
+      }
+    });
+    assert.equal(profileUpdate.status, 200, profileUpdate.text);
+
+    const privacy = await api('/api/profile/privacy', {
+      method: 'PATCH',
+      cookie: cookies.student,
+      body: { isPrivate: true }
+    });
+    assert.equal(privacy.status, 200);
+
+    // Give the private member an administrator-verified profession and trainer approval.
+    const verified = await api(`/api/admin/users/${ids.student}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'verify_profession', profession: 'vision_technician' }
+    });
+    assert.equal(verified.status, 200, verified.text);
+    const trainerDb = new Database(DB_FILE);
+    trainerDb.prepare('UPDATE users SET trainer_approved = 1 WHERE id = ?').run(ids.student);
+    trainerDb.close();
+
+    // Non-connection (company), accepted connection (optician), pending requester (shop owner).
+    await api(`/api/connections/${ids.student}`, { method: 'DELETE', cookie: cookies.company });
+    await api(`/api/connections/${ids.student}`, { method: 'DELETE', cookie: cookies.optician });
+    const connectionRequest = await api(`/api/connections/${ids.student}/request`, {
+      method: 'POST',
+      cookie: cookies.optician,
+      body: {}
+    });
+    assert.ok(connectionRequest.status === 201 || connectionRequest.status === 200);
+    if (connectionRequest.status === 201) {
+      const accept = await api(`/api/connections/${ids.optician}/respond`, {
+        method: 'POST',
+        cookie: cookies.student,
+        body: { action: 'accept' }
+      });
+      assert.equal(accept.status, 200);
+    }
+    await api(`/api/connections/${ids.student}`, { method: 'DELETE', cookie: cookies.shop_owner });
+    const pendingRequest = await api(`/api/connections/${ids.student}/request`, {
+      method: 'POST',
+      cookie: cookies.shop_owner,
+      body: {}
+    });
+    assert.equal(pendingRequest.status, 201, pendingRequest.text);
+
+    async function profileOf(cookie) {
+      const response = await api(`/api/users/${ids.student}`, { cookie });
+      assert.equal(response.status, 200, response.text);
+      return response.json;
+    }
+
+    function hiddenProfile(data, expectedRelation) {
+      const user = data.user;
+      assert.equal(data.relation, expectedRelation);
+      assert.equal(user.canViewFull, false);
+      assert.equal(user.name, 'Sam Student');
+      assert.equal(user.role, 'student');
+      assert.equal(user.headline, '');
+      assert.equal(user.bio, '');
+      assert.equal(user.skills, '');
+      assert.equal(user.location, '');
+      assert.equal(user.organizationName, '');
+      assert.equal(user.professional, null);
+      assert.equal(user.verifiedProfession, '');
+      assert.equal(user.verifiedProfessionLabel, '');
+      assert.equal(user.trainerApproved, false);
+      assert.equal(user.email, '');
+    }
+
+    function fullProfile(data, canSeeEmail) {
+      const user = data.user;
+      assert.equal(user.canViewFull, true);
+      assert.equal(user.headline, 'Private Headline Token');
+      assert.equal(user.bio, 'Private Bio Token');
+      assert.equal(user.skills, 'Private Skill Token');
+      assert.equal(user.location, 'Private Location Token');
+      assert.equal(user.organizationName, 'Private Org Token');
+      assert.equal(user.professional.profession, 'vision_technician');
+      assert.equal(user.verifiedProfession, 'vision_technician');
+      assert.ok(user.verifiedProfessionLabel);
+      assert.equal(user.trainerApproved, true);
+      assert.equal(user.email, canSeeEmail ? EMAILS.student : '');
+    }
+
+    hiddenProfile(await profileOf(cookies.company), 'none');
+    hiddenProfile(await profileOf(cookies.shop_owner), 'pending_out');
+    fullProfile(await profileOf(cookies.optician), false);
+    fullProfile(await profileOf(cookies.student), true);
+    fullProfile(await profileOf(cookies.admin), true);
+
+    async function networkPeople(cookie, query = '') {
+      const response = await api(`/api/network${query}`, { cookie });
+      assert.equal(response.status, 200, response.text);
+      return response.json.people;
+    }
+
+    function networkStudent(people) {
+      return people.find((person) => person.id === ids.student);
+    }
+
+    const hiddenTokens = [
+      'Private Bio Token',
+      'Private Skill Token',
+      'Private Location Token',
+      'Private Org Token'
+    ];
+
+    // Hidden fields do not reveal a private member to non-connections or pending requesters.
+    for (const cookie of [cookies.company, cookies.shop_owner]) {
+      for (const token of hiddenTokens) {
+        const people = await networkPeople(cookie, `?search=${encodeURIComponent(token)}`);
+        assert.ok(!networkStudent(people), `hidden field token must not match: ${token}`);
+      }
+    }
+
+    // Name search and role search/filter keep working for private members.
+    const nameResults = await networkPeople(cookies.company, `?search=${encodeURIComponent('Sam Student')}`);
+    assert.ok(networkStudent(nameResults));
+    assert.equal(networkStudent(nameResults).bio, '');
+    const roleSearch = await networkPeople(cookies.company, '?search=student');
+    assert.ok(networkStudent(roleSearch), 'role search must still match a private member');
+    const roleFilter = await networkPeople(cookies.company, '?role=student');
+    assert.ok(networkStudent(roleFilter), 'role filter must still match a private member');
+
+    // Connected members and administrators can search hidden fields.
+    for (const cookie of [cookies.optician, cookies.admin]) {
+      const match = networkStudent(
+        await networkPeople(cookie, `?search=${encodeURIComponent('Private Location Token')}`)
+      );
+      assert.ok(match, 'allowed viewer must find private member by hidden location');
+      assert.equal(match.bio, 'Private Bio Token');
+      assert.equal(match.location, 'Private Location Token');
+      assert.equal(match.verifiedProfession, 'vision_technician');
+      assert.equal(match.trainerApproved, true);
+    }
+
+    await api('/api/profile/privacy', {
+      method: 'PATCH',
+      cookie: cookies.student,
+      body: { isPrivate: false }
+    });
+    const cleanupDb = new Database(DB_FILE);
+    cleanupDb.prepare('UPDATE users SET trainer_approved = 0 WHERE id = ?').run(ids.student);
+    cleanupDb.close();
+  });
+
   function createDirectoryHarness() {
     const elements = {};
     const createdButtons = [];

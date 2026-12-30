@@ -1007,6 +1007,9 @@ async function publicProfile(row, viewer) {
     profile.organizationName = '';
     profile.companySize = '';
     profile.founded = '';
+    profile.verifiedProfession = '';
+    profile.verifiedProfessionLabel = '';
+    profile.trainerApproved = false;
     profile.professional = null;
   }
   delete profile.isBlocked;
@@ -2860,7 +2863,12 @@ app.get('/api/activity', requireAuth, async (req, res) => {
 app.get('/api/network', requireAuth, async (req, res) => {
   const search = optionalText(req.query.search, 120);
   const role = optionalText(req.query.role, 40);
-  const params = { viewer: req.user.id };
+  const params = { viewer: req.user.id, isAdmin: req.user.isAdmin ? 1 : 0 };
+  const visibilitySql =
+    "(COALESCE(u.is_private, 0) = 0 OR u.id = @viewer OR @isAdmin = 1 OR EXISTS (" +
+    "SELECT 1 FROM connections c WHERE c.status = 'accepted' AND (" +
+    "(c.requester_id = u.id AND c.receiver_id = @viewer) OR " +
+    "(c.receiver_id = u.id AND c.requester_id = @viewer))))";
   let sql = `SELECT u.*,
       (SELECT COUNT(*) FROM posts p WHERE p.user_id = u.id) AS post_count,
       (SELECT COUNT(*) FROM connections c
@@ -2880,9 +2888,10 @@ app.get('/api/network', requireAuth, async (req, res) => {
     params.role = role;
   }
   if (search) {
-    sql += ` AND (LOWER(u.name) LIKE LOWER(@query) OR LOWER(u.bio) LIKE LOWER(@query)
+    sql += ` AND (LOWER(u.name) LIKE LOWER(@query) OR LOWER(u.role) LIKE LOWER(@query)
+              OR (${visibilitySql} AND (LOWER(u.bio) LIKE LOWER(@query)
               OR LOWER(u.skills) LIKE LOWER(@query) OR LOWER(u.location) LIKE LOWER(@query)
-              OR LOWER(u.role) LIKE LOWER(@query) OR LOWER(u.organization_name) LIKE LOWER(@query))`;
+              OR LOWER(u.organization_name) LIKE LOWER(@query))))`;
     params.query = `%${search}%`;
   }
   sql += ' ORDER BY u.is_admin ASC, u.created_at DESC LIMIT 200';
