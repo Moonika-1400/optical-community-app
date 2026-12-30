@@ -7729,6 +7729,24 @@ app.get('/api/directory', requireAuth, async (req, res, next) => {
       params.push(pattern, ...visibilityParams(), pattern, pattern);
     }
 
+    const parseLimit = (value) => {
+      const parsed = Number.parseInt(value, 10);
+      if (!Number.isFinite(parsed) || parsed <= 0) return 60;
+      return Math.min(parsed, 100);
+    };
+    const parseOffset = (value) => {
+      const parsed = Number.parseInt(value, 10);
+      if (!Number.isFinite(parsed) || parsed < 0) return 0;
+      return Math.min(parsed, 100000);
+    };
+    const limit = parseLimit(req.query.limit);
+    const offset = parseOffset(req.query.offset);
+
+    const totalRow = await db
+      .prepare(`SELECT COUNT(*) AS count FROM users u WHERE ${where.join(' AND ')}`)
+      .get(...params);
+    const total = Number(totalRow?.count || 0);
+
     const rows = await db
       .prepare(
         `SELECT u.id, u.name, u.role, u.profile_picture, u.eyeconnect_profession,
@@ -7739,10 +7757,10 @@ app.get('/api/directory', requireAuth, async (req, res, next) => {
                 u.is_private
          FROM users u
          WHERE ${where.join(' AND ')}
-         ORDER BY u.name ASC
-         LIMIT 60`
+         ORDER BY u.name ASC, u.id ASC
+         LIMIT ? OFFSET ?`
       )
-      .all(...params);
+      .all(...params, limit, offset);
 
     const results = [];
     for (const row of rows) {
@@ -7771,7 +7789,9 @@ app.get('/api/directory', requireAuth, async (req, res, next) => {
     }
 
     return res.json({
-      total: rows.length,
+      total,
+      limit,
+      offset,
       results
     });
   } catch (error) {
