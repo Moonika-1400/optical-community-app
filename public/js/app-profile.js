@@ -102,9 +102,13 @@
   function profileDetails(profile, isOrganization) {
     const experience = profile.experience;
     const education = profile.education;
+    const emptyBio =
+      profile.canViewFull === false
+        ? 'Profile details are shared with connections only.'
+        : 'This member has not added a bio yet.';
     return `<section class="feed-card profile-section">
         <h2>About</h2>
-        <p class="pre-wrap">${profile.bio ? App.esc(profile.bio) : 'This member has not added a bio yet.'}</p>
+        <p class="pre-wrap">${profile.bio ? App.esc(profile.bio) : emptyBio}</p>
       </section>
       ${
         experience
@@ -282,6 +286,14 @@
 
     App.render(`<div class="profile-page">
       ${profileHero(profile, data.relation, isSelf, isOrganization)}
+      ${
+        profile.canViewFull === false
+          ? `<section class="feed-card profile-section" data-private-notice aria-labelledby="privateAccountNoticeTitle">
+              <h2 id="privateAccountNoticeTitle">Private account</h2>
+              <p>This member keeps their full profile private. Connect with them to see more details.</p>
+            </section>`
+          : ''
+      }
       <div class="profile-layout">
         <div class="profile-main">
           ${isSelf && window.OCRole ? window.OCRole.dashboard(profile, { demo: false }) : ''}
@@ -318,11 +330,16 @@
     </div>`);
     document.title = `${profile.name} — Optical Community`;
     bindProfileActions(profile, data.relation, isSelf);
+    const feedEmptyText =
+      profile.canViewFull === false
+        ? (isOrganization ? 'Updates are shared with connections only.' : 'Activity is shared with connections only.')
+        : (isOrganization ? 'No updates yet' : 'No activity yet');
     try {
       await App.loadFeed(document.querySelector('[data-feed]'), {
         author: profile.id,
         showSample: false,
-        emptyText: isOrganization ? 'No updates yet' : 'No activity yet'
+        emptyText: feedEmptyText,
+        emptyHelp: profile.canViewFull === false ? '' : undefined
       });
     } catch (error) {
       document.querySelector('[data-feed]').innerHTML = `<p class="form-help">${App.esc(error.message)}</p>`;

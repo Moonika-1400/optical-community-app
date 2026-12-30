@@ -3894,6 +3894,272 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
     cleanupDb.close();
   });
 
+  await t.test('profile page renders the private-account notice only for hidden profiles', async () => {
+    const source = fs.readFileSync(path.join(ROOT, 'public', 'js', 'app-profile.js'), 'utf8');
+
+    function makeProfile(canViewFull) {
+      return {
+        id: 99,
+        name: 'Sam Student',
+        role: 'student',
+        roleLabel: 'Student',
+        email: '',
+        phone: '',
+        headline: '',
+        bio: '',
+        skills: '',
+        experience: '',
+        location: '',
+        education: '',
+        website: '',
+        organizationName: '',
+        companySize: '',
+        founded: '',
+        profilePicture: '',
+        isAdmin: false,
+        isPrivate: !canViewFull,
+        isOrganization: false,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        connectionCount: 1,
+        postCount: 2,
+        canViewFull
+      };
+    }
+
+    async function renderProfile(canViewFull) {
+      let html = '';
+      let feedOptions = null;
+      const App = {
+        pages: {},
+        state: { user: { id: 1 } },
+        api: async (pathname) => {
+          if (pathname === '/api/users/99') {
+            return { user: makeProfile(canViewFull), relation: 'none', isSelf: false };
+          }
+          return { jobs: [], counts: {} };
+        },
+        loading() {},
+        render(markup) {
+          html = markup;
+        },
+        loadFeed: async (_node, options) => {
+          feedOptions = options;
+        },
+        esc(value) {
+          return String(value ?? '');
+        },
+        escAttr(value) {
+          return String(value ?? '');
+        },
+        avatar() {
+          return '';
+        },
+        fullDate() {
+          return 'Today';
+        }
+      };
+      const document = {
+        title: '',
+        querySelector() {
+          return null;
+        }
+      };
+      const window = { OCApp: App, location: { replace() {} } };
+      vm.runInNewContext(source, { window, document, console, URL, setTimeout, clearTimeout });
+      await App.pages.profile({ params: { id: '99' } });
+      return { html, feedOptions };
+    }
+
+    const hidden = await renderProfile(false);
+    assert.ok(hidden.html.includes('data-private-notice'));
+    assert.ok(hidden.html.includes('aria-labelledby="privateAccountNoticeTitle"'));
+    assert.ok(!hidden.html.includes('role="status"'));
+    assert.ok(hidden.html.includes('>Private account</h2>'));
+    assert.ok(hidden.html.includes('This member keeps their full profile private. Connect with them to see more details.'));
+    assert.ok(hidden.html.includes('data-profile-connect="99"'));
+    assert.ok(hidden.html.includes('data-profile-report="99"'));
+    assert.ok(hidden.html.includes('Profile details are shared with connections only.'));
+    assert.ok(!hidden.html.includes('This member has not added a bio yet.'));
+    assert.equal(hidden.feedOptions.emptyText, 'Activity is shared with connections only.');
+    assert.equal(hidden.feedOptions.emptyHelp, '');
+    assert.ok(!hidden.html.includes('Posts from this member will appear here.'));
+
+    const full = await renderProfile(true);
+    assert.ok(!full.html.includes('data-private-notice'));
+    assert.ok(full.html.includes('data-profile-connect="99"'));
+    assert.ok(full.html.includes('data-profile-report="99"'));
+    assert.ok(full.html.includes('This member has not added a bio yet.'));
+    assert.equal(full.feedOptions.emptyText, 'No activity yet');
+    assert.equal(full.feedOptions.emptyHelp, undefined);
+    const homeSource = fs.readFileSync(path.join(ROOT, 'public', 'js', 'app-home.js'), 'utf8');
+    assert.ok(homeSource.includes('emptyHelp !== undefined'));
+    assert.ok(homeSource.includes("'Posts from this member will appear here.'"));
+  });
+
+  await t.test('real feed empty states keep private helper text hidden and default helper text intact', async () => {
+    function makeNode() {
+      return {
+        innerHTML: '',
+        textContent: '',
+        hidden: false,
+        disabled: false,
+        style: {},
+        dataset: {},
+        classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+        addEventListener() {},
+        removeEventListener() {},
+        querySelector() { return null; },
+        querySelectorAll() { return []; },
+        insertAdjacentHTML() {},
+        getAttribute() { return null; },
+        setAttribute() {},
+        removeAttribute() {},
+        closest() { return null; },
+        remove() {},
+        focus() {},
+        scrollIntoView() {}
+      };
+    }
+
+    async function renderWithRealApp(apiResponder, page) {
+      const appView = makeNode();
+      const modalRoot = makeNode();
+      const toastStack = makeNode();
+      const feedNode = makeNode();
+      const nodes = new Map([
+        ['appView', appView],
+        ['modalRoot', modalRoot],
+        ['toastStack', toastStack]
+      ]);
+      const documentStub = {
+        readyState: 'loading',
+        hidden: false,
+        title: '',
+        documentElement: { style: {} },
+        body: makeNode(),
+        getElementById(id) { return nodes.get(id) || null; },
+        querySelector(selector) { return selector === '[data-feed]' ? feedNode : null; },
+        querySelectorAll() { return []; },
+        addEventListener() {},
+        removeEventListener() {},
+        createElement() { return makeNode(); }
+      };
+      const windowStub = {
+        location: { pathname: '/', search: '', hash: '', origin: 'http://127.0.0.1', replace() {}, assign() {}, reload() {} },
+        history: { pushState() {} },
+        addEventListener() {},
+        scrollTo() {},
+        setTimeout,
+        clearTimeout,
+        setInterval,
+        clearInterval,
+        OC: {
+          firstName: (name) => String(name || '').split(' ')[0],
+          initials: (name) => String(name || '').slice(0, 2),
+          api: apiResponder
+        },
+        getComputedStyle() { return { getPropertyValue() { return ''; } }; }
+      };
+      const sandbox = {
+        window: windowStub,
+        document: documentStub,
+        console,
+        URL,
+        URLSearchParams,
+        setTimeout,
+        clearTimeout,
+        setInterval,
+        clearInterval,
+        navigator: {},
+        requestAnimationFrame: (callback) => setTimeout(callback, 0)
+      };
+      const context = vm.createContext(sandbox);
+      for (const file of ['app-core.js', 'app-home.js', 'app-profile.js']) {
+        vm.runInContext(
+          fs.readFileSync(path.join(ROOT, 'public', 'js', file), 'utf8'),
+          context,
+          { filename: file }
+        );
+      }
+      const App = windowStub.OCApp;
+      await page(App);
+      return { appView, feedNode };
+    }
+
+    function makeProfile({ canViewFull, role = 'student', roleLabel = 'Student' }) {
+      return {
+        id: 99,
+        name: 'Sam Student',
+        role,
+        roleLabel,
+        email: '',
+        phone: '',
+        headline: '',
+        bio: '',
+        skills: '',
+        experience: '',
+        location: '',
+        education: '',
+        website: '',
+        organizationName: '',
+        companySize: '',
+        founded: '',
+        profilePicture: '',
+        isAdmin: false,
+        isPrivate: !canViewFull,
+        isOrganization: role !== 'student',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        connectionCount: 1,
+        postCount: 2,
+        canViewFull
+      };
+    }
+
+    async function renderProfile(profile) {
+      return renderWithRealApp(async (pathname) => {
+        if (pathname === '/api/users/99') {
+          return { user: profile, relation: 'none', isSelf: false };
+        }
+        if (pathname.startsWith('/api/jobs')) return { jobs: [] };
+        if (pathname.startsWith('/api/posts')) return { posts: [], nextBefore: null };
+        throw new Error(`Unexpected API call: ${pathname}`);
+      }, async (App) => {
+        await App.pages.profile({ params: { id: '99' } });
+      });
+    }
+
+    const privateProfile = await renderProfile(makeProfile({ canViewFull: false }));
+    assert.ok(privateProfile.feedNode.innerHTML.includes('<h2>Activity is shared with connections only.</h2>'));
+    assert.ok(!privateProfile.feedNode.innerHTML.includes('Posts from this member will appear here.'));
+
+    const fullProfile = await renderProfile(makeProfile({ canViewFull: true }));
+    assert.ok(fullProfile.feedNode.innerHTML.includes('<h2>No activity yet</h2>'));
+    assert.ok(fullProfile.feedNode.innerHTML.includes('<p>Posts from this member will appear here.</p>'));
+
+    const home = await renderWithRealApp(async (pathname) => {
+      if (pathname === '/api/network') return { people: [], counts: {} };
+      if (pathname.startsWith('/api/jobs')) return { jobs: [] };
+      if (pathname.startsWith('/api/posts')) return { posts: [], nextBefore: null };
+      throw new Error(`Unexpected API call: ${pathname}`);
+    }, async (App) => {
+      await App.pages.home({ user: { id: 1, name: 'Sam Student', role: 'student', roleLabel: 'Student' } });
+    });
+    assert.ok(home.feedNode.innerHTML.includes('<h2>No posts yet</h2>'));
+    assert.ok(home.feedNode.innerHTML.includes('<p>Be the first to share an update.</p>'));
+
+    const privateOrganization = await renderProfile(
+      makeProfile({ canViewFull: false, role: 'company', roleLabel: 'Optical Company' })
+    );
+    assert.ok(privateOrganization.feedNode.innerHTML.includes('<h2>Updates are shared with connections only.</h2>'));
+    assert.ok(!privateOrganization.feedNode.innerHTML.includes('Posts from this member will appear here.'));
+
+    const fullOrganization = await renderProfile(
+      makeProfile({ canViewFull: true, role: 'company', roleLabel: 'Optical Company' })
+    );
+    assert.ok(fullOrganization.feedNode.innerHTML.includes('<h2>No updates yet</h2>'));
+    assert.ok(fullOrganization.feedNode.innerHTML.includes('<p>Posts from this member will appear here.</p>'));
+  });
+
   function createDirectoryHarness() {
     const elements = {};
     const createdButtons = [];

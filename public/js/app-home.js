@@ -144,7 +144,7 @@
     </div>`;
   }
 
-  async function loadFeed(container, { author, showSample = true, emptyText } = {}) {
+  async function loadFeed(container, { author, showSample = true, emptyText, emptyHelp } = {}) {
     const limit = 10;
     let before = null;
     let done = false;
@@ -159,7 +159,12 @@
         container.innerHTML = App.empty({
           icon: '✍',
           title: emptyText || 'No posts yet',
-          text: author ? 'Posts from this member will appear here.' : 'Be the first to share an update.'
+          text:
+            emptyHelp !== undefined
+              ? emptyHelp
+              : author
+                ? 'Posts from this member will appear here.'
+                : 'Be the first to share an update.'
         });
         done = true;
         return;
