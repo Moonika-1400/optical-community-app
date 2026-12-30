@@ -82,6 +82,16 @@ window.OCApp = window.OCApp || { pages: {}, state: {} };
     return esc(value);
   }
 
+  // Web image paths are stored as site-relative URLs such as
+  // /uploads/posts/... . Turn them into absolute URLs so the browser resolves
+  // them against the application origin in every preview context.
+  function assetUrl(value) {
+    const path = String(value === null || value === undefined ? '' : value).trim();
+    if (!path) return '';
+    if (/^https?:\/\//i.test(path)) return path;
+    return `${window.location.origin}${path.startsWith('/') ? path : `/${path}`}`;
+  }
+
   function initials(name) {
     return window.OC.initials(name);
   }
@@ -454,7 +464,7 @@ window.OCApp = window.OCApp || { pages: {}, state: {} };
       </header>
       ${author.isAdmin ? '<span class="admin-chip">Admin</span>' : ''}
       ${post.content ? `<div class="post-content">${esc(post.content)}</div>` : ''}
-      ${post.imagePath ? `<div class="post-image"><img src="${escAttr(post.imagePath)}" alt="Image shared by ${escAttr(author.name || 'a member')}" loading="lazy"></div>` : ''}
+      ${post.imagePath ? `<div class="post-image"><img src="${escAttr(assetUrl(post.imagePath))}" alt="Image shared by ${escAttr(author.name || 'a member')}" loading="lazy"></div>` : ''}
       <div class="post-stats">
         <span data-like-count>${post.likeCount || 0} ${post.likeCount === 1 ? 'reaction' : 'reactions'}</span>
         <span><span data-comment-count>${post.commentCount || 0}</span> comments · <span data-share-count>${post.shareCount || 0}</span> shares</span>
@@ -732,7 +742,7 @@ window.OCApp = window.OCApp || { pages: {}, state: {} };
           </label>
           ${
             image
-              ? `<div class="edit-current-image"><img src="${escAttr(image.getAttribute('src'))}" alt="Current post image"><label class="check-row"><input type="checkbox" name="removeImage"> Remove the current image</label></div>`
+              ? `<div class="edit-current-image"><img src="${escAttr(assetUrl(image.getAttribute('src')))}" alt="Current post image"><label class="check-row"><input type="checkbox" name="removeImage"> Remove the current image</label></div>`
               : ''
           }
           <label class="composer-attach edit-attach" title="Add or replace a photo">
