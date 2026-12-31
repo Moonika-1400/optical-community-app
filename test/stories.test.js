@@ -369,11 +369,21 @@ test('Stories feature', async (t) => {
     const viewerItem = viewerFeed.json.stories.find((item) => item.id === storyId);
     assert.ok(viewerItem);
     assert.equal(viewerItem.viewed, true, 'viewed story is marked for the viewer');
-    assert.equal(viewerItem.viewCount, 2, 'owner view is not counted; duplicate view counts once');
+    assert.equal(viewerItem.viewCount, 0, 'non-owners cannot see story view counts');
 
     const ownerFeed = await api('/api/stories', { cookie: cookies.owner });
     const ownerItem = ownerFeed.json.stories.find((item) => item.id === storyId);
     assert.equal(ownerItem.viewCount, 2);
+
+    const adminLogin = await api('/api/login', {
+      method: 'POST',
+      body: { email: 'admin@stories.test', password: 'AdminPass123!' }
+    });
+    assert.equal(adminLogin.status, 200, adminLogin.text);
+    const adminFeed = await api('/api/stories', { cookie: adminLogin.cookie });
+    const adminItem = adminFeed.json.stories.find((item) => item.id === storyId);
+    assert.ok(adminItem);
+    assert.equal(adminItem.viewCount, 2, 'admins can see story view counts');
 
     const viewers = await api(`/api/stories/${storyId}/viewers`, { cookie: cookies.owner });
     assert.equal(viewers.status, 200, viewers.text);

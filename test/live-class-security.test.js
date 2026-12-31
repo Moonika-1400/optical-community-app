@@ -487,3 +487,109 @@ test('cancelled classes keep historical information and recordings remain access
   assert.equal(detail.json.liveClass.status, 'ended');
   assert.equal(detail.json.liveClass.recordingUrl, 'https://example.com/recording');
 });
+
+async function createCourse(ownerCookie, published = false) {
+  const created = await api('/api/courses', {
+    method: 'POST',
+    cookie: ownerCookie,
+    body: { title: 'Linked Live Course', category: 'Optometry', level: 'Beginner', price: 0 }
+  });
+  assert.equal(created.status, 201, created.text);
+  const courseId = created.json.course.id;
+  if (published) {
+    const publishedCourse = await api(`/api/courses/${courseId}`, {
+      method: 'PATCH',
+      cookie: ownerCookie,
+      body: { isPublished: true }
+    });
+    assert.equal(publishedCourse.status, 200, publishedCourse.text);
+  }
+  return courseId;
+}
+
+async function createLinkedClass(ownerCookie, courseId, title = 'Linked Live Class') {
+  const created = await api('/api/live-classes', {
+    method: 'POST',
+    cookie: ownerCookie,
+    body: {
+      title,
+      scheduledAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+      durationMinutes: 60,
+      courseId
+    }
+  });
+  assert.equal(created.status, 201, created.text);
+  return created.json.liveClass.id;
+}
+
+test('enrolled members can join course-linked live classes', async () => {
+  const courseId = await createCourse(cookies.trainer, true);
+  const enrolled = await api(`/api/courses/${courseId}/enroll`, {
+    method: 'POST',
+    cookie: cookies.member,
+    body: {}
+  });
+  assert.equal(enrolled.status, 200, enrolled.text);
+
+  const linkedId = await createLinkedClass(cookies.trainer, courseId);
+  const join = await api(`/api/live-classes/${linkedId}/join`, {
+    method: 'POST',
+    cookie: cookies.member,
+    body: {}
+  });
+  assert.equal(join.status, 200, join.text);
+  assert.ok(join.json.meetingUrl, 'enrolled member receives the meeting URL');
+
+  const detail = await api(`/api/live-classes/${linkedId}`, { cookie: cookies.member });
+  assert.equal(detail.status, 200, detail.text);
+  assert.equal(detail.json.attending, true, 'attendance is recorded');
+});
+
+test('non-enrolled members cannot join course-linked live classes', async () => {
+  const courseId = await createCourse(cookies.trainer, true);
+  const linkedId = await createLinkedClass(cookies.trainer, courseId);
+
+  const join = await api(`/api/live-classes/${linkedId}/join`, {
+    method: 'POST',
+    cookie: cookies.member,
+    body: {}
+  });
+  assert.equal(join.status, 403, join.text);
+  assert.equal(join.json.meetingUrl, undefined, 'no meeting URL is exposed');
+
+  const detail = await api(`/api/live-classes/${linkedId}`, { cookie: cookies.member });
+  assert.equal(detail.status, 200, detail.text);
+  assert.equal(detail.json.attending, false, 'attendance is not recorded');
+});
+
+test('course-linked live class owners and admins can join without enrolment', async () => {
+  const courseId = await createCourse(cookies.trainer, true);
+  const linkedId = await createLinkedClass(cookies.trainer, courseId);
+
+  const ownerJoin = await api(`/api/live-classes/${linkedId}/join`, {
+    method: 'POST',
+    cookie: cookies.trainer,
+    body: {}
+  });
+  assert.equal(ownerJoin.status, 200, ownerJoin.text);
+  assert.ok(ownerJoin.json.meetingUrl, 'owner receives the meeting URL');
+
+  const adminJoin = await api(`/api/live-classes/${linkedId}/join`, {
+    method: 'POST',
+    cookie: cookies.admin,
+    body: {}
+  });
+  assert.equal(adminJoin.status, 200, adminJoin.text);
+  assert.ok(adminJoin.json.meetingUrl, 'admin receives the meeting URL');
+});
+
+test('standalone live classes remain open to members', async () => {
+  const standaloneId = await createClass(cookies.trainer, 'Standalone Open Class');
+  const join = await api(`/api/live-classes/${standaloneId}/join`, {
+    method: 'POST',
+    cookie: cookies.member,
+    body: {}
+  });
+  assert.equal(join.status, 200, join.text);
+  assert.ok(join.json.meetingUrl, 'member receives the meeting URL');
+});

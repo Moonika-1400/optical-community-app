@@ -980,6 +980,8 @@
       state.imageElapsed = 0;
 
       const isOwner = String(story.userId) === String(currentUserId);
+      const isAdmin = Boolean(App.state.user && App.state.user.isAdmin);
+      const canSeeViewCount = isOwner || isAdmin;
       const viewCount = Number(story.viewCount) || 0;
 
       progressBars.innerHTML = group.stories
@@ -1007,7 +1009,7 @@
         captionEl.textContent = '';
         captionEl.hidden = true;
       }
-      statusEl.textContent = isOwner
+      statusEl.textContent = canSeeViewCount
         ? `${viewCount} ${viewCount === 1 ? 'view' : 'views'}`
         : '';
       viewersToggle.hidden = !isOwner;

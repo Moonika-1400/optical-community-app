@@ -5944,6 +5944,18 @@ app.post('/api/live-classes/:id/join', requireAuth, async (req, res) => {
   if (liveClass.status === 'ended') {
     return res.status(400).json({ error: 'This class has ended.' });
   }
+  const isOwner = Number(liveClass.trainer_id) === Number(req.user.id);
+  const isAdmin = Boolean(req.user.isAdmin);
+  if (liveClass.course_id && !isOwner && !isAdmin) {
+    const enrolled = await db
+      .prepare('SELECT 1 FROM enrollments WHERE course_id = ? AND user_id = ?')
+      .get(liveClass.course_id, req.user.id);
+    if (!enrolled) {
+      return res
+        .status(403)
+        .json({ error: 'Enrol in the linked course before joining this live class.' });
+    }
+  }
   await db.prepare('INSERT INTO live_class_attendance (class_id, user_id) VALUES (?, ?) ON CONFLICT (class_id, user_id) DO NOTHING').run(
     id,
     req.user.id
@@ -6130,9 +6142,11 @@ app.get('/api/stories', requireAuth, async (req, res) => {
     const viewed = await db
       .prepare('SELECT 1 FROM story_views WHERE story_id = ? AND viewer_id = ?')
       .get(row.id, req.user.id);
-    const viewCount = (
+    const rawViewCount = (
       await db.prepare('SELECT COUNT(*) AS c FROM story_views WHERE story_id = ?').get(row.id)
     ).c;
+    const canSeeViewCount =
+      req.user.id === row.user_id || Boolean(req.user.isAdmin);
     result.push({
       id: row.id,
       userId: row.user_id,
@@ -6144,7 +6158,7 @@ app.get('/api/stories', requireAuth, async (req, res) => {
       createdAt: row.created_at,
       expiresAt: row.expires_at,
       viewed: Boolean(viewed),
-      viewCount: Number(viewCount || 0)
+      viewCount: canSeeViewCount ? Number(rawViewCount || 0) : 0
     });
   }
   return res.json({ stories: result });
