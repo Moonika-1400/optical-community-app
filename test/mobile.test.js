@@ -582,6 +582,162 @@ test('Expo mobile integration', async (t) => {
     assert.equal(anonymous.status, 401);
   });
 
+  await t.test('private directory API redacts hidden profile fields for mobile viewers', async () => {
+    const hiddenTokens = [
+      'Mobile Private Headline',
+      'Mobile Private Bio',
+      'Mobile Private Skills',
+      'Mobile Private Location',
+      'Mobile Private Experience',
+      'Mobile Private Education',
+      'https://mobile-private.example.test',
+      'Mobile Private Org',
+      'Mobile Private Size'
+    ];
+    try {
+      const update = await mobile('/api/profile', {
+        method: 'PATCH',
+        token: registered.optometrist.token,
+        body: {
+          headline: 'Mobile Private Headline',
+          bio: 'Mobile Private Bio',
+          skills: 'Mobile Private Skills',
+          location: 'Mobile Private Location',
+          experience: 'Mobile Private Experience',
+          education: 'Mobile Private Education',
+          website: 'https://mobile-private.example.test',
+          organizationName: 'Mobile Private Org',
+          companySize: 'Mobile Private Size',
+          founded: '1999'
+        }
+      });
+      assert.equal(update.status, 200, update.text);
+
+      const privacy = await mobile('/api/profile/privacy', {
+        method: 'PATCH',
+        token: registered.optometrist.token,
+        body: { isPrivate: true }
+      });
+      assert.equal(privacy.status, 200, privacy.text);
+
+      const directory = await mobile('/api/directory', { token: registered.owner.token });
+      assert.equal(directory.status, 200, directory.text);
+      const card = directory.json.results.find(
+        (item) => item.id === registered.optometrist.id
+      );
+      assert.ok(card, 'private member still appears in the directory');
+      assert.equal(card.name, 'Mobile Optometrist');
+      assert.equal(card.profession, '');
+      assert.equal(card.professionLabel, '');
+      assert.deepEqual(card.qualifications, []);
+      assert.equal(card.workplaceLabel, '');
+      assert.equal(card.organizationName, '');
+      assert.equal(card.city, '');
+      assert.equal(card.district, '');
+      assert.equal(card.state, '');
+      assert.equal(card.relation, 'none');
+      for (const key of [
+        'email',
+        'phone',
+        'headline',
+        'bio',
+        'skills',
+        'experience',
+        'education',
+        'website',
+        'companySize',
+        'founded',
+        'professional',
+        'verifiedProfession',
+        'trainerApproved'
+      ]) {
+        assert.ok(!(key in card), `directory result must not expose ${key}`);
+      }
+      for (const token of hiddenTokens) {
+        assert.ok(!directory.text.includes(token), `directory must not leak: ${token}`);
+      }
+
+      const profile = await mobile(`/api/users/${registered.optometrist.id}`, {
+        token: registered.owner.token
+      });
+      assert.equal(profile.status, 200, profile.text);
+      assert.equal(profile.json.relation, 'none');
+      const user = profile.json.user;
+      assert.equal(user.canViewFull, false);
+      assert.equal(user.headline, '');
+      assert.equal(user.bio, '');
+      assert.equal(user.skills, '');
+      assert.equal(user.experience, '');
+      assert.equal(user.location, '');
+      assert.equal(user.education, '');
+      assert.equal(user.website, '');
+      assert.equal(user.organizationName, '');
+      assert.equal(user.companySize, '');
+      assert.equal(user.founded, '');
+      assert.equal(user.phone, '');
+      assert.equal(user.email, '');
+      assert.equal(user.professional, null);
+      assert.equal(user.verifiedProfession, '');
+      assert.equal(user.trainerApproved, false);
+      for (const token of hiddenTokens) {
+        assert.ok(!profile.text.includes(token), `profile must not leak: ${token}`);
+      }
+
+      const network = await mobile('/api/network', { token: registered.owner.token });
+      assert.equal(network.status, 200, network.text);
+      const person = network.json.people.find(
+        (item) => item.id === registered.optometrist.id
+      );
+      assert.ok(person);
+      assert.equal(person.connectionStatus, 'none');
+      assert.equal(person.headline, '');
+      assert.equal(person.bio, '');
+      assert.equal(person.skills, '');
+      assert.equal(person.experience, '');
+      assert.equal(person.location, '');
+      assert.equal(person.education, '');
+      assert.equal(person.website, '');
+      assert.equal(person.organizationName, '');
+      assert.equal(person.companySize, '');
+      assert.equal(person.founded, '');
+      assert.equal(person.phone, '');
+      assert.equal(person.email, '');
+      assert.equal(person.professional, null);
+      for (const token of hiddenTokens) {
+        const search = await mobile(`/api/network?search=${encodeURIComponent(token)}`, {
+          token: registered.owner.token
+        });
+        assert.ok(
+          !search.json.people.some((item) => item.id === registered.optometrist.id),
+          `hidden token must not match in network search: ${token}`
+        );
+      }
+    } finally {
+      await mobile('/api/profile/privacy', {
+        method: 'PATCH',
+        token: registered.optometrist.token,
+        body: { isPrivate: false }
+      });
+      const restore = await mobile('/api/profile', {
+        method: 'PATCH',
+        token: registered.optometrist.token,
+        body: {
+          headline: 'Optometrist at City Eye Hospital',
+          bio: '',
+          skills: '',
+          location: '',
+          experience: '',
+          education: '',
+          website: '',
+          organizationName: 'Vision Care Center',
+          companySize: '',
+          founded: ''
+        }
+      });
+      assert.equal(restore.status, 200, restore.text);
+    }
+  });
+
   await t.test('connections use the existing request, accept and remove APIs', async () => {
     const request = await mobile(`/api/connections/${registered.optometrist.id}/request`, {
       method: 'POST',
@@ -668,6 +824,17 @@ test('Expo mobile integration', async (t) => {
     assert.ok(ui.includes('if (!applied) return;'));
     assert.ok(ui.includes('footerError'));
     assert.ok(ui.includes('const loadMore = useCallback'));
+  });
+
+  await t.test('mobile directory rows omit empty protected fields with safe fallbacks', async () => {
+    const ui = fs.readFileSync(path.join(ROOT, 'mobile', 'src', 'screens', 'DirectoryScreen.js'), 'utf8');
+    assert.ok(ui.includes('{person.name}'));
+    assert.ok(ui.includes('person.professionLabel || person.role'));
+    assert.ok(ui.includes('person.qualifications && person.qualifications.length'));
+    assert.ok(ui.includes('person.organizationName ?'));
+    assert.ok(ui.includes('personLine(person) ?'));
+    assert.ok(ui.includes(".filter(Boolean).join(' · ')"));
+    assert.doesNotMatch(ui, /professionLabel \|\| 'Member'/);
   });
 
   await stopServer();

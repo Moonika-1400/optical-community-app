@@ -3526,6 +3526,32 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
       assert.ok(result.name);
     };
 
+    const directorySensitiveKeys = [
+      'email',
+      'phone',
+      'headline',
+      'bio',
+      'skills',
+      'experience',
+      'education',
+      'website',
+      'companySize',
+      'founded',
+      'professional',
+      'verifiedProfession',
+      'verifiedProfessionLabel',
+      'trainerApproved',
+      'isPrivate',
+      'canViewFull'
+    ];
+    const sensitiveKeysAbsent = (results) => {
+      for (const result of results) {
+        for (const key of directorySensitiveKeys) {
+          assert.ok(!(key in result), `directory result must not expose ${key}`);
+        }
+      }
+    };
+
     const protectedQueries = [
       '?profession=vision_technician',
       `?qualification=${encodeURIComponent('Vision Technician')}`,
@@ -3534,9 +3560,17 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
       `?district=${encodeURIComponent('Pune District')}`,
       '?city=Pune'
     ];
+    const combinedProtectedQueries = [
+      '?profession=vision_technician&city=Pune',
+      `?workplaceType=vision_center&district=${encodeURIComponent('Pune District')}`,
+      `?state=${encodeURIComponent('Maharashtra')}&city=Pune&profession=vision_technician`,
+      `?qualification=${encodeURIComponent('%')}`,
+      `?qualification=${encodeURIComponent('%')}&city=Pune`
+    ];
     const locationSearches = ['?q=Pune', '?q=pune', `?q=${encodeURIComponent('Pune District')}`];
 
     const nonConnectionResults = await directory(cookies.company);
+    sensitiveKeysAbsent(nonConnectionResults);
     restrictedFieldsHidden(studentResult(nonConnectionResults));
     const resultNames = nonConnectionResults.map((item) => item.name);
     assert.deepEqual(
@@ -3546,6 +3580,7 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
     assert.ok(nonConnectionResults.length <= 60);
 
     const pendingResults = await directory(cookies.shop_owner);
+    sensitiveKeysAbsent(pendingResults);
     restrictedFieldsHidden(studentResult(pendingResults));
 
     // Empty filters remain ignored and keep the unfiltered private-member view.
@@ -3553,6 +3588,7 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
       cookies.company,
       '?profession=&qualification=&workplaceType=&state=&district=&city=&q='
     );
+    sensitiveKeysAbsent(emptyFilters);
     restrictedFieldsHidden(studentResult(emptyFilters));
 
     // Oversized filter values are still handled without an error.
@@ -3577,6 +3613,20 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
       assert.ok(
         !filtered.some((item) => item.id === ids.student),
         `pending requester must not find private member with ${query}`
+      );
+    }
+
+    // Combined and wildcard protected filters do not bypass the privacy guard.
+    for (const query of combinedProtectedQueries) {
+      const nonConnectionFiltered = await directory(cookies.company, query);
+      assert.ok(
+        !nonConnectionFiltered.some((item) => item.id === ids.student),
+        `non-connection must not find private member with combined or wildcard filter ${query}`
+      );
+      const pendingFiltered = await directory(cookies.shop_owner, query);
+      assert.ok(
+        !pendingFiltered.some((item) => item.id === ids.student),
+        `pending requester must not find private member with combined or wildcard filter ${query}`
       );
     }
 
@@ -3608,7 +3658,7 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
       ['admin', cookies.admin]
     ];
     for (const [label, cookie] of allowedViewers) {
-      for (const query of [...protectedQueries, ...locationSearches]) {
+      for (const query of [...protectedQueries, ...combinedProtectedQueries, ...locationSearches]) {
         const results = await directory(cookie, query);
         const result = studentResult(results);
         assert.ok(result, `${label} must find private member with ${query}`);
@@ -3617,6 +3667,7 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
     }
 
     const connectedResults = await directory(cookies.optician);
+    sensitiveKeysAbsent(connectedResults);
     const connectedStudent = studentResult(connectedResults);
     assert.ok(connectedStudent.profession.length > 0);
     assert.equal(connectedStudent.relation, 'connected');
@@ -3628,6 +3679,7 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
     const adminResults = await directory(cookies.admin);
     const adminStudent = studentResult(adminResults);
     assert.ok(adminStudent.profession.length > 0);
+    sensitiveKeysAbsent(adminResults);
 
     // Blocked accounts remain excluded.
     const block = await api(`/api/admin/users/${ids.recruiter}`, {
@@ -3653,6 +3705,7 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
     });
     assert.equal(publicStudent.status, 200);
     const publicResults = await directory(cookies.company);
+    sensitiveKeysAbsent(publicResults);
     const publicResult = studentResult(publicResults);
     assert.ok(publicResult.profession.length > 0);
     for (const query of [...protectedQueries, ...locationSearches]) {
@@ -3745,7 +3798,13 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
         bio: 'Private Bio Token',
         skills: 'Private Skill Token',
         location: 'Private Location Token',
-        organizationName: 'Private Org Token'
+        organizationName: 'Private Org Token',
+        phone: '+91 90000 00009',
+        experience: 'Private Experience Token',
+        education: 'Private Education Token',
+        website: 'https://private.example.test/profile',
+        companySize: 'Private Company Size Token',
+        founded: '1999'
       }
     });
     assert.equal(profileUpdate.status, 200, profileUpdate.text);
@@ -3810,6 +3869,12 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
       assert.equal(user.skills, '');
       assert.equal(user.location, '');
       assert.equal(user.organizationName, '');
+      assert.equal(user.phone, '');
+      assert.equal(user.experience, '');
+      assert.equal(user.education, '');
+      assert.equal(user.website, '');
+      assert.equal(user.companySize, '');
+      assert.equal(user.founded, '');
       assert.equal(user.professional, null);
       assert.equal(user.verifiedProfession, '');
       assert.equal(user.verifiedProfessionLabel, '');
@@ -3825,6 +3890,12 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
       assert.equal(user.skills, 'Private Skill Token');
       assert.equal(user.location, 'Private Location Token');
       assert.equal(user.organizationName, 'Private Org Token');
+      assert.equal(user.phone, canSeeEmail ? '+91 90000 00009' : '');
+      assert.equal(user.experience, 'Private Experience Token');
+      assert.equal(user.education, 'Private Education Token');
+      assert.equal(user.website, 'https://private.example.test/profile');
+      assert.equal(user.companySize, 'Private Company Size Token');
+      assert.equal(user.founded, '1999');
       assert.equal(user.professional.profession, 'vision_technician');
       assert.equal(user.verifiedProfession, 'vision_technician');
       assert.ok(user.verifiedProfessionLabel);
@@ -3848,11 +3919,52 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
       return people.find((person) => person.id === ids.student);
     }
 
+    function hiddenNetworkPerson(person, expectedStatus) {
+      assert.ok(person);
+      assert.equal(person.connectionStatus, expectedStatus);
+      assert.equal(person.canViewFull, false);
+      assert.equal(person.name, 'Sam Student');
+      assert.equal(person.headline, '');
+      assert.equal(person.bio, '');
+      assert.equal(person.skills, '');
+      assert.equal(person.experience, '');
+      assert.equal(person.location, '');
+      assert.equal(person.education, '');
+      assert.equal(person.website, '');
+      assert.equal(person.organizationName, '');
+      assert.equal(person.companySize, '');
+      assert.equal(person.founded, '');
+      assert.equal(person.phone, '');
+      assert.equal(person.professional, null);
+      assert.equal(person.verifiedProfession, '');
+      assert.equal(person.verifiedProfessionLabel, '');
+      assert.equal(person.trainerApproved, false);
+      assert.equal(person.email, '');
+    }
+
+    // Full hidden-field matrix for non-connection and outgoing pending views.
+    hiddenNetworkPerson(networkStudent(await networkPeople(cookies.company)), 'none');
+    hiddenNetworkPerson(networkStudent(await networkPeople(cookies.shop_owner)), 'pending_out');
+
+    // Reverse pending direction: student requests company, so company sees pending_in.
+    const reverseRequest = await api(`/api/connections/${ids.company}/request`, {
+      method: 'POST',
+      cookie: cookies.student,
+      body: {}
+    });
+    assert.ok(reverseRequest.status === 201 || reverseRequest.status === 200, reverseRequest.text);
+    hiddenProfile(await profileOf(cookies.company), 'pending_in');
+    hiddenNetworkPerson(networkStudent(await networkPeople(cookies.company)), 'pending_in');
+
     const hiddenTokens = [
       'Private Bio Token',
       'Private Skill Token',
       'Private Location Token',
-      'Private Org Token'
+      'Private Org Token',
+      'Private Experience Token',
+      'Private Education Token',
+      'Private Company Size Token',
+      'https://private.example.test/profile'
     ];
 
     // Hidden fields do not reveal a private member to non-connections or pending requesters.
@@ -3884,6 +3996,20 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
       assert.equal(match.trainerApproved, true);
     }
 
+    await api(`/api/connections/${ids.company}`, { method: 'DELETE', cookie: cookies.student });
+    const restoreProfile = await api('/api/profile', {
+      method: 'PATCH',
+      cookie: cookies.student,
+      body: {
+        phone: '',
+        experience: '',
+        education: '',
+        website: '',
+        companySize: '',
+        founded: ''
+      }
+    });
+    assert.equal(restoreProfile.status, 200, restoreProfile.text);
     await api('/api/profile/privacy', {
       method: 'PATCH',
       cookie: cookies.student,
@@ -4401,6 +4527,42 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
     assert.equal(button.disabled, false);
     assert.equal(button.textContent, 'Load more');
     assert.match(harness.elements.directoryResults.innerHTML, /Second Person/);
+  });
+
+  await t.test('directory cards render redacted private members with safe fallback text', async () => {
+    const harness = createDirectoryHarness();
+    await flushDirectory();
+    assert.equal(harness.directoryCalls.length, 1);
+    harness.directoryCalls[0].resolve({
+      results: [
+        {
+          id: 99,
+          name: 'Sam Student',
+          role: 'student',
+          profilePicture: '',
+          profession: '',
+          professionLabel: '',
+          qualifications: [],
+          workplaceLabel: '',
+          organizationName: '',
+          city: '',
+          district: '',
+          state: '',
+          isSelf: false,
+          relation: 'none'
+        }
+      ],
+      total: 1
+    });
+    await flushDirectory();
+    const html = harness.elements.directoryResults.innerHTML;
+    assert.ok(html.includes('Sam Student'));
+    assert.ok(html.includes('<p class="ec-role">Member</p>'));
+    assert.ok(html.includes('Independent'));
+    assert.ok(html.includes('Location not shared'));
+    assert.ok(html.includes('View profile'));
+    assert.doesNotMatch(html, /undefined|null|NaN/);
+    assert.equal(harness.elements.directoryCount.textContent, '1 of 1 professional found');
   });
 
   await t.test('G6: reverse connection requests after decline', async () => {
