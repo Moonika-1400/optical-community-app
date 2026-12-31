@@ -1173,7 +1173,18 @@
   }
 
   .job-detail-actions .btn {
-    flex: 1;
+    flex: 1 1 calc(50% - 4px);
+    min-height: 44px;
+  }
+
+  .job-detail-manage .btn {
+    min-height: 44px;
+  }
+
+  .job-contact a,
+  .job-contact p {
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
 
   .profile-cover {

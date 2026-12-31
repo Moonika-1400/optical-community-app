@@ -4833,4 +4833,111 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
     clearPair(student, optician);
     clearPair(otherFirst, otherSecond);
   });
+  await t.test('job security regression coverage', async () => {
+    // Unauthenticated access is blocked for protected job and application APIs.
+    assert.equal((await api('/api/jobs/my')).status, 401);
+    assert.equal((await api('/api/jobs/permission/me')).status, 401);
+    assert.equal((await api('/api/applications/mine')).status, 401);
+
+    const created = await api('/api/jobs', {
+      method: 'POST',
+      cookie: cookies.company,
+      body: jobBody({ title: 'Security Test Job' })
+    });
+    assert.equal(created.status, 201, created.text);
+    const jobId = created.json.job.id;
+    const approved = await api(`/api/admin/jobs/${jobId}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'approve' }
+    });
+    assert.equal(approved.status, 200);
+
+    assert.equal((await api(`/api/jobs/${jobId}/applications`)).status, 401);
+    assert.equal((await api(`/api/applications/${jobId}`)).status, 401);
+
+    // Non-admin cannot use admin job endpoints.
+    const nonAdminAdmin = await api(`/api/admin/jobs/${jobId}`, {
+      method: 'PATCH',
+      cookie: cookies.student,
+      body: { action: 'close' }
+    });
+    assert.equal(nonAdminAdmin.status, 403, nonAdminAdmin.text);
+
+    // A non-owner cannot update an application status.
+    const application = await api(`/api/jobs/${jobId}/apply`, {
+      method: 'POST',
+      cookie: cookies.student,
+      body: {}
+    });
+    assert.equal(application.status, 201, application.text);
+    // Read the application id from the owner's applicant list.
+    const applicants = await api(`/api/jobs/${jobId}/applications`, {
+      cookie: cookies.company
+    });
+    assert.equal(applicants.status, 200);
+    const targetApplication = applicants.json.applications[0];
+    const foreignUpdate = await api(`/api/applications/${targetApplication.id}`, {
+      method: 'PATCH',
+      cookie: cookies.optician,
+      body: { status: 'shortlisted' }
+    });
+    assert.equal(foreignUpdate.status, 403, foreignUpdate.text);
+
+    // Closed jobs can be reopened by the owner, but not by another user.
+    const closed = await api(`/api/jobs/${jobId}`, {
+      method: 'PATCH',
+      cookie: cookies.company,
+      body: { status: 'closed' }
+    });
+    assert.equal(closed.status, 200, closed.text);
+    const nonOwnerReopen = await api(`/api/jobs/${jobId}`, {
+      method: 'PATCH',
+      cookie: cookies.optician,
+      body: { status: 'active' }
+    });
+    assert.equal(nonOwnerReopen.status, 403, nonOwnerReopen.text);
+    const ownerReopen = await api(`/api/jobs/${jobId}`, {
+      method: 'PATCH',
+      cookie: cookies.company,
+      body: { status: 'active' }
+    });
+    assert.equal(ownerReopen.status, 200, ownerReopen.text);
+
+    // A pending job cannot be reopened by a non-admin publisher.
+    const pendingJob = await api('/api/jobs', {
+      method: 'POST',
+      cookie: cookies.company,
+      body: jobBody({ title: 'Pending Security Job' })
+    });
+    assert.equal(pendingJob.status, 201, pendingJob.text);
+    const pendingJobId = pendingJob.json.job.id;
+    const pendingReopen = await api(`/api/jobs/${pendingJobId}`, {
+      method: 'PATCH',
+      cookie: cookies.company,
+      body: { status: 'active' }
+    });
+    assert.equal(pendingReopen.status, 403, pendingReopen.text);
+
+    // Expired jobs stay visible but reject applications.
+    const db = new Database(DB_FILE);
+    db.prepare('UPDATE jobs SET deadline = ? WHERE id = ?').run('2020-01-01', jobId);
+    db.close();
+    try {
+      const expiredDetail = await api(`/api/jobs/${jobId}`, { cookie: cookies.student });
+      assert.equal(expiredDetail.status, 200, expiredDetail.text);
+      assert.equal(expiredDetail.json.job.effectiveStatus, 'expired');
+      const expiredApply = await api(`/api/jobs/${jobId}/apply`, {
+        method: 'POST',
+        cookie: cookies.optician,
+        body: {}
+      });
+      assert.equal(expiredApply.status, 400, expiredApply.text);
+    } finally {
+      // Restore the job even if an assertion fails.
+      const restoreDb = new Database(DB_FILE);
+      restoreDb.prepare('UPDATE jobs SET deadline = NULL, status = ? WHERE id = ?').run('active', jobId);
+      restoreDb.close();
+    }
+  });
 });
