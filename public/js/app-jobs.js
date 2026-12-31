@@ -29,6 +29,7 @@
 
   function jobStatusBadge(job) {
     const status = job.effectiveStatus || job.status;
+    if (status === 'pending') return '<span class="status-badge status-pending">Pending</span>';
     if (status === 'active') {
       return job.isVerified
         ? '<span class="status-badge status-verified">Verified employer</span>'
@@ -80,7 +81,9 @@
                ${
                  job.status === 'active'
                    ? `<button type="button" class="btn btn-ghost btn-sm" data-job-close="${job.id}">Close</button>`
-                   : `<button type="button" class="btn btn-ghost btn-sm" data-job-reopen="${job.id}">Reopen</button>`
+                   : job.status === 'closed'
+                     ? `<button type="button" class="btn btn-ghost btn-sm" data-job-reopen="${job.id}">Reopen</button>`
+                     : ''
                }
                <button type="button" class="btn btn-ghost btn-sm danger-text" data-job-delete="${job.id}">Remove</button>`
             : ''
@@ -800,7 +803,7 @@
             <h2>Contact</h2>
             ${item.contactEmail ? `<p><strong>Email:</strong> <a href="mailto:${App.escAttr(item.contactEmail)}">${App.esc(item.contactEmail)}</a></p>` : ''}
             ${item.contactPhone ? `<p><strong>Phone:</strong> <a href="tel:${App.escAttr(item.contactPhone)}">${App.esc(item.contactPhone)}</a></p>` : ''}
-            ${item.applicationLink ? `<p><strong>Application:</strong> <a href="${App.escAttr(item.applicationLink)}" target="_blank" rel="noopener noreferrer">Open application page</a></p>` : ''}
+            ${item.applicationLink && (canApply || isOwner || canManage) ? `<p><strong>Application:</strong> <a href="${App.escAttr(item.applicationLink)}" target="_blank" rel="noopener noreferrer">Open application page</a></p>` : ''}
           </section>
 
           <footer class="job-detail-foot">
@@ -808,6 +811,7 @@
             <div class="job-detail-manage">
               ${canManage ? `<button type="button" class="btn btn-secondary btn-sm" data-job-edit="${item.id}">Edit job</button>` : ''}
               ${isOwner && item.status === 'active' ? `<button type="button" class="btn btn-ghost btn-sm" data-job-close="${item.id}">Close job</button>` : ''}
+              ${isOwner && item.status === 'closed' ? `<button type="button" class="btn btn-ghost btn-sm" data-job-reopen="${item.id}">Reopen job</button>` : ''}
               ${canManage ? `<button type="button" class="btn btn-ghost btn-sm danger-text" data-job-delete="${item.id}">Remove</button>` : ''}
               ${!isOwner ? `<button type="button" class="btn btn-ghost btn-sm" data-job-report="${item.id}">Report job</button>` : ''}
             </div>
@@ -1031,7 +1035,7 @@
             </div>
           </div>
           <dl class="application-detail-meta">
-            <div><dt>Status</dt><dd>${App.esc(application.status)}</dd></div>
+            <div><dt>Status</dt><dd>${App.esc((APPLICATION_LABELS[application.status] && APPLICATION_LABELS[application.status][1]) || application.status)}</dd></div>
             <div><dt>Applied</dt><dd>${App.esc(App.fullDate(application.createdAt))}</dd></div>
             ${applicant.headline ? `<div><dt>Headline</dt><dd>${App.esc(applicant.headline)}</dd></div>` : ''}
             ${applicant.skills ? `<div><dt>Skills</dt><dd>${App.esc(applicant.skills)}</dd></div>` : ''}

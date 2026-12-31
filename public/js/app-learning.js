@@ -1138,7 +1138,7 @@
 
   function applicationBadge(status) {
     const map = {
-      submitted: ['status-pending', 'Application received'],
+      submitted: ['status-pending', 'Received'],
       shortlisted: ['status-verified', 'Shortlisted'],
       accepted: ['status-verified', 'Accepted'],
       rejected: ['status-muted', 'Not selected']
