@@ -458,6 +458,36 @@ test('LV-2 blocked trainer content access', async (t) => {
     assert.equal(adminView.json.questions.length, 0, 'blocked question was not saved');
   });
 
+  await t.test('members cannot modify blocked trainer content', async () => {
+    const coursePatch = await api(`/api/courses/${data.freeCourseId}`, {
+      method: 'PATCH',
+      cookie: cookies.member,
+      body: { title: 'Blocked trainer course edit' }
+    });
+    assert.equal(coursePatch.status, 403, coursePatch.text);
+
+    const lessonPatch = await api(`/api/lessons/${data.textLessonId}`, {
+      method: 'PATCH',
+      cookie: cookies.member,
+      body: { title: 'Blocked trainer lesson edit' }
+    });
+    assert.equal(lessonPatch.status, 403, lessonPatch.text);
+
+    const reorder = await api(`/api/courses/${data.freeCourseId}/lessons/order`, {
+      method: 'PATCH',
+      cookie: cookies.member,
+      body: { lessonIds: [data.textLessonId, data.materialLessonId] }
+    });
+    assert.equal(reorder.status, 403, reorder.text);
+
+    const livePatch = await api(`/api/live-classes/${data.blockedLiveId}`, {
+      method: 'PATCH',
+      cookie: cookies.member,
+      body: { title: 'Blocked trainer live class edit' }
+    });
+    assert.equal(livePatch.status, 403, livePatch.text);
+  });
+
   await t.test('administrators retain access and moderation controls', async () => {
     const adminCourses = await api('/api/admin/courses', { cookie: cookies.admin });
     assert.equal(adminCourses.status, 200, adminCourses.text);

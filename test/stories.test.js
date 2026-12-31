@@ -80,9 +80,10 @@ async function startServer(extraEnv = {}) {
   serverOutput = '';
   child = spawn(process.execPath, [SERVER_ENTRY], {
     cwd: ROOT,
-    env: {
-      ...process.env,
-      PORT: String(port),
+    env: (() => {
+      const env = {
+        ...process.env,
+        PORT: String(port),
       NODE_ENV: 'test',
       DATABASE_URL: '',
       SUPABASE_DB_URL: '',
@@ -94,12 +95,17 @@ async function startServer(extraEnv = {}) {
       UPLOAD_DIR,
       APP_ORIGIN: baseUrl,
       BCRYPT_ROUNDS: '10',
-      APP_ENCRYPTION_KEY: '',
+      APP_ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
       STORY_CLEANUP_ENABLED: '',
       ADMIN_EMAIL: 'admin@stories.test',
       ADMIN_PASSWORD: 'AdminPass123!',
       ...extraEnv
-    },
+    };
+    for (const key of Object.keys(env)) {
+      if (env[key] === undefined) delete env[key];
+    }
+    return env;
+  })(),
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true
   });
@@ -610,6 +616,72 @@ test('Stories feature', async (t) => {
     assert.ok(fs.existsSync(activeFile), 'active file remains after a second cleanup');
     assert.ok(fs.existsSync(sharedFile), 'shared file remains after a second cleanup');
     assert.ok(fs.existsSync(unrelatedFile), 'unrelated file remains after a second cleanup');
+  });
+
+  await t.test('production cleanup runs by default and can be disabled with an env override', async () => {
+    const expired = await createStory(cookies.viewer, { dataUrl: PNG_DATA_URL, name: 'prod-expired.png' });
+    const active = await createStory(cookies.owner, { dataUrl: PNG_DATA_URL, name: 'prod-active.png' });
+    assert.equal(expired.status, 201, expired.text);
+    assert.equal(active.status, 201, active.text);
+    const expiredStory = expired.json.story;
+    const activeStory = active.json.story;
+    const expiredFile = uploadPath(expiredStory.mediaPath);
+    const activeFile = uploadPath(activeStory.mediaPath);
+
+    await stopServer();
+    const past = '2000-01-01T00:00:00.000Z';
+    withDb((database) => {
+      database.prepare('UPDATE stories SET expires_at = ? WHERE id = ?').run(past, expiredStory.id);
+    });
+
+    await startServer({
+      NODE_ENV: 'production',
+      STORY_CLEANUP_ENABLED: undefined,
+      APP_ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+    });
+    assert.ok(!fs.existsSync(expiredFile), 'expired file is removed by default in production');
+    assert.ok(fs.existsSync(activeFile), 'active file is kept by default in production');
+    await stopServer();
+    withDb((database) => {
+      assert.equal(
+        database.prepare('SELECT id FROM stories WHERE id = ?').get(expiredStory.id),
+        undefined,
+        'expired row is removed by default in production'
+      );
+      assert.ok(
+        database.prepare('SELECT id FROM stories WHERE id = ?').get(activeStory.id),
+        'active row is kept by default in production'
+      );
+    });
+
+    const disabled = await (async () => {
+      await startServer({ STORY_CLEANUP_ENABLED: 'false' });
+      const result = await createStory(cookies.viewer, { dataUrl: PNG_DATA_URL, name: 'prod-disabled.png' });
+      await stopServer();
+      return result;
+    })();
+    assert.equal(disabled.status, 201, disabled.text);
+    const disabledStory = disabled.json.story;
+    const disabledFile = uploadPath(disabledStory.mediaPath);
+    withDb((database) => {
+      database.prepare('UPDATE stories SET expires_at = ? WHERE id = ?').run(past, disabledStory.id);
+    });
+
+    await startServer({
+      NODE_ENV: 'production',
+      STORY_CLEANUP_ENABLED: 'false',
+      APP_ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+    });
+    assert.ok(fs.existsSync(disabledFile), 'file stays when cleanup is disabled in production');
+    await stopServer();
+    withDb((database) => {
+      assert.ok(
+        database.prepare('SELECT id FROM stories WHERE id = ?').get(disabledStory.id),
+        'row stays when cleanup is disabled in production'
+      );
+    });
+
+    await startServer();
   });
 
   await t.test('rate limits story uploads per user and keeps existing IP limiters working', async () => {

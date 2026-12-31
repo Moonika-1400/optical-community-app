@@ -6052,7 +6052,12 @@ const STORY_MIMES = new Set([
   'video/mp4',
   'video/webm'
 ]);
-const STORY_CLEANUP_ENABLED = process.env.STORY_CLEANUP_ENABLED === 'true';
+// Cleanup is on by default in production. In other environments it stays
+// opt-in so local and test runs do not delete data unless explicitly enabled.
+const STORY_CLEANUP_ENABLED =
+  process.env.STORY_CLEANUP_ENABLED === undefined
+    ? IS_PRODUCTION
+    : process.env.STORY_CLEANUP_ENABLED === 'true';
 const STORY_CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
 let storyCleanupTimer = null;
 
@@ -6108,9 +6113,17 @@ async function cleanupExpiredStories(now = new Date()) {
       .prepare('SELECT id, media_path FROM stories WHERE expires_at <= ?')
       .all(now.toISOString());
     for (const row of rows) {
-      await db.prepare('DELETE FROM stories WHERE id = ?').run(row.id);
-      await removeStoryMediaIfUnused(row.media_path);
-      removed += 1;
+      try {
+        await db.prepare('DELETE FROM stories WHERE id = ?').run(row.id);
+        await removeStoryMediaIfUnused(row.media_path);
+        removed += 1;
+      } catch (error) {
+        console.error(
+          'Expired story cleanup failed for story',
+          row.id,
+          error && error.message ? error.message : error
+        );
+      }
     }
   } finally {
     storyCleanupRunning = false;
@@ -8171,9 +8184,9 @@ if (require.main === module) {
       process.exit(1);
     }
 
-    // Expired-story cleanup is opt-in and never runs automatically in
-    // production. Enable it for local/test use with STORY_CLEANUP_ENABLED=true.
-    if (STORY_CLEANUP_ENABLED && !IS_PRODUCTION) {
+    // Expired-story cleanup runs at startup and periodically when enabled.
+    // Set STORY_CLEANUP_ENABLED=false to disable it in any environment.
+    if (STORY_CLEANUP_ENABLED) {
       try {
         await cleanupExpiredStories();
       } catch {
