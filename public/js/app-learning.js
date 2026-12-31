@@ -1124,7 +1124,7 @@
         <p class="qa-meta">Issued ${App.esc(App.fullDate(certificate.issuedAt))}</p>
         <span class="certificate-code">${App.esc(certificate.code)}</span>
       </div>
-      <div class="oc-modal-actions" style="justify-content:center;">
+      <div class="oc-modal-actions is-centered">
         <a class="btn btn-primary" href="/api/certificates/${encodeURIComponent(certificate.code)}/pdf">Download PDF</a>
       </div>
       <p class="form-help">Only the certificate owner and administrators can verify this certificate with the code above.</p>

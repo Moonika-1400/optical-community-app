@@ -547,6 +547,10 @@
   gap: 8px;
 }
 
+.oc-modal-actions.is-centered {
+  justify-content: center;
+}
+
 .modal-input {
   width: 100%;
   height: 42px;

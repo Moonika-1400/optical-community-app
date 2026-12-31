@@ -816,7 +816,7 @@
       App.refreshUnread();
     } catch (error) {
       if (loadSeq !== conversationLoadSeq || activeConversation !== requestedId) return;
-      if (thread) thread.innerHTML = `<div class="chat-empty" role="alert">${App.esc(error.message)}<div style="margin-top:8px;"><button type="button" class="btn btn-secondary btn-sm" data-chat-retry="${requestedId}" aria-label="Retry loading conversation">Retry</button></div></div>`;
+      if (thread) thread.innerHTML = `<div class="chat-empty" role="alert">${App.esc(error.message)}<div class="chat-empty-actions"><button type="button" class="btn btn-secondary btn-sm" data-chat-retry="${requestedId}" aria-label="Retry loading conversation">Retry</button></div></div>`;
     }
   }
 
