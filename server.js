@@ -3659,14 +3659,17 @@ app.patch('/api/jobs/:id', requireAuth, async (req, res, next) => {
     }
 
     const wantsActivation = requestedStatus === 'active' && existing.status !== 'active';
-    if (
-      requestedStatus === 'active' &&
-      existing.status === 'pending' &&
-      !req.user.isAdmin
-    ) {
-      return res.status(403).json({
-        error: 'This job is awaiting administrator approval and cannot be activated by the publisher.'
-      });
+    if (requestedStatus === 'active' && !req.user.isAdmin) {
+      if (existing.status === 'removed') {
+        return res.status(403).json({
+          error: 'A job removed by an administrator cannot be restored by the publisher.'
+        });
+      }
+      if (existing.status === 'pending') {
+        return res.status(403).json({
+          error: 'This job is awaiting administrator approval and cannot be activated by the publisher.'
+        });
+      }
     }
     if (wantsActivation && existing.user_id === req.user.id && !req.user.isAdmin) {
       const access = await jobPostingAccess(req.user);

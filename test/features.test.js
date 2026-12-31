@@ -904,6 +904,36 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
 
     const adminView = await api(`/api/jobs/${firstJobId}`, { cookie: cookies.admin });
     assert.equal(adminView.status, 200);
+
+    // An administrator-removed job cannot be reopened by its publisher.
+    const ownerReopen = await api(`/api/jobs/${firstJobId}`, {
+      method: 'PATCH',
+      cookie: cookies.company,
+      body: { status: 'active' }
+    });
+    assert.equal(ownerReopen.status, 403, ownerReopen.text);
+    assert.equal(
+      (await api('/api/jobs', { cookie: cookies.student })).json.jobs.some(
+        (job) => job.id === firstJobId
+      ),
+      false,
+      'removed job stays hidden after owner reopen attempt'
+    );
+    const blockedApply = await api(`/api/jobs/${firstJobId}/apply`, {
+      method: 'POST',
+      cookie: cookies.optician,
+      body: {}
+    });
+    assert.equal(blockedApply.status, 400, 'removed job does not accept applications');
+
+    // Administrator restoration remains available.
+    const restored = await api(`/api/admin/jobs/${firstJobId}`, {
+      method: 'PATCH',
+      cookie: cookies.admin,
+      body: { action: 'restore' }
+    });
+    assert.equal(restored.status, 200, restored.text);
+    assert.equal(restored.json.job.status, 'active');
   });
   await t.test('shop_owner can publish jobs only after admin approval', async () => {
     const studentAttempt = await api('/api/jobs', {
