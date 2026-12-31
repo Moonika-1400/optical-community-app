@@ -4987,9 +4987,15 @@ function canTeach(user) {
   );
 }
 
+// Blocked trainers' learning content is hidden from members. Administrators
+// keep access so they can moderate the content.
+function isBlockedTrainerContent(blocked, viewer) {
+  return Boolean(blocked) && !(viewer && viewer.isAdmin);
+}
+
 function courseSelect() {
   return `SELECT c.*, u.name AS instructor_name, u.role AS instructor_role,
-      u.profile_picture AS instructor_picture,
+      u.profile_picture AS instructor_picture, u.is_blocked AS instructor_is_blocked,
       (SELECT COUNT(*) FROM lessons l WHERE l.course_id = c.id) AS lesson_count,
       (SELECT COUNT(*) FROM enrollments e WHERE e.course_id = c.id) AS enrollment_count
     FROM courses c JOIN users u ON u.id = c.user_id`;
@@ -5161,6 +5167,9 @@ app.get('/api/courses', requireAuth, async (req, res) => {
   let sql = courseSelect();
   const conditions = [];
 
+  if (!req.user.isAdmin) {
+    conditions.push('u.is_blocked = 0');
+  }
   if (tab === 'mine') {
     conditions.push('c.user_id = @me');
   } else if (tab === 'enrolled') {
@@ -5201,6 +5210,9 @@ app.get('/api/courses/:id', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
   const row = await db.prepare(`${courseSelect()} WHERE c.id = ?`).get(id);
   if (!row) return res.status(404).json({ error: 'Course not found.' });
+  if (isBlockedTrainerContent(row.instructor_is_blocked, req.user)) {
+    return res.status(404).json({ error: 'Course not found.' });
+  }
   const course = await publicCourse(row, req.user);
   if (!course.isPublished && !course.canManage && !course.enrolled) {
     return res.status(404).json({ error: 'Course not found.' });
@@ -5508,6 +5520,9 @@ app.post('/api/courses/:id/enroll', requireAuth, async (req, res) => {
     .prepare(`${courseSelect()} WHERE c.id = ?`)
     .get(id);
   if (!courseRow) return res.status(404).json({ error: 'Course not found.' });
+  if (isBlockedTrainerContent(courseRow.instructor_is_blocked, req.user)) {
+    return res.status(404).json({ error: 'Course not found.' });
+  }
   if (!courseRow.is_published && courseRow.user_id !== req.user.id && !req.user.isAdmin) {
     return res.status(404).json({ error: 'Course not found.' });
   }
@@ -5529,8 +5544,18 @@ app.post('/api/courses/:id/enroll', requireAuth, async (req, res) => {
 
 app.post('/api/lessons/:id/complete', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
-  const lesson = await db.prepare('SELECT * FROM lessons WHERE id = ?').get(id);
-  if (!lesson) return res.status(404).json({ error: 'Lesson not found.' });
+  const lesson = await db
+    .prepare(
+      `SELECT l.*, u.is_blocked AS owner_is_blocked
+       FROM lessons l
+       JOIN courses c ON c.id = l.course_id
+       JOIN users u ON u.id = c.user_id
+       WHERE l.id = ?`
+    )
+    .get(id);
+  if (!lesson || isBlockedTrainerContent(lesson.owner_is_blocked, req.user)) {
+    return res.status(404).json({ error: 'Lesson not found.' });
+  }
   const enrolled = await db
     .prepare('SELECT 1 FROM enrollments WHERE course_id = ? AND user_id = ?')
     .get(lesson.course_id, req.user.id);
@@ -5638,12 +5663,26 @@ app.get('/api/certificates/:code/pdf', requireAuth, async (req, res) => {
 
 function liveClassSelect() {
   return `SELECT lc.*, u.name AS trainer_name, u.role AS trainer_role,
-      u.profile_picture AS trainer_picture, c.title AS course_title,
+      u.profile_picture AS trainer_picture, u.is_blocked AS trainer_is_blocked,
+      c.title AS course_title,
       (SELECT COUNT(*) FROM live_class_attendance a WHERE a.class_id = lc.id) AS attendee_count,
       (SELECT COUNT(*) FROM live_class_questions q WHERE q.class_id = lc.id AND q.answer IS NULL) AS open_question_count
     FROM live_classes lc
     JOIN users u ON u.id = lc.trainer_id
     LEFT JOIN courses c ON c.id = lc.course_id`;
+}
+
+async function liveClassForInteraction(id, viewer) {
+  const row = await db
+    .prepare(
+      `SELECT lc.*, u.is_blocked AS trainer_is_blocked
+       FROM live_classes lc
+       JOIN users u ON u.id = lc.trainer_id
+       WHERE lc.id = ?`
+    )
+    .get(id);
+  if (!row || isBlockedTrainerContent(row.trainer_is_blocked, viewer)) return null;
+  return row;
 }
 
 function publicLiveClass(row, viewer) {
@@ -5685,6 +5724,9 @@ app.get('/api/live-classes', requireAuth, async (req, res) => {
   const params = {};
   let sql = liveClassSelect();
   const conditions = [];
+  if (!req.user.isAdmin) {
+    conditions.push('u.is_blocked = 0');
+  }
   if (tab === 'mine') {
     conditions.push('lc.trainer_id = @me');
     params.me = req.user.id;
@@ -5756,7 +5798,9 @@ app.post('/api/live-classes', requireAuth, async (req, res) => {
 app.get('/api/live-classes/:id', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
   const row = await db.prepare(`${liveClassSelect()} WHERE lc.id = ?`).get(id);
-  if (!row) return res.status(404).json({ error: 'Live class not found.' });
+  if (!row || isBlockedTrainerContent(row.trainer_is_blocked, req.user)) {
+    return res.status(404).json({ error: 'Live class not found.' });
+  }
   const liveClass = publicLiveClass(row, req.user);
   const questions = (
     await db
@@ -5888,7 +5932,7 @@ app.patch('/api/live-classes/:id', requireAuth, async (req, res) => {
 
 app.post('/api/live-classes/:id/join', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
-  const liveClass = await db.prepare('SELECT * FROM live_classes WHERE id = ?').get(id);
+  const liveClass = await liveClassForInteraction(id, req.user);
   if (!liveClass) return res.status(404).json({ error: 'Live class not found.' });
   if (liveClass.status === 'cancelled') {
     return res.status(400).json({ error: 'This class was cancelled.' });
@@ -5905,7 +5949,7 @@ app.post('/api/live-classes/:id/join', requireAuth, async (req, res) => {
 
 app.post('/api/live-classes/:id/chat', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
-  const liveClass = await db.prepare('SELECT * FROM live_classes WHERE id = ?').get(id);
+  const liveClass = await liveClassForInteraction(id, req.user);
   if (!liveClass) return res.status(404).json({ error: 'Live class not found.' });
   if (liveClass.status === 'ended' || liveClass.status === 'cancelled') {
     return res.status(400).json({ error: 'This class has ended. The chat is closed.' });
@@ -5926,7 +5970,7 @@ app.post('/api/live-classes/:id/chat', requireAuth, async (req, res) => {
 
 app.post('/api/live-classes/:id/questions', requireAuth, async (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
-  const liveClass = await db.prepare('SELECT * FROM live_classes WHERE id = ?').get(id);
+  const liveClass = await liveClassForInteraction(id, req.user);
   if (!liveClass) return res.status(404).json({ error: 'Live class not found.' });
   if (liveClass.status === 'ended' || liveClass.status === 'cancelled') {
     return res.status(400).json({ error: 'This class has ended. Questions are closed.' });
@@ -7971,14 +8015,25 @@ app.get('/uploads/:folder/:filename', requireAuth, async (req, res, next) => {
       if (!message) {
         // Lesson materials use the same chat/ key prefix. Allow the course
         // owner, enrolled learners and administrators to download them.
-        const material = await db.prepare(
-          `SELECT l.id, l.material_name
-           FROM lessons l
-           JOIN courses c ON c.id = l.course_id
-           LEFT JOIN enrollments e ON e.course_id = c.id AND e.user_id = ?
-           WHERE l.material_path = ?
-             AND (c.user_id = ? OR e.id IS NOT NULL OR ? = 1)`
-        ).get(req.user.id, relativePath, req.user.id, req.user.isAdmin ? 1 : 0);
+        // Materials from blocked trainers stay hidden from members.
+        const material = await db
+          .prepare(
+            `SELECT l.id, l.material_name
+             FROM lessons l
+             JOIN courses c ON c.id = l.course_id
+             JOIN users u ON u.id = c.user_id
+             LEFT JOIN enrollments e ON e.course_id = c.id AND e.user_id = ?
+             WHERE l.material_path = ?
+               AND (c.user_id = ? OR e.id IS NOT NULL OR ? = 1)
+               AND (u.is_blocked = 0 OR ? = 1)`
+          )
+          .get(
+            req.user.id,
+            relativePath,
+            req.user.id,
+            req.user.isAdmin ? 1 : 0,
+            req.user.isAdmin ? 1 : 0
+          );
         if (material) {
           if (material.material_name) storedName = material.material_name;
         } else {
