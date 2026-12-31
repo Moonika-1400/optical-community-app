@@ -582,7 +582,7 @@
               ${detailRow('◷', 'Joined', App.esc(App.fullDate(user.createdAt)))}
             </ul>
             ${user.isAdmin ? '<a class="rail-link" href="/admin">Open Admin Dashboard</a>' : ''}
-            <label class="field" style="margin-top:8px"><span class="field-label">Account privacy</span>
+            <label class="field account-privacy"><span class="field-label">Account privacy</span>
               <select data-privacy-select>
                 <option value="0" ${!user.isPrivate ? 'selected' : ''}>Public</option>
                 <option value="1" ${user.isPrivate ? 'selected' : ''}>Private</option>

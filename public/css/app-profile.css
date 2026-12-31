@@ -364,6 +364,10 @@
   margin-bottom: 10px;
 }
 
+.field.account-privacy {
+  margin-top: 8px;
+}
+
 .settings-side .btn-block {
   margin-top: 4px;
 }

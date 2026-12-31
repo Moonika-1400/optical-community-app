@@ -1399,6 +1399,10 @@ body.modal-open {
   gap: 16px;
 }
 
+.network-layout {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .page-head,
 .page-head-row {
   padding: 2px 2px 0;
