@@ -387,9 +387,15 @@ app.use((req, res, next) => {
   } catch {
     return next();
   }
-  const isAdminOrigin = ADMIN_ORIGINS.has(parsedOrigin);
+  const isAllowedOrigin = ADMIN_ORIGINS.has(parsedOrigin);
   const isMobileOrigin = MOBILE_ORIGINS.has(parsedOrigin);
-  if (!isAdminOrigin && !isMobileOrigin) return next();
+  if (!isAllowedOrigin && !isMobileOrigin) return next();
+
+  // The separate Admin Panel origin gets CORS headers only on its approved
+  // paths. Other member API responses stay unreadable from that origin.
+  if (ADMIN_PANEL_ORIGINS.has(parsedOrigin) && !isAdminPanelAllowedRequest(req)) {
+    return next();
+  }
 
   res.set('Access-Control-Allow-Origin', parsedOrigin);
   res.set('Vary', 'Origin');
@@ -462,16 +468,33 @@ function isAdminPanelPath(req) {
   );
 }
 
-// State-changing requests must be JSON and same-origin. Combined with the
-// SameSite=Lax session cookie this blocks common CSRF and form-based attacks.
+// The separate Admin Panel origin may call the paths above plus GET /api/me
+// (and its preflight) to check the signed-in admin. Other member API paths
+// stay closed to this origin for reads and writes.
+function isAdminPanelAllowedRequest(req) {
+  if (isAdminPanelPath(req)) return true;
+  if ((req.path || '') !== '/api/me') return false;
+  if (req.method === 'GET') return true;
+  return (
+    req.method === 'OPTIONS' &&
+    String(req.get('access-control-request-method') || '').toUpperCase() === 'GET'
+  );
+}
+
+// Requests with an Origin header must come from an allowed origin. Writes
+// must be JSON. The Admin Panel origin is limited to its approved paths for
+// every method. Combined with the SameSite=Lax session cookie this blocks
+// common CSRF and form-based attacks.
 app.use(async (req, res, next) => {
-  if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) return next();
-  // Only body-bearing requests must be JSON. A bodyless DELETE (for example
-  // removing a post or connection) is legitimate and has no content type.
-  const contentLength = Number.parseInt(req.headers['content-length'] || '0', 10);
-  const hasBody = contentLength > 0 || Boolean(req.headers['transfer-encoding']);
-  if (hasBody && !req.is('application/json')) {
-    return res.status(415).json({ error: 'This endpoint accepts JSON requests only.' });
+  const isWriteRequest = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method);
+  if (isWriteRequest) {
+    // Only body-bearing requests must be JSON. A bodyless DELETE (for example
+    // removing a post or connection) is legitimate and has no content type.
+    const contentLength = Number.parseInt(req.headers['content-length'] || '0', 10);
+    const hasBody = contentLength > 0 || Boolean(req.headers['transfer-encoding']);
+    if (hasBody && !req.is('application/json')) {
+      return res.status(415).json({ error: 'This endpoint accepts JSON requests only.' });
+    }
   }
   const origin = req.get('origin');
   if (origin) {
@@ -506,7 +529,7 @@ app.use(async (req, res, next) => {
     const isMobileOrigin = MOBILE_ORIGINS.has(parsedOrigin) && Boolean(bearerToken(req));
 
     const isAdminPanelRequest =
-      ADMIN_PANEL_ORIGINS.has(parsedOrigin) && isAdminPanelPath(req);
+      ADMIN_PANEL_ORIGINS.has(parsedOrigin) && isAdminPanelAllowedRequest(req);
 
     if (
       !allowedOrigins.has(parsedOrigin) &&
