@@ -3834,7 +3834,8 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
         education: 'Private Education Token',
         website: 'https://private.example.test/profile',
         companySize: 'Private Company Size Token',
-        founded: '1999'
+        founded: '1999',
+        profilePicture: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMB/ax6xQAAAABJRU5ErkJggg=='
       }
     });
     assert.equal(profileUpdate.status, 200, profileUpdate.text);
@@ -3910,6 +3911,7 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
       assert.equal(user.verifiedProfessionLabel, '');
       assert.equal(user.trainerApproved, false);
       assert.equal(user.email, '');
+      assert.equal(user.profilePicture, '');
     }
 
     function fullProfile(data, canSeeEmail) {
@@ -3931,6 +3933,7 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
       assert.ok(user.verifiedProfessionLabel);
       assert.equal(user.trainerApproved, true);
       assert.equal(user.email, canSeeEmail ? EMAILS.student : '');
+      assert.match(user.profilePicture, /^\/uploads\/avatars\//);
     }
 
     hiddenProfile(await profileOf(cookies.company), 'none');
@@ -3970,6 +3973,7 @@ test('Social, RBAC, job-limit and admin integration', async (t) => {
       assert.equal(person.verifiedProfessionLabel, '');
       assert.equal(person.trainerApproved, false);
       assert.equal(person.email, '');
+      assert.equal(person.profilePicture, '');
     }
 
     // Full hidden-field matrix for non-connection and outgoing pending views.

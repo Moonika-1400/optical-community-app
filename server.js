@@ -1034,6 +1034,7 @@ async function publicProfile(row, viewer) {
     profile.verifiedProfessionLabel = '';
     profile.trainerApproved = false;
     profile.professional = null;
+    profile.profilePicture = '';
   }
   delete profile.isBlocked;
   return profile;
@@ -7857,7 +7858,7 @@ app.get('/api/directory', requireAuth, async (req, res, next) => {
         id: row.id,
         name: row.name,
         role: row.role,
-        profilePicture: row.profile_picture || '',
+        profilePicture: canViewFull ? (row.profile_picture || '') : '',
         profession: canViewFull ? professional.profession : '',
         professionLabel: canViewFull ? professional.professionLabel : '',
         qualifications: canViewFull ? professional.qualifications : [],
