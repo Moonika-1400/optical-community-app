@@ -173,6 +173,46 @@
     };
   }
 
+  // Client-side failed send state. A failed message keeps its original
+  // conversation id so retries go to the right conversation and other
+  // conversations are not blocked.
+  function createFailedSendStore() {
+    const failedSends = new Map();
+    function makeId() {
+      return `failed-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    }
+    function add(conversationId, payload) {
+      const id = makeId();
+      failedSends.set(id, {
+        id,
+        conversationId: Number(conversationId),
+        body: payload && payload.body ? payload.body : '',
+        attachment: payload && payload.attachment ? { ...payload.attachment } : null
+      });
+      return id;
+    }
+    function get(id) {
+      return failedSends.get(id) || null;
+    }
+    function remove(id) {
+      failedSends.delete(id);
+    }
+    function hasForConversation(conversationId) {
+      for (const failed of failedSends.values()) {
+        if (Number(failed.conversationId) === Number(conversationId)) return true;
+      }
+      return false;
+    }
+    function forConversation(conversationId) {
+      const result = [];
+      for (const failed of failedSends.values()) {
+        if (Number(failed.conversationId) === Number(conversationId)) result.push(failed);
+      }
+      return result;
+    }
+    return { add, get, remove, hasForConversation, forConversation, size: () => failedSends.size };
+  }
+
   return {
     TICKS,
     counts,
@@ -180,6 +220,7 @@
     ticksFor,
     labelFor,
     nextReadTarget,
-    createDeliveryQueue
+    createDeliveryQueue,
+    createFailedSendStore
   };
 });

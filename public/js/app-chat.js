@@ -44,6 +44,14 @@
   let activeConversationType = 'direct';
   let lastMessageId = 0;
   let pendingAttachment = null;
+  const failedSendStore =
+    window.OCChatReceipts && typeof window.OCChatReceipts.createFailedSendStore === 'function'
+      ? window.OCChatReceipts.createFailedSendStore()
+      : null;
+  const retryingFailedSends = new Set();
+  function failedSendCountFor(conversationId) {
+    return failedSendStore ? failedSendStore.hasForConversation(conversationId) : false;
+  }
 
   // Delivery/read receipt state. Kept per conversation so a reconnect or a
   // conversation switch never re-acknowledges the same message.
@@ -60,7 +68,7 @@
     return 'document';
   }
 
-  function readAttachment(file) {
+  function readAttachment(file, onProgress) {
     const kind = attachmentKind(file);
     if (file.size > ATTACHMENT_LIMITS[kind]) {
       return Promise.reject(
@@ -72,6 +80,11 @@
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onerror = () => reject(new Error('We could not read that file.'));
+      reader.onprogress = (event) => {
+        if (event.lengthComputable && typeof onProgress === 'function') {
+          onProgress(Math.round((event.loaded / event.total) * 100));
+        }
+      };
       reader.onload = () => resolve({ name: file.name, dataUrl: String(reader.result) });
       reader.readAsDataURL(file);
     });
@@ -798,6 +811,7 @@
       const messages = data.messages || [];
       lastMessageId = messages.length ? messages[messages.length - 1].id : 0;
       renderThreadShell(data.conversation, messages);
+      renderFailedMessagesFor(requestedId);
       const layout = document.querySelector('.chat-layout');
       if (layout) layout.classList.add('is-thread-open');
       // The messages above are on screen now, so they can be acknowledged.
@@ -820,6 +834,128 @@
     }
   }
 
+  function failedMessageHtml(id, body, attachment) {
+    const safeBody = body
+      ? `<div>${App.esc(body).replace(/\n/g, '<br>')}</div>`
+      : '';
+    const attachmentLine = attachment
+      ? `<div class="chat-attachment-meta"><span>${App.esc(attachment.name || 'Attachment')}</span></div>`
+      : '';
+    return `<div class="chat-row is-mine is-failed" data-failed-id="${App.escAttr(id)}">
+      <div>
+        <div class="chat-bubble">${safeBody}${attachmentLine}</div>
+        <div class="chat-meta">You · Failed to send
+          <button type="button" class="btn btn-xs btn-secondary" data-chat-retry-send="${App.escAttr(id)}">Retry</button>
+          <button type="button" class="btn btn-xs" data-chat-discard-failed="${App.escAttr(id)}">Discard</button>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  function appendFailedMessage(id, body, attachment) {
+    const container = document.querySelector('[data-chat-messages]');
+    if (!container) return;
+    const empty = container.querySelector('[data-chat-empty]');
+    if (empty) empty.remove();
+    container.insertAdjacentHTML('beforeend', failedMessageHtml(id, body, attachment));
+    scrollThread();
+  }
+
+  function removeFailedMessage(id) {
+    const node = document.querySelector(`[data-failed-id="${id}"]`);
+    if (node) node.remove();
+    if (failedSendStore) failedSendStore.remove(id);
+  }
+
+  function renderFailedMessagesFor(conversationId) {
+    if (!failedSendStore) return;
+    const container = document.querySelector('[data-chat-messages]');
+    if (!container) return;
+    for (const failed of failedSendStore.forConversation(conversationId)) {
+      if (container.querySelector(`[data-failed-id="${failed.id}"]`)) continue;
+      appendFailedMessage(failed.id, failed.body, failed.attachment);
+    }
+  }
+
+  function isCurrentConversation(conversationId) {
+    return Number(activeConversation) === Number(conversationId);
+  }
+
+  async function sendComposerMessage(conversation, payload, failedId) {
+    const form = document.querySelector('[data-chat-form]');
+    if (!form) return;
+    const button = form.querySelector('[type="submit"]');
+    const label = button ? button.textContent : 'Send';
+    if (button) {
+      button.disabled = true;
+      button.textContent = 'Sending…';
+    }
+    const pending = document.querySelector('[data-chat-pending]');
+    if (pending && payload.attachment) {
+      pending.hidden = false;
+      pending.textContent = 'Uploading…';
+    }
+    try {
+      const data = await App.api(`/api/chat/conversations/${conversation.id}/messages`, {
+        method: 'POST',
+        body: {
+          body: payload.body,
+          attachment: payload.attachment
+            ? { name: payload.attachment.name, dataUrl: payload.attachment.dataUrl }
+            : undefined
+        }
+      });
+      if (failedId) removeFailedMessage(failedId);
+      const isActiveNow = isCurrentConversation(conversation.id);
+      if (isActiveNow) {
+        const formBody = form.querySelector('[name="body"]');
+        if (formBody) formBody.value = '';
+        const fileInput = form.querySelector('[data-chat-file]');
+        if (fileInput) fileInput.value = '';
+        if (pending) {
+          pending.hidden = true;
+          pending.textContent = '';
+        }
+        pendingAttachment = null;
+        appendMessages([data.message]);
+        await loadConversations();
+        renderList();
+      }
+    } catch (error) {
+      const isActiveNow = isCurrentConversation(conversation.id);
+      if (isActiveNow) App.toast(error.message, 'error');
+      if (!failedId) {
+        const id = failedSendStore.add(conversation.id, {
+          body: payload.body,
+          attachment: payload.attachment ? { ...payload.attachment } : null
+        });
+        if (isActiveNow) {
+          const formBody = form.querySelector('[name="body"]');
+          if (formBody) formBody.value = '';
+          const fileInput = form.querySelector('[data-chat-file]');
+          if (fileInput) fileInput.value = '';
+          if (pending) {
+            pending.hidden = true;
+            pending.textContent = '';
+          }
+          pendingAttachment = null;
+          appendFailedMessage(id, payload.body, payload.attachment);
+        }
+      } else if (isActiveNow) {
+        const retryButton = document.querySelector(`[data-chat-retry-send="${failedId}"]`);
+        if (retryButton) {
+          retryButton.disabled = false;
+          retryButton.textContent = 'Retry';
+        }
+      }
+    } finally {
+      if (button) {
+        button.disabled = false;
+        button.textContent = label;
+      }
+    }
+  }
+
   function bindComposer(conversation) {
     const form = document.querySelector('[data-chat-form]');
     if (!form) return;
@@ -829,12 +965,17 @@
     fileInput.addEventListener('change', async () => {
       const file = fileInput.files && fileInput.files[0];
       if (!file) return;
+      pending.hidden = false;
+      pending.textContent = `Reading ${file.name}…`;
       try {
-        pendingAttachment = await readAttachment(file);
-        pending.hidden = false;
+        pendingAttachment = await readAttachment(file, (percent) => {
+          pending.textContent = `Reading ${file.name}: ${percent}%`;
+        });
         pending.textContent = `Ready to send: ${pendingAttachment.name}`;
       } catch (error) {
         App.toast(error.message, 'error');
+        pending.hidden = true;
+        pending.textContent = '';
         fileInput.value = '';
       }
     });
@@ -855,35 +996,17 @@
 
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
-      const button = form.querySelector('[type="submit"]');
+      if (failedSendCountFor(conversation.id)) {
+        App.toast('Retry or discard the failed message first.', 'error');
+        return;
+      }
       const body = form.body.value.trim();
       if (!body && !pendingAttachment) return;
-      button.disabled = true;
-      const label = button.textContent;
-      button.textContent = 'Sending…';
-      try {
-        const data = await App.api(`/api/chat/conversations/${conversation.id}/messages`, {
-          method: 'POST',
-          body: {
-            body,
-            attachment: pendingAttachment
-              ? { name: pendingAttachment.name, dataUrl: pendingAttachment.dataUrl }
-              : undefined
-          }
-        });
-        form.body.value = '';
-        fileInput.value = '';
-        pendingAttachment = null;
-        pending.hidden = true;
-        appendMessages([data.message]);
-        await loadConversations();
-        renderList();
-      } catch (error) {
-        App.toast(error.message, 'error');
-      } finally {
-        button.disabled = false;
-        button.textContent = label;
-      }
+      const payload = {
+        body,
+        attachment: pendingAttachment ? { ...pendingAttachment } : null
+      };
+      await sendComposerMessage(conversation, payload);
     });
   }
 
@@ -1267,7 +1390,7 @@
     startPolling();
   };
 
-  document.addEventListener('click', (event) => {
+  document.addEventListener('click', async (event) => {
     const receipt = event.target.closest('[data-receipt-message]');
     if (receipt && activeConversation) {
       event.preventDefault();
@@ -1300,6 +1423,37 @@
       retry.disabled = true;
       retry.textContent = 'Retrying…';
       openConversation(retryId);
+      return;
+    }
+
+    const retrySend = event.target.closest('[data-chat-retry-send]');
+    if (retrySend && document.querySelector('[data-chat-thread]')) {
+      event.preventDefault();
+      if (retrySend.disabled) return;
+      const failedId = retrySend.dataset.chatRetrySend;
+      if (retryingFailedSends.has(failedId)) return;
+      const failed = failedSendStore ? failedSendStore.get(failedId) : null;
+      if (!failed) return;
+      retryingFailedSends.add(failedId);
+      retrySend.disabled = true;
+      retrySend.textContent = 'Retrying…';
+      const conversation = { id: failed.conversationId };
+      await sendComposerMessage(conversation, failed, failedId);
+      retryingFailedSends.delete(failedId);
+      if (failedSendStore && failedSendStore.get(failedId)) {
+        const button = document.querySelector(`[data-chat-retry-send="${failedId}"]`);
+        if (button) {
+          button.disabled = false;
+          button.textContent = 'Retry';
+        }
+      }
+      return;
+    }
+
+    const discardFailed = event.target.closest('[data-chat-discard-failed]');
+    if (discardFailed && document.querySelector('[data-chat-thread]')) {
+      event.preventDefault();
+      removeFailedMessage(discardFailed.dataset.chatDiscardFailed);
       return;
     }
 
