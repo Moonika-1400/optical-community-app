@@ -77,6 +77,34 @@ async function supabaseRequest(url, options = {}) {
   return response;
 }
 
+function sanitiseUploadError(body) {
+  // Return one short, safe error description. Never return a full response
+  // body, credentials, headers or uploaded file contents.
+  let parsed;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return 'non-JSON response';
+  }
+  if (!parsed || typeof parsed !== 'object') return 'unexpected response';
+  const parts = [];
+  for (const field of ['statusCode', 'code', 'error', 'message']) {
+    const value = parsed[field];
+    if (typeof value === 'string' && value.trim()) parts.push(value.trim());
+  }
+  const text = parts
+    .join(' ')
+    .replace(/sb_(?:secret|publishable)_[A-Za-z0-9._-]+/gi, '[redacted]')
+    .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g, '[redacted]')
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [redacted]')
+    .replace(/data:image\/[^\s]+/gi, '[image]')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120);
+  return text;
+}
+
 async function put(key, buffer, contentType = 'application/octet-stream') {
   const clean = safeKey(key);
   if (useSupabase) {
@@ -91,7 +119,15 @@ async function put(key, buffer, contentType = 'application/octet-stream') {
     });
     if (!response.ok) {
       const detail = await response.text().catch(() => '');
-      throw new Error(`Supabase Storage upload failed (${response.status}). ${detail}`.trim());
+      const description = sanitiseUploadError(detail);
+      console.error(
+        `[${new Date().toISOString()}] Supabase Storage upload failed: status=${response.status}` +
+          (description ? ` detail="${description}"` : '')
+      );
+      const error = new Error(`Supabase Storage upload failed (${response.status}). ${detail}`.trim());
+      error.status = response.status;
+      error.safeMessage = description;
+      throw error;
     }
     return clean;
   }

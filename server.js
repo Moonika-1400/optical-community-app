@@ -8158,6 +8158,20 @@ app.use(
   })
 );
 
+function safeLogText(value) {
+  if (typeof value !== 'string') return '';
+  return value
+    .replace(/sb_(?:secret|publishable)_[A-Za-z0-9._-]+/gi, '[redacted]')
+    .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g, '[redacted]')
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [redacted]')
+    .replace(/apikey[=:]\s*[A-Za-z0-9._~+/=-]+/gi, 'apikey=[redacted]')
+    .replace(/data:image\/[^\s]+/gi, '[image]')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 160);
+}
+
 app.use((err, req, res, next) => {
   if (res.headersSent) return next(err);
   if (err.type === 'entity.parse.failed') {
@@ -8166,9 +8180,20 @@ app.use((err, req, res, next) => {
   if (err.type === 'entity.too.large') {
     return res.status(413).json({ error: 'Request body is too large.' });
   }
-  // Log only the route and a short error name/message. Request bodies and
-  // credentials are never logged; database driver details are intentionally omitted.
-  console.error(`[${new Date().toISOString()}] ${req.method} ${req.path}: ${err.name || 'Error'}`);
+  // Log only the route, the error status and a short, sanitised message.
+  // Request bodies, headers, credentials and user data are never logged.
+  const rawStatus = Number(err && (err.status || err.statusCode));
+  const status = Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus <= 599 ? rawStatus : 500;
+  const name = safeLogText(err && err.name) || 'Error';
+  const code = /^[A-Za-z0-9_.-]{1,40}$/.test(String((err && err.code) || '')) ? String(err.code) : '';
+  const message =
+    safeLogText(err && err.safeMessage) ||
+    (status < 500 ? safeLogText(err && err.message) : '');
+  console.error(
+    `[${new Date().toISOString()}] ${req.method} ${req.path}: status=${status} ${name}` +
+      (code ? ` code=${code}` : '') +
+      (message ? ` - ${message}` : '')
+  );
   return res.status(500).json({ error: 'Something went wrong. Please try again.' });
 });
 
