@@ -394,6 +394,7 @@ docker run -d \
   -p 3000:3000 \
   -v optical-data:/data \
   -e APP_ORIGIN=https://your-domain.example \
+  -e APP_ENCRYPTION_KEY='<the existing 64-hex-character key>' \
   -e ADMIN_EMAIL=you@your-domain.example \
   -e ADMIN_PASSWORD='a-long-unique-password' \
   --name optical-community \
