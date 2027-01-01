@@ -404,6 +404,26 @@ test('Stories feature', async (t) => {
     assert.equal(anonymous.status, 401, anonymous.text);
   });
 
+  await t.test('admin can access the story viewers endpoint', async () => {
+    const created = await createStory(cookies.owner, {
+      dataUrl: PNG_DATA_URL,
+      name: 'admin-viewers.png',
+      caption: 'Admin viewers test'
+    });
+    assert.equal(created.status, 201, created.text);
+    const storyId = created.json.story.id;
+    await api(`/api/stories/${storyId}/view`, { method: 'POST', cookie: cookies.viewer, body: {} });
+
+    const adminLogin = await api('/api/login', {
+      method: 'POST',
+      body: { email: 'admin@stories.test', password: 'AdminPass123!' }
+    });
+    assert.equal(adminLogin.status, 200, adminLogin.text);
+    const viewers = await api(`/api/stories/${storyId}/viewers`, { cookie: adminLogin.cookie });
+    assert.equal(viewers.status, 200, viewers.text);
+    assert.ok(Array.isArray(viewers.json.viewers));
+  });
+
   await t.test('enforces private accounts and accepted-connection audiences', async () => {
     const privacy = await api('/api/profile/privacy', {
       method: 'PATCH',
@@ -682,6 +702,38 @@ test('Stories feature', async (t) => {
     });
 
     await startServer();
+  });
+
+  await t.test('blocked author stories are hidden and media access is revoked', async () => {
+    await register('lateBlockedAuthor', 'Late Blocked Author', 'late-blocked@stories.test', 'optometrist');
+    const created = await createStory(cookies.lateBlockedAuthor, {
+      dataUrl: PNG_DATA_URL,
+      name: 'late-blocked-story.png',
+      caption: 'Late blocked story'
+    });
+    assert.equal(created.status, 201, created.text);
+    const story = created.json.story;
+
+    // Story is visible before the block.
+    const beforeFeed = await api('/api/stories', { cookie: cookies.viewer });
+    assert.ok(beforeFeed.json.stories.some((item) => item.id === story.id), 'story is visible before block');
+    assert.equal((await fetchMedia(story.mediaPath, cookies.viewer)).status, 200, 'media loads before block');
+
+    withDb((database) => {
+      database.prepare('UPDATE users SET is_blocked = 1 WHERE id = ?').run(ids.lateBlockedAuthor);
+    });
+
+    const afterFeed = await api('/api/stories', { cookie: cookies.viewer });
+    assert.ok(!afterFeed.json.stories.some((item) => item.id === story.id), 'story is hidden after block');
+    assert.equal((await fetchMedia(story.mediaPath, cookies.viewer)).status, 404, 'media is denied after block');
+    assert.equal(
+      (await api(`/api/stories/${story.id}/view`, { method: 'POST', cookie: cookies.viewer, body: {} })).status,
+      404
+    );
+
+    withDb((database) => {
+      database.prepare('UPDATE users SET is_blocked = 0 WHERE id = ?').run(ids.lateBlockedAuthor);
+    });
   });
 
   await t.test('rate limits story uploads per user and keeps existing IP limiters working', async () => {
