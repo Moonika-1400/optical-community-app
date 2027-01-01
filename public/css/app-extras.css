@@ -384,9 +384,56 @@
 }
 
 .chat-pending {
-  padding: 0 14px 8px;
+  padding: 8px 14px;
   color: var(--muted);
   font-size: 0.74rem;
+}
+
+.chat-pending-preview {
+  margin-bottom: 6px;
+}
+
+.chat-pending-preview:empty {
+  display: none;
+}
+
+.chat-pending-thumb {
+  display: block;
+  max-width: 100%;
+  max-height: 160px;
+  border-radius: 8px;
+  object-fit: contain;
+}
+
+.chat-pending-media {
+  display: block;
+  max-width: 100%;
+  max-height: 160px;
+  border-radius: 8px;
+}
+
+.chat-pending-doc {
+  padding: 8px 10px;
+  background: var(--sky-50);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 0.74rem;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+.chat-pending-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+@media (max-width: 760px) {
+  .chat-pending-thumb,
+  .chat-pending-media {
+    max-height: 120px;
+  }
 }
 
 /* Audio messages. */

@@ -424,7 +424,13 @@
         </div>
         <p class="chat-voice-note" data-voice-note hidden></p>
       </div>
-      <p class="chat-pending" data-chat-pending hidden></p>`;
+      <div class="chat-pending" data-chat-pending hidden>
+        <div class="chat-pending-preview" data-chat-pending-preview></div>
+        <div class="chat-pending-meta">
+          <span data-chat-pending-text></span>
+          <button type="button" class="btn btn-ghost btn-xs" data-chat-pending-remove hidden>Remove</button>
+        </div>
+      </div>`;
   }
 
   // ---------------------------------------------------------------------------
@@ -891,9 +897,10 @@
       button.textContent = 'Sending…';
     }
     const pending = document.querySelector('[data-chat-pending]');
+    const pendingText = pending ? pending.querySelector('[data-chat-pending-text]') : null;
     if (pending && payload.attachment) {
       pending.hidden = false;
-      pending.textContent = 'Uploading…';
+      if (pendingText) pendingText.textContent = 'Uploading…';
     }
     try {
       const data = await App.api(`/api/chat/conversations/${conversation.id}/messages`, {
@@ -914,7 +921,12 @@
         if (fileInput) fileInput.value = '';
         if (pending) {
           pending.hidden = true;
-          pending.textContent = '';
+          const t = pending.querySelector('[data-chat-pending-text]');
+          if (t) t.textContent = '';
+          const p = pending.querySelector('[data-chat-pending-preview]');
+          if (p) p.innerHTML = '';
+          const r = pending.querySelector('[data-chat-pending-remove]');
+          if (r) r.hidden = true;
         }
         pendingAttachment = null;
         appendMessages([data.message]);
@@ -936,7 +948,12 @@
           if (fileInput) fileInput.value = '';
           if (pending) {
             pending.hidden = true;
-            pending.textContent = '';
+            const t = pending.querySelector('[data-chat-pending-text]');
+            if (t) t.textContent = '';
+            const p = pending.querySelector('[data-chat-pending-preview]');
+            if (p) p.innerHTML = '';
+            const r = pending.querySelector('[data-chat-pending-remove]');
+            if (r) r.hidden = true;
           }
           pendingAttachment = null;
           appendFailedMessage(id, payload.body, payload.attachment);
@@ -961,22 +978,78 @@
     if (!form) return;
     const fileInput = form.querySelector('[data-chat-file]');
     const pending = document.querySelector('[data-chat-pending]');
+    const pendingPreview = pending ? pending.querySelector('[data-chat-pending-preview]') : null;
+    const pendingText = pending ? pending.querySelector('[data-chat-pending-text]') : null;
+    const pendingRemove = pending ? pending.querySelector('[data-chat-pending-remove]') : null;
+
+    function clearPendingAttachment() {
+      pendingAttachment = null;
+      if (fileInput) fileInput.value = '';
+      if (pendingPreview) pendingPreview.innerHTML = '';
+      if (pendingText) pendingText.textContent = '';
+      if (pendingRemove) pendingRemove.hidden = true;
+      if (pending) pending.hidden = true;
+    }
+
+    function formatBytes(bytes) {
+      if (!Number.isFinite(bytes)) return '';
+      if (bytes < 1024) return `${bytes} B`;
+      if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+      return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    }
+
+    function renderPendingPreview(file, attachment) {
+      if (!pendingPreview) return;
+      pendingPreview.innerHTML = '';
+      const kind = attachmentKind(file);
+      if (kind === 'image') {
+        const img = document.createElement('img');
+        img.src = attachment.dataUrl;
+        img.alt = attachment.name;
+        img.className = 'chat-pending-thumb';
+        pendingPreview.appendChild(img);
+      } else if (kind === 'video') {
+        const video = document.createElement('video');
+        video.src = attachment.dataUrl;
+        video.controls = true;
+        video.preload = 'metadata';
+        video.className = 'chat-pending-media';
+        pendingPreview.appendChild(video);
+      } else if (kind === 'audio') {
+        const audio = document.createElement('audio');
+        audio.src = attachment.dataUrl;
+        audio.controls = true;
+        audio.preload = 'metadata';
+        audio.className = 'chat-pending-media';
+        pendingPreview.appendChild(audio);
+      } else {
+        const label = document.createElement('div');
+        label.className = 'chat-pending-doc';
+        label.textContent = `${attachment.name} · ${documentLabel(attachment.name)} · ${formatBytes(file.size)}`;
+        pendingPreview.appendChild(label);
+      }
+    }
+
+    if (pendingRemove) {
+      pendingRemove.addEventListener('click', () => clearPendingAttachment());
+    }
 
     fileInput.addEventListener('change', async () => {
       const file = fileInput.files && fileInput.files[0];
       if (!file) return;
       pending.hidden = false;
-      pending.textContent = `Reading ${file.name}…`;
+      if (pendingText) pendingText.textContent = `Reading ${file.name}…`;
+      if (pendingRemove) pendingRemove.hidden = true;
       try {
         pendingAttachment = await readAttachment(file, (percent) => {
-          pending.textContent = `Reading ${file.name}: ${percent}%`;
+          if (pendingText) pendingText.textContent = `Reading ${file.name}: ${percent}%`;
         });
-        pending.textContent = `Ready to send: ${pendingAttachment.name}`;
+        if (pendingText) pendingText.textContent = `Ready to send: ${pendingAttachment.name}`;
+        renderPendingPreview(file, pendingAttachment);
+        if (pendingRemove) pendingRemove.hidden = false;
       } catch (error) {
         App.toast(error.message, 'error');
-        pending.hidden = true;
-        pending.textContent = '';
-        fileInput.value = '';
+        clearPendingAttachment();
       }
     });
 
