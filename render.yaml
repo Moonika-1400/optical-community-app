@@ -39,6 +39,12 @@ services:
         sync: false
       - key: DB_POOL_MAX
         value: "5"
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: SUPABASE_STORAGE_BUCKET
+        value: "optical-uploads"
 
   - type: web
     name: optical-community-admin
