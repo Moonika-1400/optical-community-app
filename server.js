@@ -8031,8 +8031,21 @@ app.get('/uploads/:folder/:filename', requireAuth, async (req, res, next) => {
     let storedName = filename;
 
     if (folder === 'avatars') {
-      const owner = await db.prepare('SELECT id FROM users WHERE profile_picture = ?').get(relativePath);
+      const owner = await db
+        .prepare('SELECT id, is_private, is_blocked FROM users WHERE profile_picture = ?')
+        .get(relativePath);
       if (!owner) return res.status(404).end();
+      const isOwner = owner.id === req.user.id;
+      const isAdmin = Boolean(req.user.isAdmin);
+      if (owner.is_blocked && !isOwner && !isAdmin) return res.status(404).end();
+      if (
+        owner.is_private &&
+        !isOwner &&
+        !isAdmin &&
+        !(await isConnected(req.user.id, owner.id))
+      ) {
+        return res.status(404).end();
+      }
     } else if (folder === 'posts') {
       const post = await db.prepare('SELECT id FROM posts WHERE image_path = ?').get(relativePath);
       if (!post) return res.status(404).end();
