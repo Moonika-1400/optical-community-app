@@ -55,14 +55,24 @@ function objectUrl(key) {
   return `${SUPABASE_URL}/storage/v1/object/${encodeURIComponent(BUCKET)}/${encoded}`;
 }
 
+function isLegacyJwtKey(key) {
+  // Legacy anon and service_role keys are JWTs with three dot-separated parts.
+  // New publishable and secret keys (sb_publishable_..., sb_secret_...) are
+  // not JWTs and must go on the apikey header only.
+  return String(key || '').split('.').length === 3;
+}
+
 async function supabaseRequest(url, options = {}) {
+  const headers = {
+    apikey: SUPABASE_KEY,
+    ...(isLegacyJwtKey(SUPABASE_KEY)
+      ? { Authorization: `Bearer ${SUPABASE_KEY}` }
+      : {}),
+    ...(options.headers || {})
+  };
   const response = await fetch(url, {
     ...options,
-    headers: {
-      Authorization: `Bearer ${SUPABASE_KEY}`,
-      apikey: SUPABASE_KEY,
-      ...(options.headers || {})
-    }
+    headers
   });
   return response;
 }
