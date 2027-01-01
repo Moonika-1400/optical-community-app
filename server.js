@@ -1228,9 +1228,14 @@ async function saveAttachmentDataUrl(value, { name = '' } = {}) {
   const isWebp =
     buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP';
 
-  // Video and document files are checked by their internal structure, not only
-  // by a signature. The declared MIME type chooses the supported family.
-  let matchesKind = kind === 'image' && (isJpeg || isPng || isWebp);
+  // Video and document files are checked by their internal structure. For
+  // images the magic bytes must match the declared MIME type.
+  const imageSignatureByMime = {
+    'image/jpeg': isJpeg,
+    'image/png': isPng,
+    'image/webp': isWebp
+  };
+  let matchesKind = kind === 'image' && Boolean(imageSignatureByMime[mime]);
   if (kind === 'audio') {
     try {
       inspectAudio(buffer, mime);
